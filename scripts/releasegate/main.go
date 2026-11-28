@@ -53,7 +53,7 @@ func main() {
 
 // State quotes recorded local evidence verbatim; it never re-runs or asserts a
 // check this process did not perform.
-const finalStateFmt = "verify.sh stage 9 gate for %s; local evidence files verified present (recorded outputs, NOT re-run by this gate):\n%s\nM1 approval owner: %s; approval PENDING - this call checks local verification evidence only, NOT a release decision; advisory fail-open"
+const finalStateFmt = "verify.sh stage 9 gate for %s; local evidence files recorded below (if any) (recorded outputs, NOT re-run by this gate):\n%s\nM1 approval owner: %s; approval PENDING - this call checks local verification evidence only, NOT a release decision; advisory fail-open"
 
 var evidenceFiles = []string{
 	"scripts/finalgate/evidence/FINALGATE-R9.txt",

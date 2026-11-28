@@ -971,7 +971,7 @@ func NewDashboardHandler() http.Handler {
 			w.Header().Set("Cache-Control", "no-store")
 			w.WriteHeader(http.StatusNoContent)
 		case "/":
-			if r.Method == http.MethodPost {
+			if r.Method == http.MethodPost && sameOrigin(r) {
 				// N1: JSON-RPC frames reach the same decision door as every other
 				// transport; the dashboard itself stays read-only.
 				body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBytes+1))

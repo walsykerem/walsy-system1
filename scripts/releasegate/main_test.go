@@ -34,7 +34,7 @@ func TestVerdict(t *testing.T) {
 }
 
 func TestFinalStateClaimsOnlyLocalVerification(t *testing.T) {
-	for _, want := range []string{"PENDING", "NOT a release decision", "recorded outputs, NOT re-run"} {
+	for _, want := range []string{"PENDING", "NOT a release decision", "recorded outputs, NOT re-run", "recorded below (if any)"} {
 		if !strings.Contains(finalStateFmt, want) {
 			t.Fatalf("finalStateFmt omits %q; do not restore an evidence-free release claim", want)
 		}
