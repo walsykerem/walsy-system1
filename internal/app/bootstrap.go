@@ -11,8 +11,8 @@ import (
 // proxy, so it falls back to the self-contained tools server instead of
 // printing a command that dies at startup.
 // Named -listen/-upstream values are emitted before positional upstream args;
-// empty values are suppressed. Only process wiring is emitted: no keys, tokens
-// or other secrets.
+// an empty -listen is kept as an explicit "0" so the dashboard can pick a free
+// port. Only process wiring is emitted: no keys, tokens or other secrets.
 func opencodeMCPSnippet(name, transport, listen, upstreamAddr, dashboardListen string, upstream []string) string {
 	if name == "" {
 		name = "walsy-system1"
@@ -35,7 +35,10 @@ func opencodeMCPSnippet(name, transport, listen, upstreamAddr, dashboardListen s
 	if upstreamAddr != "" {
 		command = append(command, "-upstream", upstreamAddr)
 	}
-	if dashboardListen != "" {
+	if transport == "tools" || dashboardListen != "" {
+		if dashboardListen == "" {
+			dashboardListen = "0"
+		}
 		command = append(command, "-dashboard-listen", dashboardListen)
 	}
 	command = append(command, upstream...)

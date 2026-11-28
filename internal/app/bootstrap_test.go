@@ -43,7 +43,7 @@ func TestBootstrapPrintClientConfig(t *testing.T) {
 		{
 			name: "default stdio without upstream falls back to tools",
 			args: []string{"walsy-system1", "-print-client-config"},
-			want: []string{"-transport", "tools"},
+			want: []string{"-transport", "tools", "-dashboard-listen", "0"},
 		},
 		{
 			name: "explicit stdio keeps positional upstream argv",
@@ -62,8 +62,13 @@ func TestBootstrapPrintClientConfig(t *testing.T) {
 		},
 		{
 			name: "dashboard listen emitted for MCP",
-			args: []string{"walsy-system1", "-transport", "tools", "-dashboard-listen", "8787", "-print-client-config"},
-			want: []string{"-transport", "tools", "-dashboard-listen", "8787"},
+			args: []string{"walsy-system1", "-transport", "tools", "-dashboard-listen", "0", "-print-client-config"},
+			want: []string{"-transport", "tools", "-dashboard-listen", "0"},
+		},
+		{
+			name: "MCP dashboard defaults to OS-chosen port",
+			args: []string{"walsy-system1", "-transport", "tools", "-print-client-config"},
+			want: []string{"-transport", "tools", "-dashboard-listen", "0"},
 		},
 	}
 	for _, tc := range cases {
