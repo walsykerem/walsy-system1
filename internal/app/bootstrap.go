@@ -13,7 +13,7 @@ import (
 // Named -listen/-upstream values are emitted before positional upstream args;
 // empty values are suppressed. Only process wiring is emitted: no keys, tokens
 // or other secrets.
-func opencodeMCPSnippet(name, transport, listen, upstreamAddr string, upstream []string) string {
+func opencodeMCPSnippet(name, transport, listen, upstreamAddr, dashboardListen string, upstream []string) string {
 	if name == "" {
 		name = "walsy-system1"
 	}
@@ -34,6 +34,9 @@ func opencodeMCPSnippet(name, transport, listen, upstreamAddr string, upstream [
 	}
 	if upstreamAddr != "" {
 		command = append(command, "-upstream", upstreamAddr)
+	}
+	if dashboardListen != "" {
+		command = append(command, "-dashboard-listen", dashboardListen)
 	}
 	command = append(command, upstream...)
 	b, err := json.Marshal(map[string]any{
