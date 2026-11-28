@@ -365,9 +365,13 @@ func toolsStatus() (string, error) {
 			target = strings.TrimSpace(string(b))
 		}
 	}
-	out, err := json.Marshal(map[string]any{
+	outMap := map[string]any{
 		"providers": providers, "combo": steps, "buildTarget": target,
-	})
+	}
+	if addr, ok := mcpDashboardAddr.Load().(string); ok && addr != "" {
+		outMap["dashboardAddr"] = addr
+	}
+	out, err := json.Marshal(outMap)
 	return string(out), err
 }
 

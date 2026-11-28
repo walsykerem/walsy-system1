@@ -32,7 +32,7 @@ func TestBootstrapPrintClientConfig(t *testing.T) {
 	oldArgs := os.Args
 	t.Cleanup(func() {
 		os.Args = oldArgs
-		*flagTransport, *flagListen, *flagUpstream, *flagPrintConfig = "stdio", "", "", false
+		*flagTransport, *flagListen, *flagUpstream, *flagDashboardIn, *flagPrintConfig = "stdio", "", "", "", false
 	})
 	cases := []struct {
 		name   string
@@ -43,7 +43,7 @@ func TestBootstrapPrintClientConfig(t *testing.T) {
 		{
 			name: "default stdio without upstream falls back to tools",
 			args: []string{"walsy-system1", "-print-client-config"},
-			want: []string{"-transport", "tools"},
+			want: []string{"-transport", "tools", "-dashboard-listen", "0"},
 		},
 		{
 			name: "explicit stdio keeps positional upstream argv",
@@ -60,10 +60,20 @@ func TestBootstrapPrintClientConfig(t *testing.T) {
 			args: []string{"walsy-system1", "-transport", "http", "-listen", "127.0.0.1:8787", "-print-client-config"},
 			want: []string{"-transport", "http", "-listen", "127.0.0.1:8787"},
 		},
+		{
+			name: "dashboard listen emitted for MCP",
+			args: []string{"walsy-system1", "-transport", "tools", "-dashboard-listen", "0", "-print-client-config"},
+			want: []string{"-transport", "tools", "-dashboard-listen", "0"},
+		},
+		{
+			name: "MCP dashboard defaults to OS-chosen port",
+			args: []string{"walsy-system1", "-transport", "tools", "-print-client-config"},
+			want: []string{"-transport", "tools", "-dashboard-listen", "0"},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			*flagTransport, *flagListen, *flagUpstream, *flagPrintConfig = "stdio", "", "", false
+			*flagTransport, *flagListen, *flagUpstream, *flagDashboardIn, *flagPrintConfig = "stdio", "", "", "", false
 			os.Args = tc.args
 
 			raw, _ := gapMainCapture(t, Main)
