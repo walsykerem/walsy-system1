@@ -41,7 +41,7 @@ func gapRelaySubprocess(t *testing.T, testName, envKey string, timeout time.Dura
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+testName+"$")
-	cmd.Env = append(os.Environ(), envKey+"=1", "RELAY56_BIN=")
+	cmd.Env = append(os.Environ(), envKey+"=1")
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {
 		t.Fatalf("%s timed out after %s\n%s", testName, timeout, out)
