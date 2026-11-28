@@ -21,7 +21,7 @@ func newSOFlightGroup() *soFlightGroup {
 
 // do runs fn once per key while a call is live. A waiter returns the same
 // typed decision; no raw prompt, key or confidence crosses the boundary.
-func (g *soFlightGroup) do(k [32]byte, fn func() routeResult) routeResult {
+func (g *soFlightGroup) do(k [32]byte, fn func() routeResult) (out routeResult) {
 	g.mu.Lock()
 	if c, ok := g.calls[k]; ok {
 		g.mu.Unlock()
@@ -31,10 +31,20 @@ func (g *soFlightGroup) do(k [32]byte, fn func() routeResult) routeResult {
 	c := &soFlightCall{done: make(chan struct{})}
 	g.calls[k] = c
 	g.mu.Unlock()
-	c.d = fn()
-	close(c.done)
-	g.mu.Lock()
-	delete(g.calls, k)
-	g.mu.Unlock()
-	return c.d
+	defer func() {
+		if recover() != nil {
+			out = passResult("so-flight-panic", true)
+			c.d = out
+			routerAudit("gate", "reason", "so-flight-panic", "status", "passthrough")
+		}
+		close(c.done)
+		g.mu.Lock()
+		if g.calls[k] == c {
+			delete(g.calls, k)
+		}
+		g.mu.Unlock()
+	}()
+	out = fn()
+	c.d = out
+	return out
 }

@@ -179,7 +179,7 @@ func TestForgedHostCannotChangeFetchTarget(t *testing.T) {
 
 func TestCrossOriginPOSTRejected(t *testing.T) {
 	s, _ := dashboardTestServer(t)
-	for _, path := range []string{"/api/providers", "/api/providers/sheet", "/api/combo", "/api/combo/run", "/ui/providers", "/ui/providers/endpoint", "/ui/providers/reset", "/ui/providers/sheet", "/ui/providers/keys", "/ui/providers/models", "/ui/combo", "/ui/combo/add", "/ui/combo/run", "/ui/build-target", "/ui/build"} {
+	for _, path := range []string{"/", "/api/system-prompt", "/api/providers", "/api/providers/sheet", "/api/combo", "/api/combo/run", "/ui/providers", "/ui/providers/endpoint", "/ui/providers/reset", "/ui/providers/sheet", "/ui/providers/keys", "/ui/providers/models", "/ui/combo", "/ui/combo/add", "/ui/combo/run", "/ui/build-target", "/ui/build"} {
 		req, err := http.NewRequest(http.MethodPost, s.URL+path, strings.NewReader(`{}`))
 		if err != nil {
 			t.Fatal(err)

@@ -179,6 +179,10 @@ func handleUISetBuildTarget(w http.ResponseWriter, r *http.Request) {
 // refused instead of spawning another 300s toolchain process.
 var buildSlot = make(chan struct{}, 1)
 
+// saveInstalledBuildVersionFn is stubbed by hermetic tests to force a version
+// write failure without weakening the state directory's trust boundary.
+var saveInstalledBuildVersionFn = saveInstalledBuildVersion
+
 // buildAttempts counts failed fix attempts per failure signature across build
 // runs (single slot = one writer), so the third failure of the same test reverts
 // instead of looping with the same patch.
@@ -339,8 +343,15 @@ func handleUIBuild(w http.ResponseWriter, r *http.Request, sourceDir string) {
 			return
 		}
 		if version != "" {
-			if err := saveInstalledBuildVersion(version); err != nil {
-				_ = os.Remove(filepath.Join(sourceDir, rel))
+			if err := saveInstalledBuildVersionFn(version); err != nil {
+				// The swap succeeded but the version write failed: keep the old
+				// binary live, never leave rel missing with only .prev behind.
+				prev := filepath.Join(sourceDir, rel+".prev")
+				if _, e := os.Stat(prev); e == nil {
+					_ = os.Rename(prev, filepath.Join(sourceDir, rel))
+				} else {
+					_ = os.Remove(filepath.Join(sourceDir, rel))
+				}
 				renderBuildResult(w, "BUILD FAILED: VERSION NOT RECORDED\n"+err.Error())
 				return
 			}

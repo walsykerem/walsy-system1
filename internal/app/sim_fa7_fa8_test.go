@@ -209,6 +209,55 @@ func w28_admitted(t *testing.T, r routeResult) {
 	}
 }
 
+// TestSimFA7FlightLeaderPanic drives the real flight group with a panicking
+// leader and a concurrent waiter: waiters must get a fail-safe pass, not block
+// forever on the leader's done channel or find a stale map entry afterwards.
+func TestSimFA7FlightLeaderPanic(t *testing.T) {
+	g := newSOFlightGroup()
+	var k [32]byte
+	copy(k[:], []byte("flight-leader-panic"))
+	leaderEntered := make(chan struct{})
+	leaderRelease := make(chan struct{})
+	results := make(chan routeResult, 2)
+	go func() {
+		results <- g.do(k, func() routeResult {
+			close(leaderEntered)
+			<-leaderRelease
+			panic("leader panic")
+		})
+	}()
+	<-leaderEntered
+	waiterEntered := make(chan struct{})
+	go func() {
+		results <- g.do(k, func() routeResult {
+			close(waiterEntered)
+			return passResult("unexpected-leader", false)
+		})
+	}()
+	select {
+	case <-waiterEntered:
+		t.Fatal("waiter fn ran while leader was live")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(leaderRelease)
+	for i := 0; i < 2; i++ {
+		select {
+		case r := <-results:
+			if r.Decision != decPass || r.Reason != "so-flight-panic" || !r.Passthrough {
+				t.Fatalf("flight panic result = %+v, want fail-safe passthrough", r)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("flight leader panic left a waiter blocked")
+		}
+	}
+	g.mu.Lock()
+	_, stale := g.calls[k]
+	g.mu.Unlock()
+	if stale {
+		t.Fatal("flight leader panic left a stale in-flight entry")
+	}
+}
+
 // TestSimFA7Singleflight exercises the real bridge/transport with a blocked
 // leader POST, a distinct-key negative control and a two-round flight-group
 // cleanup proof. It fails if the coalescing is absent, leaks its map entry or

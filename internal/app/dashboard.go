@@ -802,6 +802,10 @@ func NewDashboardHandler() http.Handler {
 			case http.MethodGet:
 				writeJSON(w, http.StatusOK, map[string]any{"prompt": loadSystemPrompt()})
 			case http.MethodPost:
+				if !sameOrigin(r) {
+					writeAPIError(w, "origin not allowed")
+					return
+				}
 				var req struct {
 					Prompt string `json:"prompt"`
 				}
@@ -972,6 +976,10 @@ func NewDashboardHandler() http.Handler {
 			w.WriteHeader(http.StatusNoContent)
 		case "/":
 			if r.Method == http.MethodPost {
+				if !sameOrigin(r) {
+					writeAPIError(w, "origin not allowed")
+					return
+				}
 				// N1: JSON-RPC frames reach the same decision door as every other
 				// transport; the dashboard itself stays read-only.
 				body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBytes+1))

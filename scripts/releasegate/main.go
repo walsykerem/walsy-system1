@@ -77,9 +77,27 @@ func localEvidence(root string) string {
 	return b.String()
 }
 
+// checkEvidence fails closed when any cited evidence file is missing or
+// unreadable: finalStateFmt claims all four were verified present.
+func checkEvidence(root string) error {
+	for _, rel := range evidenceFiles {
+		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			return fmt.Errorf("evidence missing: %s", rel)
+		}
+		if len(strings.TrimSpace(string(raw))) == 0 {
+			return fmt.Errorf("evidence empty: %s", rel)
+		}
+	}
+	return nil
+}
+
 func run(thr float64) error {
 	root, err := findRoot()
 	if err != nil {
+		return err
+	}
+	if err := checkEvidence(root); err != nil {
 		return err
 	}
 	tag, err := os.ReadFile(filepath.Join(root, "release.tag"))

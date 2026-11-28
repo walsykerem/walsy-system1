@@ -1051,7 +1051,6 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 	soConfigMu.RLock()
 	d := newDecisionBridge()
 	soConfigMu.RUnlock()
-	enforcing := soMode() == "enforcing"
 	// clientOut has two writers: the enforcing block reply (client-reader
 	// goroutine) and the forwarded upstream frame (main goroutine). Interleaved
 	// writes larger than PIPE_BUF would corrupt the JSON-RPC framing, so both
@@ -1062,19 +1061,18 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 	// because a refusal must be answered before the frame is forwarded.
 	advCh := make(chan []byte, 64)
 	advDone := make(chan struct{})
-	if !enforcing {
-		go func() {
-			defer close(advDone)
-			for frame := range advCh {
-				soConfigMu.RLock()
-				d.inspectClient(frame)
-				d.advisoryHooks(frame)
-				soConfigMu.RUnlock()
+	go func() {
+		defer close(advDone)
+		for frame := range advCh {
+			if soMode() == "enforcing" {
+				continue
 			}
-		}()
-	} else {
-		close(advDone)
-	}
+			soConfigMu.RLock()
+			d.inspectClient(frame)
+			d.advisoryHooks(frame)
+			soConfigMu.RUnlock()
+		}
+	}()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -1090,6 +1088,7 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 			frame, err := readFrame(br)
 			if len(frame) > 0 {
 				relayLog("client", frame)
+				enforcing := soMode() == "enforcing"
 				if enforcing {
 					soConfigMu.RLock()
 					resp, blocked := d.enforcingGate(frame)
@@ -1131,6 +1130,7 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 		frame, err := readFrame(br)
 		if len(frame) > 0 {
 			relayLog("server", frame)
+			enforcing := soMode() == "enforcing"
 			soConfigMu.RLock()
 			out := d.inspectServer(frame)
 			d.inspectServerResponse(out, enforcing)
