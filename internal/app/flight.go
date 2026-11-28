@@ -33,9 +33,17 @@ func (g *soFlightGroup) do(k [32]byte, fn func() routeResult) (out routeResult) 
 	g.mu.Unlock()
 	defer func() {
 		if recover() != nil {
-			out = passResult("so-flight-panic", true)
-			c.d = out
-			routerAudit("gate", "reason", "so-flight-panic", "status", "passthrough")
+			if soMode() == soModeEnforcing {
+				// Fail closed: a panicked decision must never forward the frame.
+				out = routeResult{Decision: decDeny, Reason: "so-flight-panic", Covered: true,
+					Abstained: true, Steer: withSteer("blocked", "SO decision failed in enforcing mode")}
+				c.d = out
+				routerAudit("gate", "reason", "so-flight-panic", "status", "blocked")
+			} else {
+				out = passResult("so-flight-panic", true)
+				c.d = out
+				routerAudit("gate", "reason", "so-flight-panic", "status", "passthrough")
+			}
 		}
 		close(c.done)
 		g.mu.Lock()
