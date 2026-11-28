@@ -26,12 +26,14 @@ if [ "$n" -ge 49 ]; then ok "tests>=49 ($n)"; else no "tests>=49 ($n)"; fi
 
 # 2. Cache dir wiped on both stdin transports, persistent state untouched.
 # Both tests pin TMPDIR/HOME to their own t.TempDir(); nothing here shares a path.
-cache_out="$(go test -v -count=1 -run '^TestNoDiskCacheDirOnMCPStart$' ./internal/app 2>&1)"
-if printf '%s\n' "$cache_out" | grep -q -- '--- PASS: TestNoDiskCacheDirOnMCPStart'; then ok "cache-dir"; else no "cache-dir"; fi
+cache_rc=0
+cache_out="$(go test -v -count=1 -run '^TestNoDiskCacheDirOnMCPStart$' ./internal/app 2>&1)" || cache_rc=$?
+if [ "$cache_rc" -eq 0 ] && printf '%s\n' "$cache_out" | grep -q -- '--- PASS: TestNoDiskCacheDirOnMCPStart'; then ok "cache-dir"; else no "cache-dir"; fi
 
 # 3. SO state build benchmark still runs (short smoke, not the 200k timing run).
-bench_out="$(go test -bench='^BenchmarkSOStateBuild$' -run='^$' -benchtime=200x ./internal/app 2>&1)"
-if printf '%s\n' "$bench_out" | grep -q -- 'BenchmarkSOStateBuild/'; then
+bench_rc=0
+bench_out="$(go test -bench='^BenchmarkSOStateBuild$' -run='^$' -benchtime=200x ./internal/app 2>&1)" || bench_rc=$?
+if [ "$bench_rc" -eq 0 ] && printf '%s\n' "$bench_out" | grep -q -- '^BenchmarkSOStateBuild/.* ns/op'; then
   ok "bench-so-state"
 else
   no "bench-so-state"
