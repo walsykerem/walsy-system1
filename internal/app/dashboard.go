@@ -13,10 +13,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/signal"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -1173,6 +1171,11 @@ func startDashboardWithMCP(port string) {
 	go func() {
 		defer stop()
 		if err := serveDashboardContext(ctx, ln); err != nil && err != http.ErrServerClosed {
+			fmt.Fprintln(os.Stderr, "dashboard:", err)
+		}
+	}()
+}
+= nil && err != http.ErrServerClosed {
 			fmt.Fprintln(os.Stderr, "dashboard:", err)
 		}
 	}()
