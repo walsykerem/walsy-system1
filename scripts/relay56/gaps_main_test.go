@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -41,7 +42,25 @@ func gapRelaySubprocess(t *testing.T, testName, envKey string, timeout time.Dura
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+testName+"$")
-	cmd.Env = append(os.Environ(), envKey+"=1", "RELAY56_BIN=")
+	cmd.Env = append(os.Environ(), envKey+"=1")
+	if testName == "TestGapRelayMainHelper" {
+		_, file, _, ok := runtime.Caller(0)
+		if !ok {
+			t.Fatal("runtime.Caller failed")
+		}
+		root := filepath.Dir(filepath.Dir(filepath.Dir(file)))
+		shipped := filepath.Join(root, "walsy-system1")
+		if _, err := os.Stat(shipped); err != nil {
+			shipped = filepath.Join(t.TempDir(), "walsy-system1")
+			build := exec.Command("go", "build", "-trimpath", "-o", shipped, "./cmd/walsy-system1")
+			build.Dir = root
+			build.Env = append(os.Environ(), "CGO_ENABLED=0")
+			if out, err := build.CombinedOutput(); err != nil {
+				t.Fatalf("build relay56 shipped binary: %v\n%s", err, out)
+			}
+		}
+		cmd.Env = append(cmd.Env, "RELAY56_BIN="+shipped)
+	}
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {
 		t.Fatalf("%s timed out after %s\n%s", testName, timeout, out)
