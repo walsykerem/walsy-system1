@@ -598,7 +598,30 @@ func (d *decisionBridge) decideFrame(raw []byte) routeResult {
 	return r
 }
 
+var decideFrameDetailedFn = (*decisionBridge).decideFrameDetailedInner
+
 func (d *decisionBridge) decideFrameDetailed(raw []byte) (routeResult, soDecision) {
+	return decideFrameDetailedFn(d, raw)
+}
+
+func safeDecideFrameDetailed(d *decisionBridge, raw []byte) (r routeResult, dec soDecision, panicked bool) {
+	defer func() {
+		if recover() != nil {
+			panicked = true
+			if soMode() == soModeEnforcing {
+				r = enforcingUnavailable()
+			} else {
+				r = passResult("so-flight-panic", true)
+			}
+			dec = soDecision{}
+			routerAudit("gate", "reason", "so-flight-panic", "status", "fail-closed")
+		}
+	}()
+	r, dec = d.decideFrameDetailed(raw)
+	return
+}
+
+func (d *decisionBridge) decideFrameDetailedInner(raw []byte) (routeResult, soDecision) {
 	// YC8 trust boundary: refuse a frame above the transport budget before any parse or SO call.
 	if len(raw) > maxHTTPFrame {
 		return passResult("frame-too-large", false), soDecision{}
@@ -853,14 +876,18 @@ func (d *decisionBridge) enforcingGate(request []byte) ([]byte, bool) {
 	}
 	// Single latency charge lives in gate.go:336 routerBudgetSpendLatency.
 	beforeCalls, _ := logsView()
-	r, _ := d.decideFrameDetailed(request)
+	r, _, panicked := safeDecideFrameDetailed(d, request)
 	routerAudit("decision", "method", f.Method, "decision", r.Decision, "reason", r.Reason)
-	// GOV-1: a degraded SO response in enforcing mode is a reason-coded abstain;
-	// a malformed HTTP 200 answer (bad_json) still keeps its historic fail-open path.
 	afterCalls, logEntries := logsView()
 	soOutage := afterCalls.Calls > beforeCalls.Calls && len(logEntries) > 0 &&
 		logEntries[0].Kind == "systemone" &&
 		(logEntries[0].Outcome == "so-degraded" || strings.HasPrefix(logEntries[0].Outcome, "http_"))
+	// GOV-1: an unlogged decision panic in enforcing mode is a refusal, not
+	// advice to relay on. A logged SO outage keeps its historic fail-open path;
+	// bad_json still fails open too.
+	if soMode() == soModeEnforcing && panicked {
+		return block("blocked: " + r.Reason)
+	}
 	if soMode() == soModeEnforcing && r.Decision == decDeny && r.Reason == "so-degraded" && soOutage {
 		return block("blocked: " + r.Reason)
 	}
