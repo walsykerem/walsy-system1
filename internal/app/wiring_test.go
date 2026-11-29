@@ -213,8 +213,10 @@ func TestEnforcingRegistryRefusalBlocks(t *testing.T) {
 	}
 }
 
-// An SO outage in enforcing mode fails open: frame still reaches upstream.
-func TestEnforcingOutageFailsOpen(t *testing.T) {
+// Malformed SO JSON (not an outage) fails open in enforcing mode: frame still
+// reaches upstream. A real SO HTTP outage blocks; see
+// TestGapE2EEnforcingSOOutageRefusal.
+func TestEnforcingBadJSONFailsOpen(t *testing.T) {
 	enforcingSO(t, `not-json`, nil)
 	req := []byte(`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"tool-b",` + explicitCaps + `}}` + "\n")
 	var toServer, toClient bytes.Buffer

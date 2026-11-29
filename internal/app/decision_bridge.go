@@ -883,8 +883,8 @@ func (d *decisionBridge) enforcingGate(request []byte) ([]byte, bool) {
 		logEntries[0].Kind == "systemone" &&
 		(logEntries[0].Outcome == "so-degraded" || strings.HasPrefix(logEntries[0].Outcome, "http_"))
 	// GOV-1: an unlogged decision panic in enforcing mode is a refusal, not
-	// advice to relay on. A logged SO outage keeps its historic fail-open path;
-	// bad_json still fails open too.
+	// advice to relay on. A logged HTTP/outage so-degraded refusal also blocks;
+	// bad_json and timeout keep the documented fail-open path.
 	if soMode() == soModeEnforcing && panicked {
 		return block("blocked: " + r.Reason)
 	}
@@ -985,9 +985,9 @@ func (d *decisionBridge) advisoryHooks(request []byte) {
 	routerAudit("canary", "method", f.Method, "tool", tool)
 }
 
-// scrubStrings applies scrubText to every surviving string leaf. cleanUser
-// removes secret-KEYed fields first; free-text values can still carry Bearer
-// tokens or key=value secrets, so scrub them before the mirror sees them.
+// scrubStrings applies scrubUntrustedField to every surviving string leaf.
+// cleanUser removes secret-KEYed fields first; free-text values can still carry
+// Bearer tokens, key=value or quoted JSON secrets, so scrub before mirroring.
 func scrubStrings(v any) any {
 	switch x := v.(type) {
 	case map[string]any:
@@ -1001,7 +1001,7 @@ func scrubStrings(v any) any {
 		}
 		return x
 	case string:
-		return scrubText(x)
+		return scrubUntrustedField(x)
 	default:
 		return v
 	}

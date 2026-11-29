@@ -27,7 +27,7 @@ Do not report done until owned files compile, targeted tests pass, and diagnosti
 - Agent 3 owns `router_policy.go`: `func routerAllow(tool string) bool`, `func routerBudgetOK() bool`, `func routerRecord(tool string, ok bool)`, `func routerMirrorURL() string`, `func routerAudit(event string, kv ...string)`, plus weighted failover / circuit breaker helpers used by `combo.go`.
 - Agent 1 calls `soMode()`, `soCapability()`, and the `router*` functions. Agent 1 adds `-print-client-config` flag in `main.go` that calls `opencodeMCPSnippet("system1", flag.Args())`.
 
-Default mode stays advisory: fail-open, byte-for-byte relay, no client delay. Enforcing mode is explicit opt-in via config; it may block `tools/call` before upstream on SO deny with a JSON-RPC error (never HTTP 503), and must still fail-open when SO is unavailable/low-confidence/timeouts.
+Default mode stays advisory: fail-open, byte-for-byte relay, no client delay. Enforcing mode is explicit opt-in via config; it may block `tools/call` before upstream on SO deny with a JSON-RPC error (never HTTP 503). Bad JSON, timeout and low-confidence abstain stay fail-open; a real SO HTTP outage fails closed (no upstream relay, JSON-RPC error), as pinned by `TestGapE2EEnforcingSOOutageRefusal`.
 
 ## Ownership
 - Agent 1 (core): `main.go`, `transport_stdio.go`, `transport_unix.go`, `transport_http.go`, `decision_bridge.go`, `route.go`, `gate.go`, `mcp_relay.go`, `wiring_test.go`, `transport_*_test.go`, `route_test.go`, `gate_test.go`, `mcp_relay_test.go`.
