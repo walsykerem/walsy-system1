@@ -209,6 +209,84 @@ func w28_admitted(t *testing.T, r routeResult) {
 	}
 }
 
+// TestSimFA7FlightLeaderPanic drives the real flight group with a panicking
+// leader and a concurrent waiter: advisory callers fail safe, enforcing callers
+// must not forward an unjudged frame, and no waiter may see a stale map entry.
+func TestSimFA7FlightLeaderPanic(t *testing.T) {
+	g := newSOFlightGroup()
+	var k [32]byte
+	copy(k[:], []byte("flight-leader-panic"))
+	leaderEntered := make(chan struct{})
+	leaderRelease := make(chan struct{})
+	results := make(chan routeResult, 2)
+	go func() {
+		results <- g.do(k, func() routeResult {
+			close(leaderEntered)
+			<-leaderRelease
+			panic("leader panic")
+		})
+	}()
+	<-leaderEntered
+	waiterEntered := make(chan struct{})
+	go func() {
+		results <- g.do(k, func() routeResult {
+			close(waiterEntered)
+			return passResult("unexpected-leader", false)
+		})
+	}()
+	select {
+	case <-waiterEntered:
+		t.Fatal("waiter fn ran while leader was live")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(leaderRelease)
+	for i := 0; i < 2; i++ {
+		select {
+		case r := <-results:
+			if r.Decision != decPass || r.Reason != "so-flight-panic" || !r.Passthrough {
+				t.Fatalf("flight panic result = %+v, want advisory fail-safe passthrough", r)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("flight leader panic left a waiter blocked")
+		}
+	}
+	g.mu.Lock()
+	_, stale := g.calls[k]
+	g.mu.Unlock()
+	if stale {
+		t.Fatal("flight leader panic left a stale in-flight entry")
+	}
+
+	t.Setenv("WALSY_SO_MODE", soModeEnforcing)
+	for i := 0; i < 2; i++ {
+		r := g.do(k, func() routeResult { panic("enforcing leader panic") })
+		if r.Decision != decDeny || r.Reason != "so-degraded" || !r.Abstained || r.Steer == "" || r.Passthrough {
+			t.Fatalf("enforcing flight panic result = %+v, want fail-closed abstain", r)
+		}
+	}
+}
+
+// TestSimFA7EnforcingPanicBlocksFrame is the gate-level proof: a panic before
+// any SO log entry must still block a tools/call frame in enforcing mode.
+func TestSimFA7EnforcingPanicBlocksFrame(t *testing.T) {
+	d, stub := w28_env(t, w28_answer(0.95), 0)
+	t.Setenv("WALSY_SO_MODE", soModeEnforcing)
+	d.oraclePin = soOracleIdentity()
+	d.keySet = soAPIKey() != ""
+	// Pin the decision to a panic before any SO POST or logCall: the gate must
+	// still block, not depend on a logged outage.
+	old := decideFrameDetailedFn
+	decideFrameDetailedFn = func(_ *decisionBridge, _ []byte) (routeResult, soDecision) { panic("pre-SO gate panic") }
+	t.Cleanup(func() { decideFrameDetailedFn = old })
+	out, blocked := d.enforcingGate(w28_frame(99, "classify enforcing flight panic", ""))
+	if !blocked || !strings.Contains(string(out), "so-degraded") {
+		t.Fatalf("enforcing panic gate blocked=%v out=%s, want so-degraded block", blocked, out)
+	}
+	if n := stub.count(); n != 0 {
+		t.Fatalf("SO posts = %d, want 0 for a pre-SO panic", n)
+	}
+}
+
 // TestSimFA7Singleflight exercises the real bridge/transport with a blocked
 // leader POST, a distinct-key negative control and a two-round flight-group
 // cleanup proof. It fails if the coalescing is absent, leaks its map entry or

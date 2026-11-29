@@ -42,6 +42,7 @@ func TestFix4_26ReleaseGateBlocks(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
+			writeEvidence(t, root)
 			if err := os.WriteFile(filepath.Join(root, "release.tag"), []byte("0.1.0\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
