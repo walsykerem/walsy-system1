@@ -230,6 +230,29 @@ func TestRouteScrubTextCredentialShapes(t *testing.T) {
 	}
 }
 
+// SO-bound decision fields are user-sourced too; they must not carry raw
+// credential shapes past the trust boundary.
+func TestSOStateScrubsDecisionFields(t *testing.T) {
+	e := stateEnvelope{
+		State:    "classify this",
+		Request:  "Authorization: Bearer sk-req-123",
+		Criteria: []string{"api_key=crit123 keep", `{"password":"critpass123"}`},
+		Evidence: []string{"Authorization: Bearer evid123", "client_secret='evidsec123'"},
+	}
+	got, err := soStateFromEnvelope(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, leak := range []string{"sk-req-123", "crit123", "critpass123", "evid123", "evidsec123"} {
+		if strings.Contains(got, leak) {
+			t.Fatalf("SO state leaked %q: %s", leak, got)
+		}
+	}
+	if !strings.Contains(got, "keep") || !strings.Contains(got, "classify this") {
+		t.Fatalf("ordinary text lost: %s", got)
+	}
+}
+
 // checker 30: authority/opt-in/calibrated matrix. inScope also consults phase:
 // a missing phase or a post/after-* phase is out of scope, while pre-model and
 // context phases fall through to the ordinary shape check. Non-authoritative or

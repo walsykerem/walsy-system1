@@ -349,16 +349,15 @@ func TestConfigDeclaredCapabilityNeverBackfillsMCP(t *testing.T) {
 	}
 }
 
-// A Bearer token or key=value secret in a free-text string field must not
-// reach the mirror; ordinary text must survive intact.
+// A Bearer token, key=value or quoted JSON secret in a free-text string field
+// must not reach the mirror; ordinary text must survive intact.
 func TestScrubbedMirrorScrubsFreeTextSecrets(t *testing.T) {
-	req := []byte(`{"params":{"note":"Authorization: Bearer s3cr3t-abc","detail":"api_key=leak123 keepme","plain":"hello world"},"secret":"do-not-leak"}`)
+	req := []byte(`{"params":{"note":"Authorization: Bearer s3cr3t-abc","detail":"api_key=leak123 keepme","plain":"hello world","q1":"{\"password\":\"quotedpass123\"}","q2":"client_secret='clients3cret'"},"secret":"do-not-leak"}`)
 	got := string(scrubbedMirror(req))
-	if strings.Contains(got, "s3cr3t-abc") || strings.Contains(got, "leak123") {
-		t.Fatalf("secret leaked into mirror body: %s", got)
-	}
-	if strings.Contains(got, "do-not-leak") {
-		t.Fatalf("secret-keyed field survived into mirror body: %s", got)
+	for _, leak := range []string{"s3cr3t-abc", "leak123", "quotedpass123", "clients3cret", "do-not-leak"} {
+		if strings.Contains(got, leak) {
+			t.Fatalf("secret %q leaked into mirror body: %s", leak, got)
+		}
 	}
 	if !strings.Contains(got, "hello world") || !strings.Contains(got, "keepme") {
 		t.Fatalf("ordinary text was lost: %s", got)
