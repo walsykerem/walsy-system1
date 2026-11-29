@@ -343,6 +343,29 @@ type w24_HTTPResult struct {
 	err  error
 }
 
+// TestSimE1W24LiveModeFlipSameHandler keeps one handler and flips WALSY_SO_MODE
+// between requests. The no-restart contract requires the change to take effect
+// without rebuilding mcpHTTPHandlerUpstream.
+func TestSimE1W24LiveModeFlipSameHandler(t *testing.T) {
+	w24_Hermetic(t)
+	so := w24_NewSO(t, "yes", 0.95)
+	so.attach(t)
+	up := w24_NewUpstream(t)
+	handler := mcpHTTPHandlerUpstream(up.server.URL)
+
+	t.Setenv("WALSY_SO_MODE", "advisory")
+	before := up.count()
+	advisory := w24_Frame("w24-live-advisory", "classify scope for live advisory flip", false)
+	code, out := w24_Post(handler, advisory)
+	w24_RequireForward(t, code, out, advisory, before, up.count())
+
+	t.Setenv("WALSY_SO_MODE", soModeEnforcing)
+	before = up.count()
+	enforcing := w24_Frame("w24-live-enforcing", "classify scope for live enforcing flip", false)
+	code, out = w24_Post(handler, enforcing)
+	w24_RequireBlocked(t, code, out, before, up.count(), "explicit decision capability")
+}
+
 // TestSimE1W24T3AndRollback proves post-flush advisory timing and mode rollback.
 func TestSimE1W24T3AndRollback(t *testing.T) {
 	home := w24_Hermetic(t)

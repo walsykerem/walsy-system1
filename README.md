@@ -109,7 +109,7 @@ Flide Local, Cloudflare Clef). Cloudflare Clef is the Workers AI model `@cf/clou
 (https://developers.cloudflare.com/workers-ai/models/clef/): it takes the same
 `state`/`questions` body, has no dedicated SDK (Workers AI binding `env.AI.run`
 or plain REST), and its template contains `YOUR_ACCOUNT_ID`; replace it in
-the sheet. Every non-demo sheet has a SYSTEM ONE CONFIG block: default
+the sheet. Every non-demo sheet has a WALSY-SYSTEM1 CONFIG block: default
 endpoint, GET API KEY link, editable BASE URL with SAVE ENDPOINT and a
 conditional RESET.
 

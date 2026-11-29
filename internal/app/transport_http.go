@@ -216,9 +216,11 @@ func writeHTTPJSONError(w http.ResponseWriter, status int, msg string) {
 
 func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 	d := newDecisionBridge()
-	enforcing := soMode() == "enforcing"
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
+		// Reread per request: a live SO mode flip must reach an already-bound
+		// handler without a restart (no-restart config contract).
+		enforcing := soMode() == "enforcing"
 		// Reply bodies are state snapshots: no heuristic cache may reuse them,
 		// including on the error paths below.
 		w.Header().Set("Cache-Control", "no-store")

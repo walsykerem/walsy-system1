@@ -84,6 +84,7 @@ func TestGapScriptFindRootNearestTag(t *testing.T) {
 func gapReleaseSetup(t *testing.T, version, changelog, approval string) {
 	t.Helper()
 	root := t.TempDir()
+	writeEvidence(t, root)
 	if err := os.WriteFile(filepath.Join(root, "release.tag"), []byte(version+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

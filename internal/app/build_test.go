@@ -237,3 +237,82 @@ func TestFailedTestRunKeepsOldBinary(t *testing.T) {
 		t.Fatal("failing build left its .tmp behind")
 	}
 }
+
+// TestInstallBuildSwap pins the swap contract: the replaced binary is kept at
+// <binary>.prev, an install with no produced binary fails, and a failed
+// version write restores the old binary instead of leaving rel missing.
+func TestInstallBuildSwap(t *testing.T) {
+	dir := t.TempDir()
+	rel := "walsy-system1-test"
+	full := filepath.Join(dir, rel)
+	if err := os.WriteFile(full, []byte("old"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, rel+".tmp"), []byte("new"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := installBuild(dir, rel+".tmp", rel); err != nil {
+		t.Fatalf("first install: %v", err)
+	}
+	if got, _ := os.ReadFile(full); string(got) != "new" {
+		t.Fatalf("installed binary = %q", got)
+	}
+	if got, _ := os.ReadFile(full + ".prev"); string(got) != "old" {
+		t.Fatalf("prev binary = %q", got)
+	}
+	if err := installBuild(dir, rel+".tmp", rel); err == nil {
+		t.Fatal("install with no produced binary succeeded")
+	}
+	if got, _ := os.ReadFile(full); string(got) != "new" {
+		t.Fatalf("failed install replaced live binary: %q", got)
+	}
+}
+
+func TestVersionWriteFailureRestoresPrevBinary(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := t.TempDir()
+	// Saved version matches release.tag; rel itself is absent, so the build
+	// runs and reaches the version-write branch.
+	rel := filepath.Join("dist", "walsy-system1-"+runtime.GOOS+"-"+runtime.GOARCH)
+	if err := os.MkdirAll(filepath.Join(dir, "dist"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	// rel is missing but its .prev holds the last good binary: this is the
+	// state after an earlier save failure, and the exact case the failure
+	// branch must recover by promoting .prev instead of deleting everything.
+	if err := os.WriteFile(filepath.Join(dir, rel+".prev"), []byte("old"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "release.tag"), []byte("0.1.0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveInstalledBuildVersion("0.1.0"); err != nil {
+		t.Fatal(err)
+	}
+	origBuild, origVet, origTest, origSave := runGoBuild, runGoVet, runGoTest, saveInstalledBuildVersionFn
+	t.Cleanup(func() {
+		runGoBuild, runGoVet, runGoTest, saveInstalledBuildVersionFn = origBuild, origVet, origTest, origSave
+	})
+	runGoVet = func(context.Context, string) ([]byte, error) { return nil, nil }
+	runGoBuild = func(_ context.Context, d, out, _, _ string) ([]byte, error) {
+		if err := os.WriteFile(filepath.Join(d, out), []byte("new"), 0755); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
+	runGoTest = func(context.Context, string) ([]byte, error) { return nil, nil }
+	saveInstalledBuildVersionFn = func(string) error { return errors.New("disk full") }
+	rec := httptest.NewRecorder()
+	handleUIBuild(rec, dashRequest(http.MethodPost, "/ui/build", nil), dir)
+	body := rec.Body.String()
+	if !strings.Contains(body, "VERSION NOT RECORDED") {
+		t.Fatalf("banner = %q", body)
+	}
+	if got, _ := os.ReadFile(filepath.Join(dir, rel)); string(got) != "old" {
+		t.Fatalf("version-write failure left binary %q, want old", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, rel+".prev")); !os.IsNotExist(err) {
+		t.Fatal("version-write failure left a stale .prev")
+	}
+}

@@ -15,6 +15,7 @@ import (
 func TestRunRejectsEmptyReleaseTag(t *testing.T) {
 	for _, tag := range []string{"", "\n", "  \n\t\n"} {
 		root := t.TempDir()
+		writeEvidence(t, root)
 		if err := os.WriteFile(filepath.Join(root, "release.tag"), []byte(tag), 0o600); err != nil {
 			t.Fatal(err)
 		}

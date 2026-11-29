@@ -802,6 +802,10 @@ func NewDashboardHandler() http.Handler {
 			case http.MethodGet:
 				writeJSON(w, http.StatusOK, map[string]any{"prompt": loadSystemPrompt()})
 			case http.MethodPost:
+				if !sameOrigin(r) {
+					writeAPIError(w, "origin not allowed")
+					return
+				}
 				var req struct {
 					Prompt string `json:"prompt"`
 				}
