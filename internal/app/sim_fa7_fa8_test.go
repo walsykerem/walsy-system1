@@ -210,8 +210,8 @@ func w28_admitted(t *testing.T, r routeResult) {
 }
 
 // TestSimFA7FlightLeaderPanic drives the real flight group with a panicking
-// leader and a concurrent waiter: waiters must get a fail-safe pass, not block
-// forever on the leader's done channel or find a stale map entry afterwards.
+// leader and a concurrent waiter: advisory callers fail safe, enforcing callers
+// must not forward an unjudged frame, and no waiter may see a stale map entry.
 func TestSimFA7FlightLeaderPanic(t *testing.T) {
 	g := newSOFlightGroup()
 	var k [32]byte
@@ -244,7 +244,7 @@ func TestSimFA7FlightLeaderPanic(t *testing.T) {
 		select {
 		case r := <-results:
 			if r.Decision != decPass || r.Reason != "so-flight-panic" || !r.Passthrough {
-				t.Fatalf("flight panic result = %+v, want fail-safe passthrough", r)
+				t.Fatalf("flight panic result = %+v, want advisory fail-safe passthrough", r)
 			}
 		case <-time.After(2 * time.Second):
 			t.Fatal("flight leader panic left a waiter blocked")
@@ -255,6 +255,14 @@ func TestSimFA7FlightLeaderPanic(t *testing.T) {
 	g.mu.Unlock()
 	if stale {
 		t.Fatal("flight leader panic left a stale in-flight entry")
+	}
+
+	t.Setenv("WALSY_SO_MODE", soModeEnforcing)
+	for i := 0; i < 2; i++ {
+		r := g.do(k, func() routeResult { panic("enforcing leader panic") })
+		if r.Decision != decDeny || r.Reason != "so-degraded" || !r.Abstained || r.Steer == "" || r.Passthrough {
+			t.Fatalf("enforcing flight panic result = %+v, want fail-closed abstain", r)
+		}
 	}
 }
 

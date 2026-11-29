@@ -819,7 +819,7 @@ func (d *decisionBridge) enforcingGate(request []byte) ([]byte, bool) {
 	// that prevents a second, earlier guard here.
 	// Endpoint/key identity pinned at session start; drift fails closed only
 	// in enforcing mode. Advisory mode never consults the pin.
-	if soMode() == soModeEnforcing && string(soOracleIdentity()) != string(d.oraclePin) {
+	if soMode() == soModeEnforcing && (d.keySet != (soAPIKey() != "") || string(soOracleIdentity()) != string(d.oraclePin)) {
 		routerAudit("gate", "reason", "so-unpinned-oracle", "method", f.Method)
 		return block("blocked: decision unavailable (so-unpinned-oracle)")
 	}
