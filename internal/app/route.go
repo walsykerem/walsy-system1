@@ -70,7 +70,9 @@ type stateEnvelope struct {
 // Over-cap state is distilled to bounded verbatim Evidence with a mechanical
 // omission marker; what cannot fit verbatim is rejected by marshalSOState.
 func soStateFromEnvelope(e stateEnvelope) (string, error) {
-	state := scrubUntrustedField(e.State)
+	// The audit reads the original ledger; only outbound text is redacted.
+	rawState := e.State
+	state := scrubStateField(e.State)
 	request := scrubUntrustedField(e.Request)
 	criteria := make([]string, len(e.Criteria))
 	for i, v := range e.Criteria {
@@ -92,13 +94,15 @@ func soStateFromEnvelope(e stateEnvelope) (string, error) {
 	}
 	// Only a JSON state has an auditable ledger. Prose/absent states have no
 	// omission to declare, so they must not gain a synthetic "state unreadable".
-	if strings.HasPrefix(strings.TrimSpace(state), "{") {
-		for _, m := range finalAudit(state).Missing {
+	// Derived from the original ledger, then redacted entry by entry, so distinct
+	// unresolved risks stay distinct and no credential value leaves.
+	if strings.HasPrefix(strings.TrimSpace(rawState), "{") {
+		for _, m := range finalAudit(rawState).Missing {
 			if rest, ok := strings.CutPrefix(m, "risk: "); ok {
-				skel.Unverified = append(skel.Unverified, strings.TrimSpace(rest))
+				skel.Unverified = append(skel.Unverified, scrubUntrustedField(strings.TrimSpace(rest)))
 				continue
 			}
-			skel.Omitted = append(skel.Omitted, m)
+			skel.Omitted = append(skel.Omitted, scrubUntrustedField(m))
 		}
 	}
 	bodies := map[string]string{}
@@ -240,6 +244,51 @@ func scrubUntrustedField(s string) string {
 		s = re.ReplaceAllString(s, credentialWithheld)
 	}
 	return s
+}
+
+// scrubStateField redacts a state for SO. A JSON state is redacted per member so
+// it stays valid JSON: a credential-named member's value is withheld, and every
+// other string value is scrubbed. Non-JSON state uses the text scrub.
+func scrubStateField(s string) string {
+	if !strings.HasPrefix(strings.TrimSpace(s), "{") {
+		return scrubUntrustedField(s)
+	}
+	dec := json.NewDecoder(strings.NewReader(s))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return scrubUntrustedField(s)
+	}
+	b, err := json.Marshal(scrubJSONValue(v))
+	if err != nil {
+		return scrubUntrustedField(s)
+	}
+	return string(b)
+}
+
+func scrubJSONValue(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			if diffSecretAssign.MatchString(`"` + k + `": "x"`) {
+				out[k] = credentialWithheld
+				continue
+			}
+			out[k] = scrubJSONValue(val)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, e := range x {
+			out[i] = scrubJSONValue(e)
+		}
+		return out
+	case string:
+		return scrubUntrustedField(x)
+	default:
+		return v
+	}
 }
 
 func boolField(obj map[string]any, keys ...string) bool {
