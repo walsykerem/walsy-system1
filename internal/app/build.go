@@ -330,9 +330,8 @@ func handleUIBuild(w http.ResponseWriter, r *http.Request, sourceDir string) {
 	// installBuild rotates .prev only after a successful build.
 	version := releaseVersion(sourceDir)
 	installed := installedBuildVersion()
-	if installed != "" && installed != version {
-		_ = os.Remove(filepath.Join(sourceDir, rel))
-	} else if installed == version && version != "" {
+	stale := installed != "" && installed != version
+	if !stale && installed == version && version != "" {
 		if _, err := os.Stat(filepath.Join(sourceDir, rel)); err == nil {
 			renderBuildResult(w, "BUILD OK: "+rel+" ("+goos+"/"+goarch+") (version "+version+" cached)")
 			return
@@ -349,6 +348,11 @@ func handleUIBuild(w http.ResponseWriter, r *http.Request, sourceDir string) {
 	} else if dirty {
 		renderBuildResult(w, "BUILD REFUSED: WORKING TREE HAS UNCOMMITTED CHANGES\ncommit or stash them first: the binary is built from HEAD, so vet and tests must describe the same code")
 		return
+	}
+	// Only remove the stale binary once the request is known to proceed, so a
+	// refused build leaves the installed binary untouched.
+	if stale {
+		_ = os.Remove(filepath.Join(sourceDir, rel))
 	}
 	// Cheap static pre-check: a dirty vet result would fail the consumer anyway.
 	if out, err := runGoVet(ctx, sourceDir); err != nil {
