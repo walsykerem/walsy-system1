@@ -87,7 +87,19 @@ func upgradePackage(dir, installed, target string, install func(staging string) 
 	if err := install(staged); err != nil {
 		return err
 	}
-	if err := os.Rename(staged, filepath.Join(dir, "pkg-"+target)); err != nil {
+	pkg := filepath.Join(dir, "pkg-"+target)
+	// A retry after an interrupted upgrade must not hit ENOTEMPTY on a
+	// half-installed target directory.
+	if err := os.RemoveAll(pkg); err != nil {
+		return err
+	}
+	if err := os.Rename(staged, pkg); err != nil {
+		return err
+	}
+	// VERSION records which package is live, so it moves before the old
+	// packages are deleted: a failed write leaves both packages in place and
+	// the retry above makes the upgrade replayable instead of permanently stuck.
+	if err := writeVersionAtomic(filepath.Join(dir, "VERSION"), target); err != nil {
 		return err
 	}
 	entries, err := os.ReadDir(dir)
@@ -101,5 +113,30 @@ func upgradePackage(dir, installed, target string, install func(staging string) 
 			}
 		}
 	}
-	return os.WriteFile(filepath.Join(dir, "VERSION"), []byte(target+"\n"), 0600)
+	return nil
+}
+
+func writeVersionAtomic(path, target string) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".VERSION-")
+	if err != nil {
+		return err
+	}
+	if _, err := tmp.WriteString(target + "\n"); err != nil {
+		tmp.Close()
+		os.Remove(tmp.Name())
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmp.Name())
+		return err
+	}
+	if err := os.Chmod(tmp.Name(), 0600); err != nil {
+		os.Remove(tmp.Name())
+		return err
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		os.Remove(tmp.Name())
+		return err
+	}
+	return nil
 }
