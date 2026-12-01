@@ -38,7 +38,7 @@ func TestCheckerSimScript(t *testing.T) {
 		t.Fatalf("skip-live checker exited non-zero: %v\n%s", err, out)
 	}
 	lines := strings.Split(strings.TrimSpace(out), "\n")
-	checks, fails := 0, 0
+	checks, fails, skips := 0, 0, 0
 	for _, line := range lines {
 		switch {
 		case strings.HasPrefix(line, "PASS "):
@@ -47,10 +47,14 @@ func TestCheckerSimScript(t *testing.T) {
 			checks++
 			fails++
 		case strings.HasPrefix(line, "SKIP "):
+			skips++
 		}
 	}
 	if checks == 0 {
 		t.Fatalf("no checks reported:\n%s", out)
+	}
+	if skips == 0 {
+		t.Fatalf("skip-live run skipped nothing, so the skip accounting is dead:\n%s", out)
 	}
 	if !strings.Contains(out, "SKIP dashboard-live") {
 		t.Fatalf("skip-live should skip dashboard checks:\n%s", out)
@@ -67,7 +71,7 @@ func TestCheckerSimScript(t *testing.T) {
 	if fails != 0 {
 		t.Fatalf("skip-live checker FAIL count = %d, want 0:\n%s", fails, out)
 	}
-	want := "checker-sim: " + strconv.Itoa(checks-fails) + " PASS " + strconv.Itoa(fails) + " FAIL"
+	want := "checker-sim: " + strconv.Itoa(checks-fails) + " PASS " + strconv.Itoa(fails) + " FAIL " + strconv.Itoa(skips) + " SKIP"
 	if verdict != want {
 		t.Fatalf("verdict = %q, want %q:\n%s", verdict, want, out)
 	}
@@ -83,9 +87,15 @@ func TestCheckerSimScriptVerdict(t *testing.T) {
 	}
 	failed, live := false, 0
 	for _, line := range strings.Split(out, "\n") {
-		switch {
-		case strings.HasPrefix(line, "PASS "), strings.HasPrefix(line, "FAIL "):
+		// Only dashboard checks are live evidence; the offline checks always run,
+		// so counting those made the guard below dead code.
+		if strings.Contains(line, "dashboard-") &&
+			(strings.HasPrefix(line, "PASS ") || strings.HasPrefix(line, "FAIL ")) {
 			live++
+			if strings.HasPrefix(line, "FAIL ") {
+				failed = true
+			}
+			continue
 		}
 		if strings.HasPrefix(line, "FAIL ") {
 			failed = true

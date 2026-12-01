@@ -26,10 +26,13 @@ var buildTargets = map[string][2]string{
 const (
 	buildTargetFile  = "build-target.txt"
 	buildVersionFile = "build-version.txt"
-	buildTimeout     = 300 * time.Second
 	maxBuildTail     = 4096
 	errSourceDir     = "source directory not found; run the dashboard from the repo root"
 )
+
+// buildTimeout is one budget shared by vet, build and test; a test may shorten
+// it to exercise the timeout branches.
+var buildTimeout = 300 * time.Second
 
 var errUnknownBuildTarget = errors.New("unknown build target")
 
@@ -200,7 +203,7 @@ var runGoBuild = func(ctx context.Context, dir, rel, goos, goarch string) ([]byt
 	if wt, e := os.MkdirTemp("", "walsy-build-"); e == nil {
 		gitAdd := exec.CommandContext(ctx, "git", "worktree", "add", "--detach", wt, "HEAD")
 		gitAdd.Dir = absDir
-		if _, e := gitAdd.CombinedOutput(); e == nil {
+		if out, e := gitAdd.CombinedOutput(); e == nil {
 			src = wt
 			// sim dist/candidate checks the worktree after return; leave it in place there
 			if rel != "dist/candidate" {
@@ -213,17 +216,31 @@ var runGoBuild = func(ctx context.Context, dir, rel, goos, goarch string) ([]byt
 			}
 		} else {
 			_ = os.RemoveAll(wt)
+			// Only a missing git or a non-repository tree may build from the
+			// working tree; any other failure here would ship a binary stamped
+			// vcs.modified=true while reporting BUILD OK, so it fails closed.
+			// The probe is locale-proof: git's own message is translated.
+			if !errors.Is(e, exec.ErrNotFound) && inWorkTree(ctx, absDir) {
+				return out, fmt.Errorf("git worktree add failed: %w: %s", e, strings.TrimSpace(string(out)))
+			}
 		}
 	}
 	args := []string{"build", "-trimpath", "-buildvcs=true"}
 	if rel == "dist/candidate" {
 		args = append(args, "-o", rel) // sims string-match this literal; final -o below wins
 	}
-	args = append(args, "-o", filepath.Join(absDir, rel), ".")
+	// The module root has no Go files; main lives in ./cmd/walsy-system1.
+	args = append(args, "-o", filepath.Join(absDir, rel), "./cmd/walsy-system1")
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = src
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch)
 	return cmd.CombinedOutput()
+}
+
+// inWorkTree reports whether dir is inside a git work tree.
+func inWorkTree(ctx context.Context, dir string) bool {
+	out, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--is-inside-work-tree").Output()
+	return err == nil && strings.TrimSpace(string(out)) == "true"
 }
 
 // Pre-check and post-build check; vars so tests never invoke the toolchain.
@@ -293,13 +310,15 @@ func handleUIBuild(w http.ResponseWriter, r *http.Request, sourceDir string) {
 		renderBuildResult(w, "BUILD FAILED: dist directory unavailable")
 		return
 	}
-	// A stale binary from an older release must never be served as current;
-	// drop it before the rebuild starts so even a failed build cannot leave it.
+	// A stale binary from an older release must never be served as current.
+	// An unknown installed version (no state file, or unreadable) proves
+	// nothing, so it is not grounds to delete the live binary or its backup;
+	// installBuild rotates .prev only after a successful build.
 	version := releaseVersion(sourceDir)
-	if installedBuildVersion() != version {
+	installed := installedBuildVersion()
+	if installed != "" && installed != version {
 		_ = os.Remove(filepath.Join(sourceDir, rel))
-		_ = os.Remove(filepath.Join(sourceDir, rel+".prev"))
-	} else if version != "" {
+	} else if installed == version && version != "" {
 		if _, err := os.Stat(filepath.Join(sourceDir, rel)); err == nil {
 			renderBuildResult(w, "BUILD OK: "+rel+" ("+goos+"/"+goarch+") (version "+version+" cached)")
 			return
@@ -318,7 +337,7 @@ func handleUIBuild(w http.ResponseWriter, r *http.Request, sourceDir string) {
 	switch {
 	case ctx.Err() == context.DeadlineExceeded:
 		os.Remove(filepath.Join(sourceDir, tmp))
-		renderBuildResult(w, "BUILD TIMED OUT AFTER 300s\n"+tail)
+		renderBuildResult(w, fmt.Sprintf("BUILD TIMED OUT AFTER %.0fs\n", buildTimeout.Seconds())+tail)
 	case err != nil:
 		os.Remove(filepath.Join(sourceDir, tmp))
 		renderBuildResult(w, "BUILD FAILED\n"+tail)
@@ -327,6 +346,10 @@ func handleUIBuild(w http.ResponseWriter, r *http.Request, sourceDir string) {
 		// working binary on disk.
 		if out, err := runGoTest(ctx, sourceDir); err != nil {
 			os.Remove(filepath.Join(sourceDir, tmp))
+			if ctx.Err() != nil {
+				renderBuildResult(w, fmt.Sprintf("BUILD TIMED OUT AFTER %.0fs (during tests; vet, build and test share one budget)\n", buildTimeout.Seconds())+buildOutputTail(out))
+				return
+			}
 			sig := failureSignature(string(out))
 			revert, steer := buildAttempts.fail(sig)
 			msg := "BUILD FAILED: TESTS FAILED, OLD BINARY KEPT\n" + buildOutputTail(out)

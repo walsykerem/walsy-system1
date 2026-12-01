@@ -7,11 +7,13 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestResolveBuildTarget(t *testing.T) {
@@ -314,5 +316,167 @@ func TestVersionWriteFailureRestoresPrevBinary(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, rel+".prev")); !os.IsNotExist(err) {
 		t.Fatal("version-write failure left a stale .prev")
+	}
+}
+
+// The build must name a package that actually holds main. The module root has
+// no Go files, so "." failed every real dashboard build while the unit tests
+// stubbed runGoBuild and never resolved a package.
+func TestRunGoBuildBuildsTheMainPackage(t *testing.T) {
+	if testing.Short() {
+		t.Skip("invokes the real toolchain")
+	}
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("no caller info")
+	}
+	root := filepath.Dir(filepath.Dir(filepath.Dir(file)))
+	out := filepath.ToSlash(filepath.Join("dist", "build-probe-"+strconv.Itoa(os.Getpid())))
+	abs := filepath.Join(root, out)
+	t.Cleanup(func() { _ = os.Remove(abs) })
+	if err := os.MkdirAll(filepath.Join(root, "dist"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	b, err := runGoBuild(context.Background(), root, out, runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		t.Fatalf("runGoBuild: %v\n%s", err, b)
+	}
+	st, err := os.Stat(abs)
+	if err != nil {
+		t.Fatalf("build reported success but wrote nothing: %v", err)
+	}
+	if st.Size() == 0 {
+		t.Fatal("built binary is empty")
+	}
+}
+
+// An unknown installed version is not proof of a stale binary. Deleting the
+// live binary and its backup before a build that then fails leaves nothing to
+// serve, which is what an unreadable or absent state file used to do.
+func TestBuildKeepsBinaryWhenInstalledVersionUnknown(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	rel := filepath.Join("dist", "walsy-system1-"+runtime.GOOS+"-"+runtime.GOARCH)
+	if err := os.MkdirAll(filepath.Join(dir, "dist"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "release.tag"), []byte("2.0.0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for path, body := range map[string]string{rel: "live", rel + ".prev": "prev"} {
+		if err := os.WriteFile(filepath.Join(dir, path), []byte(body), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	origBuild, origVet, origTest := runGoBuild, runGoVet, runGoTest
+	t.Cleanup(func() { runGoBuild, runGoVet, runGoTest = origBuild, origVet, origTest })
+	runGoVet = func(context.Context, string) ([]byte, error) { return nil, nil }
+	runGoTest = func(context.Context, string) ([]byte, error) { return nil, nil }
+	runGoBuild = func(context.Context, string, string, string, string) ([]byte, error) {
+		return []byte("no Go files"), errors.New("build failed")
+	}
+
+	rec := httptest.NewRecorder()
+	handleUIBuild(rec, dashRequest(http.MethodPost, "/ui/build", nil), dir)
+	if !strings.Contains(rec.Body.String(), "BUILD FAILED") {
+		t.Fatalf("banner = %q", rec.Body.String())
+	}
+	for path, want := range map[string]string{rel: "live", rel + ".prev": "prev"} {
+		got, err := os.ReadFile(filepath.Join(dir, path))
+		if err != nil {
+			t.Fatalf("%s was deleted before the build succeeded: %v", path, err)
+		}
+		if string(got) != want {
+			t.Fatalf("%s = %q, want %q", path, got, want)
+		}
+	}
+}
+
+// The test step shares one budget with vet and build, so a budget exhausted
+// during tests must read as a timeout, not as "TESTS FAILED".
+func TestBuildTestStepTimeoutIsReported(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "dist"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	origBuild, origVet, origTest, origTimeout := runGoBuild, runGoVet, runGoTest, buildTimeout
+	t.Cleanup(func() { runGoBuild, runGoVet, runGoTest, buildTimeout = origBuild, origVet, origTest, origTimeout })
+	buildTimeout = 200 * time.Millisecond
+	runGoVet = func(context.Context, string) ([]byte, error) { return nil, nil }
+	runGoBuild = func(_ context.Context, d, out, _, _ string) ([]byte, error) {
+		return nil, os.WriteFile(filepath.Join(d, out), []byte("new"), 0755)
+	}
+	runGoTest = func(ctx context.Context, _ string) ([]byte, error) {
+		<-ctx.Done()
+		return []byte("test log"), ctx.Err()
+	}
+	rec := httptest.NewRecorder()
+	handleUIBuild(rec, dashRequest(http.MethodPost, "/ui/build", nil), dir)
+	body := rec.Body.String()
+	if !strings.Contains(body, "BUILD TIMED OUT") || strings.Contains(body, "TESTS FAILED") {
+		t.Fatalf("banner = %q", body)
+	}
+	rel := filepath.Join("dist", "walsy-system1-"+runtime.GOOS+"-"+runtime.GOARCH)
+	if _, err := os.Stat(filepath.Join(dir, rel+".tmp")); !os.IsNotExist(err) {
+		t.Fatal("timed-out build left its .tmp behind")
+	}
+}
+
+// A worktree failure that is not "no git" or "not a repository" must fail the
+// build: falling back to the dirty tree would ship vcs.modified=true as BUILD OK.
+func TestRunGoBuildWorktreeErrorFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	for _, d := range []string{filepath.Join(dir, "dist"), filepath.Join(dir, "cmd", "walsy-system1")} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(rel, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, rel), []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("go.mod", "module t\n\ngo 1.26\n")
+	write(filepath.Join("cmd", "walsy-system1", "main.go"), "package main\n\nfunc main() {}\n")
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		t.Skipf("no go toolchain: %v", err)
+	}
+	bin := t.TempDir()
+	git := filepath.Join(bin, "git")
+	// inWorkTree asks git whether dir is a work tree; the fake answers that
+	// probe and fails every other subcommand with the given message.
+	fakeGit := func(inTree bool, msg string) {
+		t.Helper()
+		answer := "false"
+		if inTree {
+			answer = "true"
+		}
+		body := "#!/bin/sh\nfor a in \"$@\"; do if [ \"$a\" = rev-parse ]; then echo " + answer + "; exit 0; fi; done\n" +
+			"echo '" + msg + "' >&2\nexit 128\n"
+		if err := os.WriteFile(git, []byte(body), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+filepath.Dir(goBin))
+
+	fakeGit(true, "fatal: could not create work tree dir: Permission denied")
+	out, err := runGoBuild(context.Background(), dir, filepath.Join("dist", "candidate.tmp"), "linux", "amd64")
+	if err == nil || !strings.Contains(err.Error(), "git worktree add failed") {
+		t.Fatalf("worktree failure did not fail the build: err = %v, out = %s", err, out)
+	}
+
+	// A tree that is not a repository may still build from the working tree.
+	fakeGit(false, "fatal: not a git repository (or any of the parent directories): .git")
+	out, err = runGoBuild(context.Background(), dir, filepath.Join("dist", "candidate.tmp"), "linux", "amd64")
+	if err != nil {
+		t.Fatalf("non-repository fallback failed: %v: %s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "dist", "candidate.tmp")); err != nil {
+		t.Fatalf("fallback build produced no binary: %v", err)
 	}
 }

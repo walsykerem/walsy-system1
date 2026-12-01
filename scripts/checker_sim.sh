@@ -15,14 +15,17 @@ export CGO_ENABLED=0
 
 pass=0
 fail=0
+skips=0
 ok() { echo "PASS $1"; pass=$((pass + 1)); }
 no() { echo "FAIL $1"; fail=$((fail + 1)); }
+sk() { echo "SKIP $1"; skips=$((skips + 1)); }
 
-# 1. Test inventory floor: 49+ checker tests must be discoverable.
+# 1. Test inventory floor: 550+ checker tests must be discoverable (561 at
+# fix8). The floor catches mass deletion, not small edits.
 # Count the repo's own sources, not `go test -list ./...`: that output silently
 # shrinks to the packages that happen to compile (24 vs 516 under contention).
 n="$(grep -h '^func Test' internal/app/*_test.go | wc -l | tr -d ' ')"
-if [ "$n" -ge 49 ]; then ok "tests>=49 ($n)"; else no "tests>=49 ($n)"; fi
+if [ "$n" -ge 550 ]; then ok "tests>=550 ($n)"; else no "tests>=550 ($n)"; fi
 
 # 2. Cache dir wiped on both stdin transports, persistent state untouched.
 # Both tests pin TMPDIR/HOME to their own t.TempDir(); nothing here shares a path.
@@ -38,14 +41,14 @@ else
 fi
 
 if [ "${CHECKER_SIM_SKIP_LIVE:-0}" = "1" ]; then
-  echo "SKIP dashboard-live (CHECKER_SIM_SKIP_LIVE=1)"
+  sk "dashboard-live (CHECKER_SIM_SKIP_LIVE=1)"
 else
   # 4. Exactly one dashboard listener, bound to loopback:8787.
   lsof_out="$(lsof -nP -iTCP:8787 -sTCP:LISTEN 2>/dev/null || true)"
   lines="$(printf '%s\n' "$lsof_out" | grep -c LISTEN || true)"
   bound="$(printf '%s\n' "$lsof_out" | grep -c '127.0.0.1:8787 (LISTEN)' || true)"
   if [ "$lines" -eq 0 ]; then
-    echo "SKIP dashboard-listener (not running)"
+    sk "dashboard-listener (not running)"
   elif [ "$lines" -eq 1 ] && [ "$bound" -eq 1 ]; then
     ok "dashboard-listener"
   else
@@ -59,10 +62,10 @@ else
     evil="$(curl -sS -m 3 -o /dev/null -w '%{http_code}' -H 'Host: evil.example.com' http://127.0.0.1:8787/ 2>/dev/null || true)"
     if [ "$evil" = "400" ]; then ok "host-evil-400"; else no "host-evil-400 ($evil)"; fi
   else
-    echo "SKIP dashboard-host (not running)"
-    echo "SKIP dashboard-host-evil (not running)"
+    sk "dashboard-host (not running)"
+    sk "dashboard-host-evil (not running)"
   fi
 fi
 
-echo "checker-sim: $pass PASS $fail FAIL"
+echo "checker-sim: $pass PASS $fail FAIL $skips SKIP"
 [ "$fail" -eq 0 ]

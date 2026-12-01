@@ -89,3 +89,68 @@ func TestOldContentOnDisk(t *testing.T) {
 		t.Fatalf("emptying write on real file = %+v want diff-wipe", v)
 	}
 }
+
+// A command tool is refused on every destructive arm the regex claims to cover
+// (rm -rf, mkfs, dd of=, shred, truncate -s 0); the refusal names its reason and
+// never becomes a model call. A non-command tool, or an ordinary command, passes.
+func TestArgsDestructiveCheck(t *testing.T) {
+	destructive := []string{
+		`{"command":"rm -rf /tmp/x"}`,
+		`{"command":"mkfs.ext4 /dev/sda1"}`,
+		`{"command":"dd if=/dev/zero of=/dev/sda"}`,
+		`{"command":"shred -u secrets.txt"}`,
+		`{"command":"truncate -s 0 data.db"}`,
+	}
+	for _, args := range destructive {
+		v := argsDestructiveCheck("bash", []byte(args))
+		if !v.Refuse || v.Code != "diff-dangerous-command" || v.Steer == "" {
+			t.Errorf("argsDestructiveCheck(bash, %s) = %+v, want refusal", args, v)
+		}
+	}
+	for _, c := range []struct{ tool, args string }{
+		{"write_file", `{"command":"rm -rf /tmp/x"}`}, // body mentions rm, not a command tool
+		{"bash", `{"command":"go test ./..."}`},
+		{"bash", `{"command":"grep -rn rm ./internal"}`},
+	} {
+		if v := argsDestructiveCheck(c.tool, []byte(c.args)); v.Refuse {
+			t.Errorf("argsDestructiveCheck(%s, %s) refused: %+v", c.tool, c.args, v)
+		}
+	}
+}
+
+// A credential shape in raw arguments is refused with "diff-secret" and a steer
+// that names the fix without echoing the secret back into the transcript.
+func TestArgsSecretCheck(t *testing.T) {
+	refused := []struct{ name, args, secret string }{
+		{"pem key", `{"body":"-----BEGIN RSA PRIVATE KEY-----\nMIIE"}`, "PRIVATE KEY"},
+		{"aws key id", `{"env":"AKIAIOSFODNN7EXAMPLE"}`, "AKIAIOSFODNN7EXAMPLE"},
+		{"github token", `{"token":"ghp_abcdefghijklmnopqrstuvwx"}`, "ghp_abcdefghijklmnopqrstuvwx"},
+		{"slack token", `{"token":"xoxb-1234567890-abcdef"}`, "xoxb-1234567890-abcdef"},
+		{"jwt", `{"auth":"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"}`, "eyJhbGciOiJIUzI1NiJ9"},
+		{"stripe key", `{"key":"sk_live_1234567890abc"}`, "sk_live_1234567890abc"},
+		{"password assign", `{"password":"correcthorse"}`, "correcthorse"},
+	}
+	for _, c := range refused {
+		v := argsSecretCheck([]byte(c.args))
+		if !v.Refuse || v.Code != "diff-secret" {
+			t.Errorf("%s: argsSecretCheck = %+v, want diff-secret", c.name, v)
+			continue
+		}
+		if v.Steer == "" {
+			t.Errorf("%s: refusal carried no next action", c.name)
+		}
+		if strings.Contains(v.Steer, c.secret) {
+			t.Errorf("%s: steer echoed the secret: %s", c.name, v.Steer)
+		}
+	}
+	for _, args := range []string{
+		`{"command":"go test ./..."}`,
+		`{"password":"$DB_PASS"}`,
+		`{"api_key":"<from key store>"}`,
+		`{"note":"rotate the token in the key store"}`,
+	} {
+		if v := argsSecretCheck([]byte(args)); v.Refuse {
+			t.Errorf("argsSecretCheck(%s) refused: %+v", args, v)
+		}
+	}
+}
