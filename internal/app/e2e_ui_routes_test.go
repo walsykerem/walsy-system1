@@ -925,3 +925,30 @@ func TestUirProviderSheetRefusals(t *testing.T) {
 		t.Fatal("provider sheet must render the key panel")
 	}
 }
+
+// A key that is well formed but cannot be persisted is a storage failure, not a
+// credential rejection: the operator must not go hunting a good key.
+func TestUirKeySaveFailureIsNotBlamedOnTheKey(t *testing.T) {
+	h, home := uirHandler(t)
+	up := uirLoopback(t, http.StatusOK)
+	const name = "UIR-KEYWRITE"
+	uirRedirect(t, uirForm(t, h, "/ui/providers", addProviderForm(name, up.URL, "K")), "PROVIDER SAVED")
+	keysDir := filepath.Join(uirStateDir(t, home), "keys")
+	if err := os.MkdirAll(keysDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(keysDir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(keysDir, 0700) })
+	uirRedirect(t, uirForm(t, h, "/ui/providers/keys", url.Values{"name": {name}, "action": {"add"}, "key": {"k-good"}}), "STATE WRITE FAILED")
+
+	// An unreadable store is reported as such, still without blaming the key.
+	if err := os.Chmod(keysDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(keysDir, keyFileName(name, t)), []byte("k1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	uirRedirect(t, uirForm(t, h, "/ui/providers/keys", url.Values{"name": {name}, "action": {"add"}, "key": {"k-good"}}), "STATE UNAVAILABLE")
+}

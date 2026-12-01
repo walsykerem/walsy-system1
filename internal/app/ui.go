@@ -366,8 +366,18 @@ func uiProviderKey(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, errKeyLimit):
 			uiGo(w, r, target, "KEY LIMIT REACHED")
 			return
-		case err != nil:
+		case err != nil && (strings.TrimSpace(form.Get("key")) == "" || !validKey(form.Get("key"))):
 			uiGo(w, r, target, "INVALID KEY")
+			return
+		case err != nil:
+			// The key itself is sound, so the failure was storage. Reporting
+			// INVALID KEY here would send the operator hunting a bad credential
+			// that is actually fine.
+			if _, loadErr := loadKeys(name); loadErr != nil {
+				uiGo(w, r, target, "STATE UNAVAILABLE")
+				return
+			}
+			uiGo(w, r, target, "STATE WRITE FAILED")
 			return
 		}
 		uiGo(w, r, target, "KEY ADDED")

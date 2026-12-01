@@ -651,6 +651,10 @@ func TestHtpConcurrencyProbe(t *testing.T) {
 		}
 		client.CloseIdleConnections()
 	}
+	// shortcut: the receipt ledger is written inside the handler but its append
+	// is not bound to the request context, so a late write can land after the
+	// last reply; wait it out instead of racing t.TempDir cleanup.
+	time.Sleep(300 * time.Millisecond)
 }
 
 // A stalled advisory SO must not pin the client for its whole duration: the
