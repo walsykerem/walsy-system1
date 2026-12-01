@@ -182,6 +182,12 @@ func removeStateFile(path string) error {
 
 // writeStateFile promotes a 0600 temp file, never following an existing symlink.
 func writeStateFile(path string, data []byte) error {
+	// readStateFile rejects an over-cap file, so a write past the same ceiling
+	// would leave state permanently unreadable. Refuse at the one write choke
+	// point instead of bricking every later load.
+	if len(data) > maxStateFileBytes {
+		return fmt.Errorf("state file too large")
+	}
 	dir, err := stateDir()
 	if err != nil {
 		return err
@@ -361,6 +367,11 @@ func saveCombo(steps []stateStep) error {
 	}
 	var b strings.Builder
 	for _, s := range steps {
+		// loadCombo drops names this long, so writing one would silently lose the
+		// step on the next read. Refuse instead of persisting a liar.
+		if len(s.Provider) > maxProviderNameLen {
+			return fmt.Errorf("combo provider name too long")
+		}
 		if s.Provider == "" || isDemoName(s.Provider) || (s.Model != "" && !validModel(s.Model)) {
 			continue
 		}

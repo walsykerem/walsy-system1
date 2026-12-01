@@ -25,7 +25,7 @@ const (
 var writeVerbs = []string{
 	"write", "edit", "create", "patch", "append",
 	"delete", "remove", "move", "rename", "mkdir", "rm", "mv",
-	"update", "put", "insert", "set", "save",
+	"update", "put", "insert", "set", "save", "replace",
 }
 
 var pathArgs = []string{
@@ -234,7 +234,13 @@ func isWriteTool(tool string) bool {
 
 // commandVerbs name the tools that run a shell command, so the destructive-arg
 // scan only judges those and not an ordinary write whose body mentions "rm".
-var commandVerbs = []string{"run", "command", "bash", "shell", "exec", "terminal", "sh", "cmd"}
+// A false positive here only adds a regex scan, so the list errs wide: the
+// language and shell runners a client can name are included, since a tool that
+// executes text can delete files as easily as bash can.
+var commandVerbs = []string{
+	"run", "command", "bash", "shell", "exec", "terminal", "sh", "cmd",
+	"execute", "script", "python", "node", "deno", "zsh", "fish", "pwsh", "powershell",
+}
 
 func isCommandTool(tool string) bool {
 	for _, seg := range toolSegments(tool) {

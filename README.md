@@ -60,7 +60,11 @@ and keeps its own `-listen` port.
 
 ## System One mode
 
-- `advisory` (default): fail-open. In-scope JSON-RPC requests (`initialize`,
+The mode must be selected explicitly (`WALSY_SO_MODE` or `so_mode` in
+`~/.walsy-system1/config.txt`); with neither set the process refuses to start
+and exits 2, so a missing mode is a startup error, never a silent default.
+
+- `advisory`: fail-open. In-scope JSON-RPC requests (`initialize`,
   `tools/call`) with explicit decision capability may ask SO; out-of-scope
   frames pass through without an SO call. All frames are relayed byte-for-byte
   to the upstream with no added client-visible delay. No client change required.

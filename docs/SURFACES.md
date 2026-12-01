@@ -65,7 +65,7 @@ real-browser agent (F, Chrome on an isolated :8794 instance), then re-checked by
 
 - E1 `GET /` — PASS · E2 `GET /style.css` — PASS · E3 `GET /favicon.ico` — PASS (204) · E4 `GET /api/health` — PASS
 - E5 unknown route — PASS (404 JSON)
-- E6 method and `sameOrigin` guards — PASS (405 on wrong method, 403 cross-origin, 400 malformed)
+- E6 method and `sameOrigin` guards — PASS (dashboard answers 400 `method or origin not allowed` for both wrong method and cross-origin; the MCP HTTP transport answers 405 wrong method / 403 cross-origin / 400 malformed)
 - E7 loopback `Host` guard — PASS
 - E8 `Cache-Control: no-store` — PASS (documents, assets, JSON)
 - E9 hash navigation — PASS (back button restores closed state; combo POSTs return to `/` without the hash, accepted)

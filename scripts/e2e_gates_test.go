@@ -1,0 +1,296 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// gate_repo returns the module root for this test package.
+func gate_repo(t *testing.T) string {
+	t.Helper()
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+// gate_exec runs bin in dir and returns stdout, stderr and the real exit code.
+func gate_exec(t *testing.T, dir, bin string, args ...string) (string, string, int) {
+	t.Helper()
+	return gate_execEnv(t, dir, nil, bin, args...)
+}
+
+// gate_execEnv is gate_exec with extra environment entries appended.
+func gate_execEnv(t *testing.T, dir string, extraEnv []string, bin string, args ...string) (string, string, int) {
+	t.Helper()
+	cmd := exec.Command(bin, args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), extraEnv...)
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	err := cmd.Run()
+	code := 0
+	if err != nil {
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) {
+			t.Fatalf("run %s: %v", bin, err)
+		}
+		code = ee.ExitCode()
+	}
+	return out.String(), errOut.String(), code
+}
+
+// gate_buildCLI builds a gate binary once so the test sees its real exit code.
+// `go run` collapses every non-zero child exit to 1, which hides the 1-vs-2
+// distinction the gates rely on.
+func gate_buildCLI(t *testing.T, pkg string) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), filepath.Base(pkg))
+	cmd := exec.Command("go", "build", "-o", bin, pkg)
+	cmd.Dir = gate_repo(t)
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("go build %s: %v\n%s", pkg, err, out)
+	}
+	return bin
+}
+
+// gate_replica copies one checker script into a throwaway module so its exit
+// code can be tested without the real repo's state.
+func gate_replica(t *testing.T, scriptName string, scriptBody []byte, appTest string) string {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "scripts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "internal", "app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(root, "scripts", scriptName)
+	if err := os.WriteFile(script, scriptBody, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module replica\n\ngo 1.26\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "internal", "app", "app_test.go"), []byte(appTest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return script
+}
+
+func gate_scriptBody(t *testing.T, name string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(gate_repo(t), "scripts", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// gate_simTest is a module body with 1+n `func Test` lines plus a sub-benchmark,
+// so checker_sim's floor, cache test and bench check can all pass.
+func gate_simTest(n int) string {
+	var b strings.Builder
+	b.WriteString("package app\n\nimport \"testing\"\n\n")
+	b.WriteString("func TestNoDiskCacheDirOnMCPStart(t *testing.T) {}\n")
+	for i := 0; i < n; i++ {
+		fmt.Fprintf(&b, "func TestG%03d(t *testing.T) {}\n", i)
+	}
+	b.WriteString("func BenchmarkSOStateBuild(b *testing.B) {\n\tb.Run(\"state_build\", func(b *testing.B) {\n\t\tfor i := 0; i < b.N; i++ {\n\t\t}\n\t})\n}\n")
+	return b.String()
+}
+
+// checker_sim.sh's 550-test floor must accept exactly 550 and reject 549, with
+// every other check green so the floor alone decides the verdict.
+func TestGateCheckerSimFloorBites(t *testing.T) {
+	body := gate_scriptBody(t, "checker_sim.sh")
+	skipLive := []string{"CHECKER_SIM_SKIP_LIVE=1", "GOCACHE=" + os.Getenv("GOCACHE")}
+
+	passScript := gate_replica(t, "checker_sim.sh", body, gate_simTest(549)) // 549+1 = 550
+	out, _, code := gate_execEnv(t, filepath.Dir(filepath.Dir(passScript)), skipLive, "bash", passScript)
+	if code != 0 {
+		t.Fatalf("550-test replica exited %d:\n%s", code, out)
+	}
+	for _, want := range []string{
+		"PASS tests>=550 (550)",
+		"PASS cache-dir",
+		"PASS bench-so-state",
+		"checker-sim: 3 PASS 0 FAIL 1 SKIP",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("pass replica missing %q:\n%s", want, out)
+		}
+	}
+
+	brokenScript := gate_replica(t, "checker_sim.sh", body, gate_simTest(548)) // 548+1 = 549
+	out, _, code = gate_execEnv(t, filepath.Dir(filepath.Dir(brokenScript)), skipLive, "bash", brokenScript)
+	if code == 0 {
+		t.Fatalf("gate accepted a repo below its floor:\n%s", out)
+	}
+	for _, want := range []string{
+		"FAIL tests>=550 (549)",
+		"checker-sim: 2 PASS 1 FAIL 1 SKIP",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("broken replica missing %q:\n%s", want, out)
+		}
+	}
+}
+
+// gate_auditTest builds the audit replica body with the named tests.
+func gate_auditTest(names []string) string {
+	var b strings.Builder
+	b.WriteString("package app\n\nimport \"testing\"\n\n")
+	for _, n := range names {
+		fmt.Fprintf(&b, "func %s(t *testing.T) {}\n", n)
+	}
+	return b.String()
+}
+
+// checker_audit.sh must fail when one of its -run names no longer exists: a
+// name mismatch makes `go test -run` exit 0 with zero tests run.
+func TestGateCheckerAuditFailsOnVanishedName(t *testing.T) {
+	body := gate_scriptBody(t, "checker_audit.sh")
+	names := []string{
+		"TestRelayLogRecordsOutcomeWithoutPayload",
+		"TestBridgeLogsBothDirections",
+		"TestAuditRotatesAtCap",
+		"TestItem2APILogsFromAuditJSONL",
+		"TestLogsSheetRendersRecordedCall",
+	}
+
+	passScript := gate_replica(t, "checker_audit.sh", body, gate_auditTest(names))
+	out, _, code := gate_exec(t, filepath.Dir(filepath.Dir(passScript)), "bash", passScript)
+	if code != 0 {
+		t.Fatalf("audit replica exited %d:\n%s", code, out)
+	}
+	if !strings.Contains(out, "AUDIT-OK") {
+		t.Fatalf("pass replica missing AUDIT-OK:\n%s", out)
+	}
+
+	brokenScript := gate_replica(t, "checker_audit.sh", body, gate_auditTest(names[:4]))
+	out, errOut, code := gate_exec(t, filepath.Dir(filepath.Dir(brokenScript)), "bash", brokenScript)
+	if code == 0 {
+		t.Fatalf("gate passed with a vanished -run name:\n%s", out)
+	}
+	if strings.Contains(out, "AUDIT-OK") {
+		t.Fatalf("gate printed AUDIT-OK after a vanished -run name:\n%s", out)
+	}
+	// The reason goes to stderr: stdout is the go test log it replays.
+	if !strings.Contains(errOut, "checker-audit:") {
+		t.Fatalf("gate did not explain the zero-match failure:\nstdout:\n%s\nstderr:\n%s", out, errOut)
+	}
+
+	// Subtests must not stand in for a missing top-level test: one test with
+	// several subtests would otherwise reach the expected count alone.
+	inflated := strings.Replace(gate_auditTest(names[:4]), "func TestBridgeLogsBothDirections(t *testing.T) {}",
+		"func TestBridgeLogsBothDirections(t *testing.T) {\n\tt.Run(\"a\", func(t *testing.T) {})\n\tt.Run(\"b\", func(t *testing.T) {})\n\tt.Run(\"c\", func(t *testing.T) {})\n}",
+		1)
+	if inflated == gate_auditTest(names[:4]) {
+		t.Fatal("replica fixture no longer contains TestBridgeLogsBothDirections")
+	}
+	inflatedScript := gate_replica(t, "checker_audit.sh", body, inflated)
+	out, errOut, code = gate_exec(t, filepath.Dir(filepath.Dir(inflatedScript)), "bash", inflatedScript)
+	if code == 0 {
+		t.Fatalf("gate counted subtest PASS lines as named tests:\n%s", out)
+	}
+	if !strings.Contains(errOut, "checker-audit: expected 5 named tests to pass, saw 4") {
+		t.Fatalf("gate miscounted: stderr:\n%s\nstdout:\n%s", errOut, out)
+	}
+
+	// A named test that exists but fails must also fail the gate.
+	failing := strings.Replace(gate_auditTest(names), "func TestAuditRotatesAtCap(t *testing.T) {}",
+		"func TestAuditRotatesAtCap(t *testing.T) { t.Fatal(\"rotated wrongly\") }", 1)
+	if failing == gate_auditTest(names) {
+		t.Fatal("replica fixture no longer contains TestAuditRotatesAtCap")
+	}
+	failScript := gate_replica(t, "checker_audit.sh", body, failing)
+	out, _, code = gate_exec(t, filepath.Dir(filepath.Dir(failScript)), "bash", failScript)
+	if code == 0 {
+		t.Fatalf("gate passed with a failing named test:\n%s", out)
+	}
+	if strings.Contains(out, "AUDIT-OK") {
+		t.Fatalf("gate printed AUDIT-OK after a failing test:\n%s", out)
+	}
+}
+
+// The recondigest gate must exit 0 on a digest and non-zero with no digest line
+// when the report carries none.
+func TestGateRecondigestExitCodes(t *testing.T) {
+	bin := gate_buildCLI(t, "./scripts/recondigest")
+	dir := t.TempDir()
+	good := filepath.Join(dir, "good.json")
+	if err := os.WriteFile(good, []byte(`{"digest":"sha-main","kind":"macho"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, _, code := gate_exec(t, dir, bin, good)
+	if code != 0 {
+		t.Fatalf("good report exit = %d, want 0", code)
+	}
+	for _, want := range []string{"lrecon digest: sha-main", "lrecon kind: macho"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("good report missing %q:\n%s", want, out)
+		}
+	}
+
+	bad := filepath.Join(dir, "bad.json")
+	if err := os.WriteFile(bad, []byte(`{"kind":"macho"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, errOut, code := gate_exec(t, dir, bin, bad)
+	if code == 0 {
+		t.Fatal("gate passed with no digest")
+	}
+	if strings.Contains(out, "lrecon digest:") {
+		t.Fatalf("digest line printed with no digest:\n%s", out)
+	}
+	if !strings.Contains(errOut, "no digest in report") {
+		t.Fatalf("stderr = %q, want no-digest error", errOut)
+	}
+
+	if _, _, code := gate_exec(t, dir, bin); code != 2 {
+		t.Fatalf("usage exit = %d, want 2", code)
+	}
+}
+
+// The asciiscan gate must exit 0 on clean files, 1 naming the line on a high
+// byte, and 2 on an empty list (verify.sh builds the list from globs).
+func TestGateAsciiscanExitCodes(t *testing.T) {
+	bin := gate_buildCLI(t, "./scripts/asciiscan")
+	dir := t.TempDir()
+	clean := filepath.Join(dir, "clean.go")
+	if err := os.WriteFile(clean, []byte("package main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, _, code := gate_exec(t, dir, bin, clean)
+	if code != 0 {
+		t.Fatalf("clean exit = %d, want 0", code)
+	}
+	if out != "ascii clean: 1 files\n" {
+		t.Fatalf("clean stdout = %q", out)
+	}
+
+	bad := filepath.Join(dir, "bad.go")
+	if err := os.WriteFile(bad, []byte("ok\n\xff\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, errOut, code := gate_exec(t, dir, bin, bad)
+	if code != 1 {
+		t.Fatalf("bad exit = %d, want 1", code)
+	}
+	if !strings.Contains(errOut, "non-ascii: "+bad+":2") {
+		t.Fatalf("stderr = %q, want non-ascii at line 2", errOut)
+	}
+
+	if _, _, code := gate_exec(t, dir, bin); code != 2 {
+		t.Fatalf("empty list exit = %d, want 2", code)
+	}
+}

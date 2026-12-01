@@ -179,22 +179,33 @@ func gateKeyBytes(request []byte, cap capabilityConfig) [32]byte {
 }
 
 // foldKeyState drops only exact polite/filler tokens from state text so a
-// rephrased request reuses its cell. Meaning-bearing words are never dropped.
+// rephrased request reuses its cell. Meaning-bearing words are never dropped:
+// a demonstrative (this/that) selects its referent, so it stays in the key.
 var keyStateFillers = map[string]bool{
 	"please": true, "kindly": true, "just": true, "simply": true,
-	"this": true, "that": true, "same": true, "the": true, "a": true, "an": true,
+	"the": true, "a": true, "an": true,
 }
 
 func foldKeyState(obj map[string]any) {
-	if s, ok := obj["state"].(string); ok {
-		words := strings.Fields(s)
-		out := words[:0]
-		for _, w := range words {
-			if !keyStateFillers[w] {
-				out = append(out, w)
+	// "request" is decision content too (buildState's fallback, route.go:357),
+	// so it folds like "state" or a padded rephrase misses its own cell.
+	for _, field := range [2]string{"state", "request"} {
+		if s, ok := obj[field].(string); ok {
+			words := strings.Fields(s)
+			out := words[:0]
+			for i := 0; i < len(words); i++ {
+				// "this same" is one redundant collocation: drop the pair without
+				// erasing which referent a lone "this"/"that" names.
+				if i+1 < len(words) && words[i] == "this" && words[i+1] == "same" {
+					i++
+					continue
+				}
+				if !keyStateFillers[words[i]] {
+					out = append(out, words[i])
+				}
 			}
+			obj[field] = strings.Join(out, " ")
 		}
-		obj["state"] = strings.Join(out, " ")
 	}
 	if params, ok := obj["params"].(map[string]any); ok {
 		foldKeyState(params)
@@ -236,8 +247,14 @@ func buildSOStateDetailed(request string) (string, error) {
 	}
 	// Make the state gate-shaped so SO is reachable; never invent content.
 	// A bare static word (ping, status, ...) is left untouched so Layer 0
-	// answers it for free instead of paying for a model call.
+	// answers it for free instead of paying for a model call. When "state" is
+	// absent the prompt lives under "request" (buildState's fallback,
+	// route.go:357); read it here too, or the synthesized prefix shadows it and
+	// the decision is made on empty text.
 	s, _ := obj["state"].(string)
+	if s == "" {
+		s, _ = obj["request"].(string)
+	}
 	if !isLabelShaped(s) && !staticShortCircuit(s) {
 		obj["state"] = "decide: " + s
 	}
@@ -309,11 +326,9 @@ func cacheResult(r routeResult) cachedDecision {
 		// a coarse bucket, so a hit can rebuild it for toolsDecide like an admit.
 		return cachedDecision{Abstain: true, Reason: r.Reason, ConfBucket: confBucket(r.LastDecision.Conf), Label: label, Steer: r.Steer}
 	}
-	label := r.Label
-	if label == "" {
-		label = r.LastDecision.Choice
-	}
-	return cachedDecision{Choice: "yes", ConfBucket: r.ConfBucket, Reason: "margin=1", Label: label, Steer: r.Steer}
+	// Label is stored verbatim, never synthesized: a hit must expose exactly
+	// the label the live admit exposed. The typed choice stays in Choice.
+	return cachedDecision{Choice: "yes", ConfBucket: r.ConfBucket, Reason: "margin=1", Label: r.Label, Steer: r.Steer}
 }
 
 // bucketConf maps the stored allowlisted bucket back to its lower bound, so a
@@ -342,19 +357,21 @@ func cachedResult(c cachedDecision) routeResult {
 		return routeResult{Decision: decPass, Reason: c.Reason, Abstained: true, ConfBucket: c.ConfBucket, Label: label, Steer: c.Steer,
 			LastDecision: soDecision{Choice: label, Conf: bucketConf(c.ConfBucket)}}
 	}
-	label := c.Label
-	if label == "" {
-		label = c.Choice
+	last := c.Label
+	if last == "" {
+		last = c.Choice
 	}
 	return routeResult{Decision: decPin, Reason: "cache-hit", Covered: true,
-		ConfBucket: c.ConfBucket, Label: label, Steer: c.Steer,
-		LastDecision: soDecision{Choice: label, Conf: bucketConf(c.ConfBucket)}}
+		ConfBucket: c.ConfBucket, Label: c.Label, Steer: c.Steer,
+		LastDecision: soDecision{Choice: last, Conf: bucketConf(c.ConfBucket)}}
 }
 
 // passesKeyConfRule enforces the rule already embedded in the cache key:
 // conf >= 0.8 and, when the endpoint supplies probabilities, margin >= 0.10.
 func passesKeyConfRule(d soDecision) bool {
-	if d.Conf < 0.8 {
+	// Written as a positive test so a NaN confidence fails closed: NaN<0.8 is
+	// false, which used to let an unparseable answer into the key store.
+	if !(d.Conf >= 0.8) {
 		return false
 	}
 	return !d.MarginKnown || d.Margin >= 0.10
@@ -576,7 +593,12 @@ func unwrapParams(raw []byte, f frame) []byte {
 		if json.Unmarshal(raw, &env) == nil && len(env["params"]) > 0 {
 			var p map[string]any
 			params := []byte(env["params"])
-			if json.Unmarshal(params, &p) == nil {
+			// UseNumber keeps integers exact: float64 collapses anything past 2^53,
+			// so two different ids would re-marshal to the same gate key and
+			// report a false cache hit.
+			dec := json.NewDecoder(bytes.NewReader(params))
+			dec.UseNumber()
+			if dec.Decode(&p) == nil {
 				p["method"] = f.Method
 				if b, err := json.Marshal(p); err == nil {
 					return b

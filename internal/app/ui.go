@@ -442,8 +442,17 @@ func uiProviderRemove(w http.ResponseWriter, r *http.Request) {
 		uiGo(w, r, "/", "STATE UNAVAILABLE")
 		return
 	}
+	// Order matters: dependent files first, registry line last, so any failure
+	// leaves the provider listed and the rest of its state intact for a retry
+	// (removal is not atomic). Models are saved after the combo prune because a
+	// dangling combo step breaks every later run, while an empty model list does
+	// not.
 	if err := removeStateFile(path); err != nil {
 		uiGo(w, r, "/", "KEY REMOVE FAILED")
+		return
+	}
+	if err := pruneCombo(name, ""); err != nil {
+		uiGo(w, r, "/", "STATE WRITE FAILED")
 		return
 	}
 	if _, has := all[name]; has {
@@ -452,10 +461,6 @@ func uiProviderRemove(w http.ResponseWriter, r *http.Request) {
 			uiGo(w, r, "/", "STATE WRITE FAILED")
 			return
 		}
-	}
-	if err := pruneCombo(name, ""); err != nil {
-		uiGo(w, r, "/", "STATE WRITE FAILED")
-		return
 	}
 	if err := removeRegistryEntry(name); err != nil {
 		uiGo(w, r, "/", "PROVIDER REMOVE FAILED")
@@ -523,15 +528,18 @@ func uiProviderModel(w http.ResponseWriter, r *http.Request) {
 		list = append(list, model)
 	}
 	all[name] = list
-	if err := saveModels(all); err != nil {
-		uiGo(w, r, target, "STATE WRITE FAILED")
-		return
-	}
+	// Drop the combo entry first: a half-applied removal that leaves a step
+	// pointing at a model the provider no longer serves breaks every later run,
+	// while a dropped step for a model that survives is merely harmless.
 	if action == "remove" {
 		if err := pruneCombo(name, model); err != nil {
 			uiGo(w, r, target, "STATE WRITE FAILED")
 			return
 		}
+	}
+	if err := saveModels(all); err != nil {
+		uiGo(w, r, target, "STATE WRITE FAILED")
+		return
 	}
 	uiGo(w, r, target, msg)
 }
@@ -688,6 +696,14 @@ func uiComboMove(w http.ResponseWriter, r *http.Request) {
 	default:
 		uiGo(w, r, "/", "INVALID FIELD")
 		return
+	}
+	// The combo panel promises "Order is persisted exactly as shown", and a
+	// manual move is the strongest signal of that order. comboOrder sorts by
+	// descending Weight first, so a weight set earlier through /api/combo would
+	// silently resurrect the old order after a drag: drop the hints and let the
+	// persisted line order decide.
+	for j := range steps {
+		steps[j].Weight = 0
 	}
 	if err := saveCombo(steps); err != nil {
 		uiGo(w, r, "/", "STATE WRITE FAILED")

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // auditVerdict is the local final-answer check: OK only when every declared
@@ -89,10 +91,10 @@ func finalAudit(state string) auditVerdict {
 	return auditVerdict{OK: false, Missing: missing, Steer: auditSteer(missing)}
 }
 
-// riskCovered accepts an exact done entry or a done entry that both names the
-// risk and states evidence ("verified api timeout under load" covers "api
-// timeout"). Naming alone is not coverage: a sentence that only restates the
-// risk, or says it was not checked, covers nothing.
+// riskCovered accepts a done entry that both names the risk and states
+// evidence ("verified api timeout under load" covers "api timeout"). Naming
+// alone is not coverage: a sentence that only restates the risk, or says it
+// was not checked, covers nothing. An unhedged false claim is never coverage.
 func riskCovered(key string, done map[string]bool) bool {
 	for d := range done {
 		// Judge the claim, not the risk name it quotes: a risk called
@@ -115,8 +117,8 @@ func stripKey(s, key string) string {
 	for i := 0; i < len(s); {
 		if key != "" && strings.HasPrefix(s[i:], key) {
 			end := i + len(key)
-			before := i == 0 || !isWordByte(s[i-1])
-			after := end == len(s) || !isWordByte(s[end])
+			before := !wordBefore(s, i)
+			after := !wordAfter(s, end)
 			if before && after {
 				b.WriteByte(' ')
 				i = end
@@ -134,9 +136,9 @@ func stripKey(s, key string) string {
 // ok is false when key is not mentioned at all.
 func removeKeyMention(s, key string) (string, bool) {
 	for idx := strings.Index(s, key); idx >= 0; {
-		before := idx == 0 || !isWordByte(s[idx-1])
+		before := !wordBefore(s, idx)
 		end := idx + len(key)
-		after := end == len(s) || !isWordByte(s[end])
+		after := !wordAfter(s, end)
 		if before && after {
 			return s[:idx] + " " + s[end:], true
 		}
@@ -153,9 +155,9 @@ func removeKeyMention(s, key string) (string, bool) {
 // like "test" is not covered by an unrelated "tested".
 func mentionsKey(s, key string) bool {
 	for idx := strings.Index(s, key); idx >= 0; {
-		before := idx == 0 || !isWordByte(s[idx-1])
+		before := !wordBefore(s, idx)
 		end := idx + len(key)
-		after := end == len(s) || !isWordByte(s[end])
+		after := !wordAfter(s, end)
 		if before && after {
 			return true
 		}
@@ -168,15 +170,37 @@ func mentionsKey(s, key string) bool {
 	return false
 }
 
-func isWordByte(b byte) bool {
-	return b == '_' || (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+// isWordRune reports whether r can be part of a word for the boundary rule.
+func isWordRune(r rune) bool {
+	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
+// wordBefore and wordAfter report whether the rune abutting a byte index is a
+// word rune, so the key is only matched on a real word boundary in any script:
+// a non-ASCII byte is no longer mistaken for a separator.
+func wordBefore(s string, i int) bool {
+	if i == 0 {
+		return false
+	}
+	r, _ := utf8.DecodeLastRuneInString(s[:i])
+	return isWordRune(r)
+}
+
+func wordAfter(s string, end int) bool {
+	if end >= len(s) {
+		return false
+	}
+	r, _ := utf8.DecodeRuneInString(s[end:])
+	return isWordRune(r)
 }
 
 // hasEvidence reports whether a done entry states an evidence verb rather than
-// merely restating the item.
+// merely restating the item. The verb must sit on word boundaries, so a word
+// that only contains one ("approved" holds "proved", "unconfirmed" holds
+// "confirmed") is not mistaken for evidence.
 func hasEvidence(s string) bool {
 	for _, w := range []string{"verified", "tested", "fixed", "confirmed", "reproduced", "proved", "validated", "measured", "checked"} {
-		if strings.Contains(s, w) {
+		if mentionsKey(s, w) {
 			return true
 		}
 	}

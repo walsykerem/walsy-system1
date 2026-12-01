@@ -51,6 +51,11 @@ type ComboOutcome struct {
 // last, then wrapped back to the first step, at most this often.
 const comboMaxRounds = 3
 
+// maxProbeBody caps how much of a probe response is read into memory. 64 KiB
+// holds a real SO decision envelope (answers plus trace) with room to spare;
+// a bigger body is not something this probe can judge.
+const maxProbeBody = 64 << 10
+
 // RunCombo walks the ordered steps from first to last, wraps back to the first
 // and repeats, for at most comboMaxRounds passes or until one step answers.
 func RunCombo(steps []ComboStep, timeout time.Duration) ComboOutcome {
@@ -118,7 +123,11 @@ func probeComboStep(s ComboStep, timeout time.Duration) ComboResult {
 		r.LatencyMS = time.Since(start).Milliseconds()
 		return r
 	}
-	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, maxProbeBody+1))
+	tooLarge := len(bodyBytes) > maxProbeBody
+	if tooLarge {
+		bodyBytes = bodyBytes[:maxProbeBody]
+	}
 	respB = len(bodyBytes)
 	resp.Body.Close()
 	cancel()
@@ -132,9 +141,18 @@ func probeComboStep(s ComboStep, timeout time.Duration) ComboResult {
 	case resp.StatusCode >= 200 && resp.StatusCode < 300:
 		// shortcut: body validation applies only to SO-shaped endpoints; other
 		// 2xx probes stay reachability-only to preserve existing behavior.
-		if isSOEndpoint(s.Base) && !validSOProbeBody(bodyBytes) {
-			r.Detail = "invalid system one response"
-			break
+		if isSOEndpoint(s.Base) {
+			// A decision envelope that does not fit, or does not parse, is not
+			// admission. Name the size case separately so an oversized body is
+			// not read as a broken endpoint.
+			if tooLarge {
+				r.Detail = "system one response too large"
+				break
+			}
+			if !validSOProbeBody(bodyBytes) {
+				r.Detail = "invalid system one response"
+				break
+			}
 		}
 		r.OK = true
 		r.Detail = "endpoint reachable"
@@ -187,6 +205,14 @@ func comboModel(s ComboStep) string {
 	}
 	if i := strings.LastIndexByte(s.Name, '/'); i >= 0 && i+1 < len(s.Name) {
 		return s.Name[i+1:]
+	}
+	// No model on the step: ask for one the provider actually serves. A made-up
+	// id (e.g. "clef" on a provider that only serves its own model) makes a live
+	// endpoint look down: keyless 404 fails, and a keyed 4xx blames the key.
+	if models, err := loadModels(); err == nil {
+		if list := models[s.Name]; len(list) > 0 {
+			return list[0]
+		}
 	}
 	return soProbeModel
 }

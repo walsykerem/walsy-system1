@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -110,7 +111,7 @@ func soStateFromEnvelope(e stateEnvelope) (string, error) {
 		return "", err
 	}
 	skel.Prompts = ref.Prompts
-	if utf8.RuneCountInString(e.State) > maxSOStateChars {
+	if utf8.RuneCountInString(state) > maxSOStateChars {
 		if d, ok := distillSOState(skel); ok {
 			skel = d
 		}
@@ -119,14 +120,19 @@ func soStateFromEnvelope(e stateEnvelope) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if e.UntrustedText == "" && e.ToolOutput == "" {
+	// Trust-boundary text is scrubbed here as well as upstream: this function
+	// is the last stop before the wire, so a caller-built envelope cannot leak
+	// a credential through the untrusted_text/tool_output state fields.
+	untrusted := scrubUntrustedField(e.UntrustedText)
+	toolOut := scrubUntrustedField(e.ToolOutput)
+	if untrusted == "" && toolOut == "" {
 		return payload, nil
 	}
 	var obj map[string]json.RawMessage
 	if json.Unmarshal([]byte(payload), &obj) != nil || obj == nil {
 		return payload, nil
 	}
-	for k, v := range map[string]string{"untrusted_text": e.UntrustedText, "tool_output": e.ToolOutput} {
+	for k, v := range map[string]string{"untrusted_text": untrusted, "tool_output": toolOut} {
 		if v == "" {
 			continue
 		}
@@ -161,7 +167,83 @@ var droppedKeys = map[string]bool{
 	"ssn": true, "pii": true,
 }
 
-func dropKey(k string) bool { return droppedKeys[normKey(k)] }
+// dropKey reports whether a key name is server-sourced or secret-shaped. The
+// key is folded first so Cyrillic/Greek/fullwidth lookalikes cannot smuggle a
+// credential field past the dropped-key set.
+func dropKey(k string) bool { return droppedKeys[normKey(foldKey(k))] }
+
+// homoglyphs maps the Cyrillic, Greek and Latin-script lookalikes used to spell
+// credential key names to their ASCII letter. Only key tokens are folded, so
+// ordinary non-ASCII prose is never rewritten.
+var homoglyphs = map[rune]rune{
+	'а': 'a', 'в': 'b', 'е': 'e', 'ё': 'e', 'к': 'k', 'м': 'm', 'н': 'h',
+	'о': 'o', 'р': 'p', 'с': 'c', 'т': 't', 'у': 'y', 'х': 'x', 'ѕ': 's',
+	'і': 'i', 'ј': 'j', 'ԁ': 'd', 'ɡ': 'g', 'ӏ': 'l', 'п': 'n', 'г': 'r',
+	'ѵ': 'v', 'ѡ': 'w',
+	'А': 'a', 'В': 'b', 'Е': 'e', 'Ё': 'e', 'К': 'k', 'М': 'm', 'Н': 'h',
+	'О': 'o', 'Р': 'p', 'С': 'c', 'Т': 't', 'У': 'y', 'Х': 'x', 'Ѕ': 's',
+	'І': 'i', 'Ј': 'j', 'Ӏ': 'l',
+	'α': 'a', 'β': 'b', 'ε': 'e', 'η': 'n', 'ι': 'i', 'κ': 'k', 'ν': 'v',
+	'ο': 'o', 'ρ': 'p', 'σ': 'o', 'τ': 't', 'υ': 'u', 'χ': 'x', 'γ': 'y',
+	'ω': 'w', 'ς': 's', 'θ': 'o',
+	'Α': 'a', 'Β': 'b', 'Ε': 'e', 'Η': 'n', 'Ι': 'i', 'Κ': 'k', 'Ν': 'v',
+	'Ο': 'o', 'Ρ': 'p', 'Σ': 'o', 'Τ': 't', 'Υ': 'u', 'Χ': 'x', 'Γ': 'y',
+	'Ω': 'w',
+	'ı': 'i', 'ⅼ': 'l', 'ǀ': 'l', 'ǃ': 'i',
+}
+
+// forbiddenRune marks runes that must not survive the scrub boundary: C0/C1
+// controls (whitespace excepted), DEL, zero-width and bidi-override marks.
+// shortcut: only the known confusable ranges are covered, not all Unicode Cf;
+// extend the switch if a new evasion family appears.
+func forbiddenRune(r rune) bool {
+	if unicode.IsControl(r) && !unicode.IsSpace(r) {
+		return true
+	}
+	switch r {
+	case '\u200b', '\u200c', '\u200d', '\ufeff', '\u200e', '\u200f':
+		return true
+	}
+	return (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069)
+}
+
+// stripInvisibles removes the forbidden runes from state text. Whitespace is
+// kept so strings.Fields still splits tokens, and real letters are untouched.
+func stripInvisibles(s string) string {
+	if !strings.ContainsFunc(s, forbiddenRune) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if !forbiddenRune(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// foldKey strips invisibles and folds fullwidth ASCII plus the homoglyph map so
+// credential key names compare as ASCII.
+func foldKey(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if forbiddenRune(r) {
+			continue
+		}
+		if r >= 0xFF01 && r <= 0xFF5E {
+			r -= 0xFEE0
+		} else if r == 0x3000 {
+			r = ' '
+		}
+		if a, ok := homoglyphs[r]; ok {
+			r = a
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
 
 // cleanUser removes server-sourced and secret keys at every depth. It runs
 // before any field is combined into the state envelope.
@@ -182,6 +264,8 @@ func cleanUser(v any) any {
 			out[i] = cleanUser(e)
 		}
 		return out
+	case string:
+		return stripInvisibles(x)
 	default:
 		return v
 	}
@@ -195,6 +279,7 @@ const credentialWithheld = "[withheld: credential]"
 // tokens, then replace credential-shaped spans with the write gate's own
 // matchers (diffSecretPatterns), never guess at structure.
 func scrubText(s string) string {
+	s = stripInvisibles(s)
 	fields := strings.Fields(s)
 	out := make([]string, 0, len(fields))
 	skipNext := false
@@ -209,8 +294,13 @@ func scrubText(s string) string {
 			continue
 		}
 		lower := strings.ToLower(strings.Trim(f, ":,;\"'"))
-		if lower == "bearer" || strings.HasPrefix(lower, "bearer=") {
+		if lower == "bearer" {
+			// Bare "Bearer" hides its value in the next token.
 			skipNext = true
+			continue
+		}
+		if strings.HasPrefix(lower, "bearer=") {
+			// The value rides in this same token, so nothing follows to skip.
 			continue
 		}
 		if i := strings.IndexByte(f, '='); i >= 0 && dropKey(f[:i]) {
@@ -396,8 +486,10 @@ func invalidSOProbabilities(p map[string]float64) bool {
 		return true
 	}
 	sum := 0.0
-	for _, v := range p {
-		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1 {
+	for k, v := range p {
+		// A blank label is not a usable probability key; keep parity with
+		// validSOAnswer, which rejects it at the decode boundary.
+		if strings.TrimSpace(k) == "" || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1 {
 			return true
 		}
 		sum += v
@@ -414,10 +506,13 @@ func inScope(e stateEnvelope) bool {
 	if m != "initialize" && m != "tools/call" {
 		return false
 	}
-	ph := strings.ToLower(strings.ReplaceAll(e.Phase, "_", "-"))
-	switch ph {
-	case "", "after-model", "post-model", "after-tool", "post-tool",
-		"after-call", "post-call", "after-response", "post-response":
+	// Phase compares separator- and case-free, so a client hook name emitted in
+	// camelCase (PostToolUse, afterModel) is still recognized as past the
+	// decision point; normKey drops '-', '_' and ' ' and lowercases.
+	switch normKey(e.Phase) {
+	case "", "aftermodel", "postmodel", "aftertool", "posttool",
+		"aftercall", "postcall", "afterresponse", "postresponse",
+		"posttooluse", "aftertooluse":
 		return false
 	}
 	return e.Authority && e.OptIn && e.Calibrated

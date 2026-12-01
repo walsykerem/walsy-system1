@@ -185,6 +185,11 @@ func parseRegistryLines(data []byte) ([]provider, error) {
 		if name == "" || base == "" || keyEnv == "" {
 			return nil, fmt.Errorf("registry line has empty field")
 		}
+		// Same field rules as writeRegistryLines: a line the registry accepts
+		// on load must be writable, or remove/save wedges on the poisoned line.
+		if len(name) > maxProviderNameLen || hasControl(name+base+keyEnv) {
+			return nil, fmt.Errorf("registry field rejected")
+		}
 		if isDemoName(name) {
 			return nil, fmt.Errorf("registry name rejected")
 		}

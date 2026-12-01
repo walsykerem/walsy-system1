@@ -18,6 +18,12 @@ import (
 // name. No SSE: responses are one JSON body, never text/event-stream.
 const mcpProtocolVersionHeader = "MCP-Protocol-Version"
 
+// mcpSupportedProtocolVersions is the set this endpoint speaks. A client that
+// sends any other revision gets 400 instead of having the unknown version
+// echoed back as if it had been negotiated. An absent header is allowed: the
+// client simply has not negotiated yet.
+var mcpSupportedProtocolVersions = map[string]struct{}{"2025-06-18": {}}
+
 // SEP-2243 method/name headers: when present they must match the JSON-RPC
 // envelope, and the server mirrors them back on the response.
 const (
@@ -35,8 +41,17 @@ const maxHTTPFrame = 8 << 20 // 8 MiB
 const (
 	httpReadHeaderTimeout = 5 * time.Second
 	httpReadTimeout       = 30 * time.Second
-	httpWriteTimeout      = 30 * time.Second
 	httpIdleTimeout       = 60 * time.Second
+)
+
+// Write and upstream deadlines are a pair, so they are variables a test can
+// shrink: the upstream call must give up strictly before the write deadline,
+// or a hung upstream burns the budget needed to send the -32000 frame back.
+var (
+	httpWriteTimeout    = 30 * time.Second
+	upstreamHTTPTimeout = 25 * time.Second
+	// advisoryHTTPGrace bounds how long a reply waits for advisory SO work.
+	advisoryHTTPGrace = 100 * time.Millisecond
 )
 
 // listenHTTP binds loopback only. Empty addr means MCP_PROXY_PORT override,
@@ -90,15 +105,31 @@ type httpListenError struct{ s string }
 func (e *httpListenError) Error() string { return e.s }
 
 // setMCPProtocolVersion echoes the client's version on the response - the
-// only place that touches the header. Absent header means absent response header.
+// only place that touches the header. Absent header means absent response
+// header, and an unsupported revision is never echoed (it gets 400 below).
 func setMCPProtocolVersion(w http.ResponseWriter, r *http.Request) {
-	if v := r.Header.Get(mcpProtocolVersionHeader); v != "" {
+	if v := r.Header.Get(mcpProtocolVersionHeader); v != "" && protocolVersionSupported(r) {
 		w.Header().Set(mcpProtocolVersionHeader, v)
 	}
 }
 
+func protocolVersionSupported(r *http.Request) bool {
+	v := r.Header.Get(mcpProtocolVersionHeader)
+	if v == "" {
+		return true
+	}
+	_, ok := mcpSupportedProtocolVersions[v]
+	return ok
+}
+
 // originAllowed permits clients without Origin (non-browser) and browser
 // origins from loopback only. A mismatched browser origin is rejected with 403.
+//
+// Note: this is a gate, not CORS. No Access-Control-Allow-Origin is ever sent
+// and OPTIONS is answered 405, so a real browser page cannot call this
+// endpoint today; the check only stops a browser from sending a cross-origin
+// POST through the loopback hole. Adding CORS headers would change
+// client-visible routing semantics and is deliberately left out.
 func originAllowed(r *http.Request) bool {
 	origin := r.Header.Get("Origin")
 	if origin == "" {
@@ -130,7 +161,18 @@ func mirrorSEP2243(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-var upstreamHTTPClient = &http.Client{Timeout: httpReadTimeout}
+// upstreamHTTPClient keeps idle connections per host above the 2 of
+// http.DefaultTransport, which forces a handshake for almost every concurrent
+// probe and collapses throughput under load.
+func newUpstreamHTTPClient() *http.Client {
+	t, _ := http.DefaultTransport.(*http.Transport)
+	tr := t.Clone()
+	tr.MaxIdleConns = 256
+	tr.MaxIdleConnsPerHost = 256
+	return &http.Client{Timeout: upstreamHTTPTimeout, Transport: tr}
+}
+
+var upstreamHTTPClient = newUpstreamHTTPClient()
 
 type proxyResult struct {
 	status  int
@@ -187,8 +229,14 @@ func proxyHTTP(ctx context.Context, upstream string, body []byte, r *http.Reques
 	return proxyResult{status: resp.StatusCode, body: out, headers: resp.Header}
 }
 
-func (d *decisionBridge) advisoryHTTP(request []byte, f frame) {
+func (d *decisionBridge) advisoryHTTP(ctx context.Context, request []byte, f frame) {
+	if ctx.Err() != nil {
+		return
+	}
 	r, _ := d.decideFrameDetailed(request)
+	if ctx.Err() != nil {
+		return
+	}
 	d.advisoryHooks(request)
 	recordDecisionReason(r.Reason)
 	// Outbound (server -> client) mirror: the HTTP response is already written
@@ -224,9 +272,12 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 		// Reply bodies are state snapshots: no heuristic cache may reuse them,
 		// including on the error paths below.
 		w.Header().Set("Cache-Control", "no-store")
+		// MCP requires the negotiated version on every response, not only the
+		// ones that carry a frame: mirror it on the rejections below too.
+		setMCPProtocolVersion(w, r)
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", http.MethodPost)
-			w.WriteHeader(http.StatusMethodNotAllowed)
+			writeHTTPJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
 		if !originAllowed(r) {
@@ -254,6 +305,10 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 		}
 		if !sep2243Valid(r, f) {
 			writeHTTPJSONError(w, http.StatusBadRequest, "invalid MCP headers")
+			return
+		}
+		if !protocolVersionSupported(r) {
+			writeHTTPJSONError(w, http.StatusBadRequest, "unsupported MCP protocol version")
 			return
 		}
 
@@ -295,8 +350,23 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 		if upstream != "" {
 			out = proxyHTTP(r.Context(), upstream, body, r)
 		}
+		// A notification has no id and expects no reply. Streamable HTTP answers
+		// 202 with no body; echoing the frame - or a fabricated {"id":null,...}
+		// error - would be an unparseable reply to nobody.
+		notification := f.ID == nil
+		if notification && out.status == http.StatusOK {
+			out = proxyResult{status: http.StatusAccepted}
+		}
 
-		w.Header().Set("Content-Type", "application/json")
+		// Only our own frames and JSON bodies are JSON. An upstream HTML error
+		// page keeps its own content type instead of being mislabelled.
+		contentType := out.headers.Get("Content-Type")
+		if out.failed || json.Valid(out.body) {
+			contentType = "application/json"
+		}
+		if contentType != "" {
+			w.Header().Set("Content-Type", contentType)
+		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		setMCPProtocolVersion(w, r)
 		mirrorSEP2243(w, r)
@@ -305,35 +375,42 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 				w.Header().Set(h, v)
 			}
 		}
-		// FA14.1: decision outcome headers. Advisory SO runs after Flush, so
-		// its result is unavailable here; report mode/elapsed and unknown
-		// cache/confidence rather than a fabricated raw confidence number.
+		// FA14.1: decision outcome headers. The advisory result is not consulted
+		// here, so report mode and unknown cache/confidence rather than a
+		// fabricated raw confidence number.
 		w.Header().Set("X-Decision-Backend", soMode())
 		w.Header().Set("X-Decision-Cache", "unknown")
 		w.Header().Set("X-Decision-Confidence", "unknown")
+		writesBody := out.status >= 200 && out.status != http.StatusNoContent
 		w.Header().Set("X-Decision-Elapsed-MS", strconv.FormatInt(time.Since(started).Milliseconds(), 10))
 		w.WriteHeader(out.status)
 		relayLog("server", out.body)
-		_, _ = w.Write(out.body)
+		// 1xx and 204 carry no body; net/http drops a write after those
+		// statuses, so skip it instead of relying on that silent discard.
+		if writesBody {
+			_, _ = w.Write(out.body)
+		}
 		if fl, ok := w.(http.Flusher); ok {
 			fl.Flush()
 		}
-		// Advisory SO runs in a worker after the body is flushed. Keep the
-		// handler alive until it finishes, but cap the wait so a slow/blocked
-		// SO never holds the client past the deadline budget (F5/T2/N2.2).
-		// No Content-Length: net/http keeps the chunked body open until return,
-		// so callers reading to EOF observe the bounded advisory window.
+		// The frame is already on the wire, so advisory work never delays the
+		// client, but it still runs inside the handler: a caller that reads the
+		// receipt chain or audit trail right after the body must find it. Wait
+		// at most advisoryHTTPGrace, then cancel so a blocked SO cannot pin the
+		// connection.
 		if !enforcing && !out.failed {
+			ctx, cancel := context.WithCancel(r.Context())
 			done := make(chan struct{})
 			go func() {
-				d.advisoryHTTP(body, f)
-				close(done)
+				defer close(done)
+				defer cancel()
+				defer func() { _ = recover() }()
+				d.advisoryHTTP(ctx, body, f)
 			}()
-			// shortcut: 100ms observation window for advisory SO; raise only
-			// if a slow SO must finish before the client reply is sent.
 			select {
 			case <-done:
-			case <-time.After(100 * time.Millisecond):
+			case <-time.After(advisoryHTTPGrace):
+				cancel()
 			}
 		}
 	})

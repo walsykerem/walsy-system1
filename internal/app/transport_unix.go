@@ -51,15 +51,18 @@ const unixMaxConns = 64
 func serveUnix(l net.Listener, dial func() (net.Conn, error)) {
 	sem := make(chan struct{}, unixMaxConns)
 	for {
+		// Take the slot before accepting: while the cap is full the kernel
+		// backlog is the queue, so a waiting client's own read deadline starts
+		// when it is actually served rather than burning while it queues.
+		sem <- struct{}{}
 		c, err := l.Accept()
 		if err != nil {
+			<-sem
 			return
 		}
 		// Bound a silent client so a stalled frame cannot pin a slot forever.
 		// Same 30s budget as the HTTP path; each connection gets its own clock.
-		// Use the net.Conn interface so test/listed wrappers are covered too.
 		_ = c.SetDeadline(time.Now().Add(httpReadTimeout))
-		sem <- struct{}{}
 		go func() {
 			defer func() { <-sem }()
 			defer c.Close()

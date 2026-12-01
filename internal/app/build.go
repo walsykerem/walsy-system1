@@ -250,7 +250,10 @@ func workTreeDirty(ctx context.Context, dir string) (bool, error) {
 	if !inWorkTree(ctx, dir) {
 		return false, nil
 	}
-	out, err := exec.CommandContext(ctx, "git", "-C", dir, "status", "--porcelain", "--untracked-files=no").Output()
+	// Untracked files count: vet and tests compile them, the HEAD worktree build
+	// does not. Empty untracked directories stay invisible to git, so the dist/
+	// directory this handler creates does not make a clean tree look dirty.
+	out, err := exec.CommandContext(ctx, "git", "-C", dir, "status", "--porcelain", "--untracked-files=normal").Output()
 	if err != nil {
 		return false, fmt.Errorf("git status in %s failed: %w", dir, err)
 	}
@@ -352,6 +355,10 @@ func handleUIBuild(w http.ResponseWriter, r *http.Request, sourceDir string) {
 	}
 	// Cheap static pre-check: a dirty vet result would fail the consumer anyway.
 	if out, err := runGoVet(ctx, sourceDir); err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			renderBuildResult(w, fmt.Sprintf("BUILD TIMED OUT AFTER %.0fs (during vet; vet, build and test share one budget)\n", buildTimeout.Seconds())+buildOutputTail(out))
+			return
+		}
 		renderBuildResult(w, "BUILD REFUSED: PRECHECK FAILED\n"+buildOutputTail(out))
 		return
 	}
@@ -364,13 +371,20 @@ func handleUIBuild(w http.ResponseWriter, r *http.Request, sourceDir string) {
 		renderBuildResult(w, fmt.Sprintf("BUILD TIMED OUT AFTER %.0fs\n", buildTimeout.Seconds())+tail)
 	case err != nil:
 		os.Remove(filepath.Join(sourceDir, tmp))
+		// A silent failure (no output at all) would otherwise render a bare
+		// "BUILD FAILED" with no reason for the operator.
+		if tail == "" {
+			tail = err.Error()
+		}
 		renderBuildResult(w, "BUILD FAILED\n"+tail)
 	default:
 		// Tests run before install: a failing build must never replace the
 		// working binary on disk.
 		if out, err := runGoTest(ctx, sourceDir); err != nil {
 			os.Remove(filepath.Join(sourceDir, tmp))
-			if ctx.Err() != nil {
+			// Only an expired budget is a timeout; a client cancel still gets
+			// the real test verdict.
+			if ctx.Err() == context.DeadlineExceeded {
 				renderBuildResult(w, fmt.Sprintf("BUILD TIMED OUT AFTER %.0fs (during tests; vet, build and test share one budget)\n", buildTimeout.Seconds())+buildOutputTail(out))
 				return
 			}

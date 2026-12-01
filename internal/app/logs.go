@@ -94,6 +94,10 @@ func clearLogs() error {
 	if err != nil {
 		return err
 	}
+	// The rotated tail is up to 8 MiB of the same history; leaving it behind
+	// would keep past calls on disk after CLEAR LOGS. Best effort: the live
+	// file is already cleared, so a locked tail must not fail the request.
+	_ = os.Remove(path + ".1")
 	if _, err := os.Lstat(path); err != nil {
 		if os.IsNotExist(err) {
 			return nil

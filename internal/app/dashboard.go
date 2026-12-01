@@ -862,11 +862,19 @@ func NewDashboardHandler() http.Handler {
 					Name string `json:"name"`
 					Text string `json:"text"`
 				}
-				if !decodeRequest(w, r, &req) || req.Name == "" || req.Text == "" {
+				// Same bounds as /api/prompts/add: without the length checks
+				// addPrompt would silently cut the text to 8192 and still
+				// answer ok, which is a save the caller did not get.
+				if !decodeRequest(w, r, &req) {
 					writeAPIError(w, "invalid request")
 					return
 				}
-				if err := addPrompt(req.Name, req.Text); err != nil {
+				name, text := strings.TrimSpace(req.Name), strings.TrimSpace(req.Text)
+				if name == "" || text == "" || len(name) > maxPromptName || len(text) > maxSystemPrompt {
+					writeAPIError(w, "invalid request")
+					return
+				}
+				if err := addPrompt(name, text); err != nil {
 					writeAPIError(w, "prompt save failed")
 					return
 				}

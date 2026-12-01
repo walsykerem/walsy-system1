@@ -35,7 +35,11 @@ var diffSecretAssign = regexp.MustCompile(`(?i)\\?["']?\b(password|passwd|pwd|se
 // destructiveCommand shapes a shell command that removes or overwrites data
 // wholesale, where there is no file body to diff. The leading class includes a
 // quote, because the raw JSON arguments wrap the command in one.
-var destructiveCommand = regexp.MustCompile("(?i)(^|[\\s;&|(\"'])(rm\\s+-[a-z]*[rf]|mkfs(\\.[a-z0-9]+)?\\b|dd\\s+[^|;]*\\bof=|shred\\b|truncate\\s+(-s\\s*)?0\\b)")
+// shortcut: long-option and path-prefixed forms of rm/truncate are matched;
+// other wholesale deleters (find -delete, git clean, redirect-to-empty) are
+// not. Upgrade when a client ships tools/list schemas that name a shell, so the
+// scan can be wider.
+var destructiveCommand = regexp.MustCompile("(?i)(^|[\\s;&|(\"'])(?:\\S*/)?(rm\\s+[^|;&\\n]*(?:-[a-z]*[rf]\\b|--[a-z-]*(?:recursive|force))|mkfs(\\.[a-z0-9]+)?\\b|dd\\s+[^|;]*\\bof=|shred\\b|truncate\\s+(-s\\s*|--size[=\\s]*)?0\\b)")
 
 // diffSecurityCheck is the write gate's security precheck: it scans only the
 // lines the write ADDS, so a file that already carries a secret does not block
@@ -81,17 +85,40 @@ func oldContentOnDisk(path string) string {
 // shortcut: shape scan over the argument text, not a parse of every schema;
 // upgrade when a tool legitimately needs to pass a key to a secret store.
 func argsSecretCheck(args json.RawMessage) diffVerdict {
-	if kind := diffSecretKind(string(args)); kind != "" {
+	if kind := diffSecretKind(argText(args)); kind != "" {
 		return diffVerdict{Refuse: true, Code: "diff-secret", Steer: diffSteer("diff-secret", kind)}
 	}
 	return diffVerdict{}
+}
+
+// argText is the argument text the shape scans read. The raw bytes come first
+// and are always scanned. A client may also send the same credential (or "rm")
+// \u-escaped, so the raw JSON holds no literal shape while the tool receives
+// the decoded value: that form is scanned too, only when an escape is present,
+// so the common call stays one scan.
+// shortcut: only \u escapes are re-decoded; a credential assembled from JSON
+// pieces beyond that (e.g. two concatenated fields) is out of scan scope.
+func argText(args json.RawMessage) string {
+	raw := string(args)
+	if !strings.Contains(raw, `\u`) {
+		return raw
+	}
+	var v any
+	if json.Unmarshal(args, &v) != nil {
+		return raw
+	}
+	dec, err := json.Marshal(v)
+	if err != nil {
+		return raw
+	}
+	return raw + "\n" + string(dec)
 }
 
 // argsDestructiveCheck refuses a shell command that deletes or overwrites data
 // wholesale. It only judges command tools, so an ordinary write whose body
 // mentions "rm" is not refused.
 func argsDestructiveCheck(tool string, args json.RawMessage) diffVerdict {
-	if isCommandTool(tool) && destructiveCommand.MatchString(string(args)) {
+	if isCommandTool(tool) && destructiveCommand.MatchString(argText(args)) {
 		return diffVerdict{Refuse: true, Code: "diff-dangerous-command", Steer: diffSteer("diff-dangerous-command", "")}
 	}
 	return diffVerdict{}

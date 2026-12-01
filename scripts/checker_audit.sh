@@ -12,6 +12,20 @@ export HOME="$tmp"
 export CGO_ENABLED=0
 export GOCACHE="${GOCACHE:-$tmp/gocache}"
 
-go test -count=1 -run 'TestRelayLogRecordsOutcomeWithoutPayload|TestBridgeLogsBothDirections|TestAuditRotatesAtCap|TestItem2APILogsFromAuditJSONL|TestLogsSheetRendersRecordedCall' ./internal/app
+# -run exits 0 when nothing matches, so a renamed test would silently pass.
+# Capture the log, then require five top-level PASS lines. Subtest PASS lines
+# are indented, so anchoring at column 0 stops one test's subtests from
+# standing in for another test's missing name.
+if ! out="$(go test -count=1 -v -run 'TestRelayLogRecordsOutcomeWithoutPayload|TestBridgeLogsBothDirections|TestAuditRotatesAtCap|TestItem2APILogsFromAuditJSONL|TestLogsSheetRendersRecordedCall' ./internal/app 2>&1)"; then
+	printf '%s\n' "$out"
+	echo "checker-audit: go test failed" >&2
+	exit 1
+fi
+printf '%s\n' "$out"
+passes="$(printf '%s\n' "$out" | grep -c '^--- PASS: Test' || true)"
+if [ "$passes" -lt 5 ]; then
+	echo "checker-audit: expected 5 named tests to pass, saw $passes" >&2
+	exit 1
+fi
 
 echo AUDIT-OK
