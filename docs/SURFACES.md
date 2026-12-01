@@ -58,7 +58,7 @@ real-browser agent (F, Chrome on an isolated :8794 instance), then re-checked by
 
 - D1 six target buttons → `POST /ui/build-target` — PASS (selection readable from `TARGET:` line only, no `aria-pressed`)
 - D2 `NATIVE` → `POST /ui/build-target` — PASS (`darwin/arm64`)
-- D3 `BUILD SELECTED TARGET` → `POST /ui/build` — PASS (`BUILD OK: dist/…`, concurrent → `BUILD ALREADY RUNNING`)
+- D3 `BUILD SELECTED TARGET` → `POST /ui/build` — PASS (`BUILD OK: dist/…`, concurrent → `BUILD ALREADY RUNNING`, uncommitted working tree → `BUILD REFUSED: WORKING TREE HAS UNCOMMITTED CHANGES`)
 - D4 build result page and `dist/` output — PASS (`dist/` gitignored)
 
 ## E — Infrastructure / global

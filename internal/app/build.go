@@ -243,6 +243,20 @@ func inWorkTree(ctx context.Context, dir string) bool {
 	return err == nil && strings.TrimSpace(string(out)) == "true"
 }
 
+// workTreeDirty reports whether dir has changes that the HEAD worktree build
+// would not include. err is non-nil only when dir is a work tree whose status
+// could not be read, which is a refusal too: an unreadable tree proves nothing.
+func workTreeDirty(ctx context.Context, dir string) (bool, error) {
+	if !inWorkTree(ctx, dir) {
+		return false, nil
+	}
+	out, err := exec.CommandContext(ctx, "git", "-C", dir, "status", "--porcelain", "--untracked-files=no").Output()
+	if err != nil {
+		return false, fmt.Errorf("git status in %s failed: %w", dir, err)
+	}
+	return strings.TrimSpace(string(out)) != "", nil
+}
+
 // Pre-check and post-build check; vars so tests never invoke the toolchain.
 var runGoVet = func(ctx context.Context, dir string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "go", "vet", "./...")
@@ -326,6 +340,16 @@ func handleUIBuild(w http.ResponseWriter, r *http.Request, sourceDir string) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), buildTimeout)
 	defer cancel()
+	// vet and tests run on the working tree while the binary is built from a
+	// detached HEAD worktree, so an uncommitted tree would be tested and not
+	// shipped. Refuse instead of reporting BUILD OK for code nobody ran.
+	if dirty, err := workTreeDirty(ctx, sourceDir); err != nil {
+		renderBuildResult(w, "BUILD REFUSED: "+err.Error())
+		return
+	} else if dirty {
+		renderBuildResult(w, "BUILD REFUSED: WORKING TREE HAS UNCOMMITTED CHANGES\ncommit or stash them first: the binary is built from HEAD, so vet and tests must describe the same code")
+		return
+	}
 	// Cheap static pre-check: a dirty vet result would fail the consumer anyway.
 	if out, err := runGoVet(ctx, sourceDir); err != nil {
 		renderBuildResult(w, "BUILD REFUSED: PRECHECK FAILED\n"+buildOutputTail(out))

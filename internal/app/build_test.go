@@ -480,3 +480,56 @@ func TestRunGoBuildWorktreeErrorFailsClosed(t *testing.T) {
 		t.Fatalf("fallback build produced no binary: %v", err)
 	}
 }
+
+// The binary is built from a detached HEAD worktree while vet and tests run on
+// the working tree, so an uncommitted tree would be tested and not shipped.
+// That is a refusal, and it happens before the toolchain is invoked.
+func TestBuildRefusesUncommittedWorkingTree(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@e"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	git("init", "-q")
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module t\n\ngo 1.26\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "go.mod")
+	git("commit", "-qm", "init")
+
+	origVet, origBuild, origTest := runGoVet, runGoBuild, runGoTest
+	t.Cleanup(func() { runGoVet, runGoBuild, runGoTest = origVet, origBuild, origTest })
+	vetCalled := false
+	runGoVet = func(context.Context, string) ([]byte, error) { vetCalled = true; return nil, nil }
+	runGoTest = func(context.Context, string) ([]byte, error) { return nil, nil }
+	runGoBuild = func(context.Context, string, string, string, string) ([]byte, error) { return nil, nil }
+
+	// handleUIBuild renders one HTML page and puts the verdict in it, so look
+	// for the verdict string and only clip when printing a failure: dumping the
+	// page hides the assertion message.
+	refused := func() bool {
+		rec := httptest.NewRecorder()
+		handleUIBuild(rec, dashRequest(http.MethodPost, "/ui/build", nil), dir)
+		return strings.Contains(rec.Body.String(), "BUILD REFUSED: WORKING TREE HAS UNCOMMITTED CHANGES")
+	}
+	if refused() {
+		t.Fatal("clean tree was refused")
+	}
+	if !vetCalled {
+		t.Fatal("vet did not run on a clean tree")
+	}
+	vetCalled = false
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module t\n\ngo 1.26\n// edit\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !refused() {
+		t.Fatal("uncommitted tree was not refused")
+	}
+	if vetCalled {
+		t.Fatal("vet ran on an uncommitted tree")
+	}
+}
