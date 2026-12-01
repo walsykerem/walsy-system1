@@ -53,7 +53,7 @@ func main() {
 
 // State quotes recorded local evidence verbatim; it never re-runs or asserts a
 // check this process did not perform.
-const finalStateFmt = "verify.sh stage 9 gate for %s; local evidence files verified present (recorded outputs, NOT re-run by this gate):\n%s\nM1 approval owner: %s; approval PENDING - this call checks local verification evidence only, NOT a release decision; advisory fail-open"
+const finalStateFmt = "verify.sh stage 9 gate for %s; local evidence files recorded below (if any) (recorded outputs, NOT re-run by this gate):\n%s\nM1 approval owner: %s; approval PENDING - this call checks local verification evidence only, NOT a release decision; advisory fail-open"
 
 var evidenceFiles = []string{
 	"scripts/finalgate/evidence/FINALGATE-R9.txt",
@@ -77,9 +77,27 @@ func localEvidence(root string) string {
 	return b.String()
 }
 
+// checkEvidence fails closed when any cited evidence file is missing or
+// unreadable: finalStateFmt claims all four were verified present.
+func checkEvidence(root string) error {
+	for _, rel := range evidenceFiles {
+		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			return fmt.Errorf("evidence missing: %s", rel)
+		}
+		if len(strings.TrimSpace(string(raw))) == 0 {
+			return fmt.Errorf("evidence empty: %s", rel)
+		}
+	}
+	return nil
+}
+
 func run(thr float64) error {
 	root, err := findRoot()
 	if err != nil {
+		return err
+	}
+	if err := checkEvidence(root); err != nil {
 		return err
 	}
 	tag, err := os.ReadFile(filepath.Join(root, "release.tag"))

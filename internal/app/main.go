@@ -32,7 +32,7 @@ var (
 func Main() {
 	flag.Parse()
 	if *flagPrintConfig {
-		fmt.Println(opencodeMCPSnippet("walsy-system1", *flagTransport, *flagListen, *flagUpstream, flag.Args()))
+		fmt.Println(opencodeMCPSnippet("walsy-system1", *flagTransport, *flagListen, *flagUpstream, *flagDashboardIn, flag.Args()))
 		return
 	}
 	if *flagDashboard {

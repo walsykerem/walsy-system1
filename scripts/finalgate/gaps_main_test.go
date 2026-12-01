@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -56,11 +57,52 @@ func TestGapScriptMain(t *testing.T) {
 			Body:       io.NopCloser(strings.NewReader(`{"answers":{"claim":{"choice":"done","confidence":0.95}}}`)),
 		}, nil
 	})
-	out := gapMainStdout(t, main)
+	out := gapMainStdout(t, func() {
+		if code := finalgateMain(); code != 0 {
+			t.Fatalf("COMPLETE exit code = %d, want 0", code)
+		}
+	})
 	for _, want := range []string{
 		"AGGREGATE",
+		fmt.Sprintf("mean over %d closed claims", len(claims)),
 		fmt.Sprintf("VERDICT COMPLETE %d/%d", len(claims), len(claims)),
 		"open 0",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("finalgate output omits %q:\n%s", want, out)
+		}
+	}
+}
+
+// One high-confidence "missing" answer must stay OPEN and must not inflate the
+// aggregate: only done+high-confidence claims are closed evidence.
+func TestGapScriptMainMissingDoesNotInflateAggregate(t *testing.T) {
+	t.Chdir("../..")
+	t.Setenv("EVREN_API_KEY", "gap-dummy-key")
+	old := http.DefaultTransport
+	defer func() { http.DefaultTransport = old }()
+	var calls atomic.Int32
+	http.DefaultTransport = gapMainRoundTrip(func(*http.Request) (*http.Response, error) {
+		choice := "done"
+		if calls.Add(1) == 1 {
+			choice = "missing"
+		}
+		body := fmt.Sprintf(`{"answers":{"claim":{"choice":%q,"confidence":0.95}}}`, choice)
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}, nil
+	})
+	code := 0
+	out := gapMainStdout(t, func() { code = finalgateMain() })
+	if code != 1 {
+		t.Fatalf("INCOMPLETE exit code = %d, want 1", code)
+	}
+	for _, want := range []string{
+		fmt.Sprintf("mean over %d closed claims", len(claims)-1),
+		fmt.Sprintf("VERDICT INCOMPLETE %d/%d", len(claims)-1, len(claims)),
+		"K1   missing 0.9500 OPEN",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("finalgate output omits %q:\n%s", want, out)

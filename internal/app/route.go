@@ -70,20 +70,30 @@ type stateEnvelope struct {
 // Over-cap state is distilled to bounded verbatim Evidence with a mechanical
 // omission marker; what cannot fit verbatim is rejected by marshalSOState.
 func soStateFromEnvelope(e stateEnvelope) (string, error) {
+	state := scrubUntrustedField(e.State)
+	request := scrubUntrustedField(e.Request)
+	criteria := make([]string, len(e.Criteria))
+	for i, v := range e.Criteria {
+		criteria[i] = scrubUntrustedField(v)
+	}
+	evidence := make([]string, len(e.Evidence))
+	for i, v := range e.Evidence {
+		evidence[i] = scrubUntrustedField(v)
+	}
 	skel := StateSkeleton{
-		State: e.State, Method: e.Method, NeedLabel: e.NeedLabel, NoScratch: e.NoScratch,
+		State: state, Method: e.Method, NeedLabel: e.NeedLabel, NoScratch: e.NoScratch,
 		Safe: e.Safe, Reversible: e.Reversible, OptIn: e.OptIn, Phase: e.Phase,
 		Authority: e.Authority, Calibrated: e.Calibrated, Item: e.Item,
-		Criteria: e.Criteria, Evidence: e.Evidence,
+		Criteria: criteria, Evidence: evidence,
 	}
 	// buildState folds a lone "request" into state; do not pay for it twice.
-	if e.Request != "" && e.Request != e.State {
-		skel.Request = e.Request
+	if request != "" && request != state {
+		skel.Request = request
 	}
 	// Only a JSON state has an auditable ledger. Prose/absent states have no
 	// omission to declare, so they must not gain a synthetic "state unreadable".
-	if strings.HasPrefix(strings.TrimSpace(e.State), "{") {
-		for _, m := range finalAudit(e.State).Missing {
+	if strings.HasPrefix(strings.TrimSpace(state), "{") {
+		for _, m := range finalAudit(state).Missing {
 			if rest, ok := strings.CutPrefix(m, "risk: "); ok {
 				skel.Unverified = append(skel.Unverified, strings.TrimSpace(rest))
 				continue

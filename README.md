@@ -45,16 +45,18 @@ process wiring only — no API keys, tokens, or other secrets.
 
 `-dashboard-listen <port>` serves the loopback dashboard from the same process
 as the MCP transport, so the dashboard comes up when the client starts the MCP
-server and goes down with it. No login item or launch agent is needed:
+server and goes down with it. No login item or launch agent is needed. Use port
+`0` (the default for MCP snippets) to have the OS pick a free loopback port:
 
 ```json
-{"mcp":{"servers":{"walsy-system1":{"type":"local","command":["/abs/path/walsy-system1","-transport","tools","-dashboard-listen","8787"]}}}}
+{"mcp":{"servers":{"walsy-system1":{"type":"local","command":["/abs/path/walsy-system1","-transport","tools","-dashboard-listen","0"]}}}}
 ```
 
-The dashboard stays on `127.0.0.1` only. If the port is already taken the
-dashboard is skipped with a note on stderr, and the MCP transport keeps
-serving; `-transport dashboard` ignores the flag and keeps its own `-listen`
-port.
+The chosen address is reported in `system1_status` as `dashboardAddr` and in
+the stderr listen metric. The dashboard stays on `127.0.0.1` only. If an
+explicit port is already taken the dashboard is skipped with a note on stderr,
+and the MCP transport keeps serving; `-transport dashboard` ignores the flag
+and keeps its own `-listen` port.
 
 ## System One mode
 
@@ -107,7 +109,7 @@ Flide Local, Cloudflare Clef). Cloudflare Clef is the Workers AI model `@cf/clou
 (https://developers.cloudflare.com/workers-ai/models/clef/): it takes the same
 `state`/`questions` body, has no dedicated SDK (Workers AI binding `env.AI.run`
 or plain REST), and its template contains `YOUR_ACCOUNT_ID`; replace it in
-the sheet. Every non-demo sheet has a SYSTEM ONE CONFIG block: default
+the sheet. Every non-demo sheet has a WALSY-SYSTEM1 CONFIG block: default
 endpoint, GET API KEY link, editable BASE URL with SAVE ENDPOINT and a
 conditional RESET.
 

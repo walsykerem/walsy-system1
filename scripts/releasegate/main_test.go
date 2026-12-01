@@ -34,7 +34,7 @@ func TestVerdict(t *testing.T) {
 }
 
 func TestFinalStateClaimsOnlyLocalVerification(t *testing.T) {
-	for _, want := range []string{"PENDING", "NOT a release decision", "recorded outputs, NOT re-run"} {
+	for _, want := range []string{"PENDING", "NOT a release decision", "recorded outputs, NOT re-run", "recorded below (if any)"} {
 		if !strings.Contains(finalStateFmt, want) {
 			t.Fatalf("finalStateFmt omits %q; do not restore an evidence-free release claim", want)
 		}
@@ -73,6 +73,40 @@ func TestCheckModel(t *testing.T) {
 				t.Fatalf("checkModel(%+v) = %v, want pass %t", tc.out, err, tc.pass)
 			}
 		})
+	}
+}
+
+func writeEvidence(t *testing.T, root string) {
+	t.Helper()
+	dir := filepath.Join(root, "scripts", "finalgate", "evidence")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for i, rel := range evidenceFiles {
+		body := "recorded evidence\n"
+		if i == 1 {
+			body = "== 1/10 gofmt ==\nrelease gate: PASS\n"
+		}
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(rel)), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestRunRequiresCitedEvidence(t *testing.T) {
+	root := t.TempDir()
+	if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "evidence missing") {
+		t.Fatalf("checkEvidence(empty) = %v, want evidence missing", err)
+	}
+	writeEvidence(t, root)
+	if err := checkEvidence(root); err != nil {
+		t.Fatalf("checkEvidence(complete) = %v", err)
+	}
+	if err := os.Remove(filepath.Join(root, filepath.FromSlash(evidenceFiles[0]))); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "evidence missing") {
+		t.Fatalf("checkEvidence(one missing) = %v, want evidence missing", err)
 	}
 }
 
@@ -118,13 +152,7 @@ func TestLocalEvidenceAndRunState(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "CHANGELOG.md"), []byte("# 0.1.0\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Join(root, "scripts", "finalgate", "evidence")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "K12.txt"), []byte("== 1/10 gofmt ==\nrelease gate: PASS\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeEvidence(t, root)
 	if !strings.Contains(localEvidence(root), "== 1/10 gofmt ==") {
 		t.Fatal("localEvidence omitted recorded evidence")
 	}
@@ -173,6 +201,7 @@ func TestRunRejectsApprovalBypass(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "CHANGELOG.md"), []byte("# 0.1.0\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	writeEvidence(t, root)
 	t.Chdir(root)
 	t.Setenv("EVREN_API_KEY", "dummy-key-not-a-secret")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -207,6 +236,7 @@ func TestRunRejectsBadVerdictSchemaAndModel(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "CHANGELOG.md"), []byte("# 0.1.0\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	writeEvidence(t, root)
 	t.Chdir(root)
 	t.Setenv("EVREN_API_KEY", "dummy-key-not-a-secret")
 	home := t.TempDir()

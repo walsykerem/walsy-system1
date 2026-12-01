@@ -16,6 +16,7 @@ import (
 	"os/signal"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -272,6 +273,9 @@ func decodeRequest(w http.ResponseWriter, r *http.Request, v any) bool {
 // stateMu serializes dashboard writes. Every mutating POST is a
 // load-modify-save cycle, so parallel saves would lose updates.
 var stateMu sync.Mutex
+
+// mcpDashboardAddr holds the chosen loopback address for system1_status.
+var mcpDashboardAddr atomic.Value
 
 // unlockedPost lists POST routes the router leaves unlocked. The probe/run
 // routes never write state; /ui/providers/keys takes stateMu itself for its
@@ -798,6 +802,10 @@ func NewDashboardHandler() http.Handler {
 			case http.MethodGet:
 				writeJSON(w, http.StatusOK, map[string]any{"prompt": loadSystemPrompt()})
 			case http.MethodPost:
+				if !sameOrigin(r) {
+					writeAPIError(w, "origin not allowed")
+					return
+				}
 				var req struct {
 					Prompt string `json:"prompt"`
 				}
@@ -967,7 +975,7 @@ func NewDashboardHandler() http.Handler {
 			w.Header().Set("Cache-Control", "no-store")
 			w.WriteHeader(http.StatusNoContent)
 		case "/":
-			if r.Method == http.MethodPost {
+			if r.Method == http.MethodPost && sameOrigin(r) {
 				// N1: JSON-RPC frames reach the same decision door as every other
 				// transport; the dashboard itself stays read-only.
 				body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBytes+1))
@@ -1161,14 +1169,21 @@ func serveDashboardContext(ctx context.Context, ln net.Listener) error {
 }
 
 // startDashboardWithMCP serves the dashboard next to an MCP transport, so the
-// system comes up with the MCP server and goes down with it. A port that is
-// already served is not fatal: another instance of the system is up.
+// system comes up with the MCP server and goes down with it. Port "0" lets the
+// OS pick a free loopback port; a busy explicit port is not fatal.
 func startDashboardWithMCP(port string) {
-	ln, err := net.Listen("tcp", "127.0.0.1:"+strings.TrimPrefix(port, ":"))
+	port = strings.TrimPrefix(port, ":")
+	if port == "" {
+		port = "0"
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:"+port)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "dashboard: not started:", err)
 		return
 	}
+	addr := ln.Addr().String()
+	mcpDashboardAddr.Store(addr)
+	emitMetric(metric{Seq: 1, PID: os.Getpid(), Decision: "passthrough", Reason: "shadow", Passthrough: true, ListenAddr: addr})
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	go func() {
 		defer stop()
