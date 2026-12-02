@@ -532,4 +532,38 @@ func TestBuildRefusesUncommittedWorkingTree(t *testing.T) {
 	if vetCalled {
 		t.Fatal("vet ran on an uncommitted tree")
 	}
+
+	// The cached-version shortcut must not answer "BUILD OK (cached)" for a
+	// tree whose edits were never built: the dirty check comes first.
+	body := func() string {
+		rec := httptest.NewRecorder()
+		handleUIBuild(rec, dashRequest(http.MethodPost, "/ui/build", nil), dir)
+		return rec.Body.String()
+	}
+	if err := os.WriteFile(filepath.Join(dir, "release.tag"), []byte("9.9.9\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveInstalledBuildVersion("9.9.9"); err != nil {
+		t.Fatal(err)
+	}
+	rel := filepath.Join("dist", "walsy-system1-"+runtime.GOOS+"-"+runtime.GOARCH)
+	if err := os.MkdirAll(filepath.Join(dir, "dist"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, rel), []byte("cached"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	// dist/ and release.tag must be committed, or they alone make the tree dirty.
+	git("add", "-A")
+	git("commit", "-qm", "version")
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module t\n\ngo 1.26\n// second edit\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := body(); !strings.Contains(got, "WORKING TREE HAS UNCOMMITTED CHANGES") || strings.Contains(got, "cached") {
+		t.Fatalf("dirty tree with a matching version was served as cached: %q", got)
+	}
+	git("checkout", "--", "go.mod")
+	if got := body(); !strings.Contains(got, "(version 9.9.9 cached)") {
+		t.Fatalf("clean tree with a matching version did not reuse the binary: %q", got)
+	}
 }

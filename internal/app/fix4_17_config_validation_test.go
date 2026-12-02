@@ -89,6 +89,20 @@ func TestFix417SOModeReload(t *testing.T) {
 	if err := soModeStartupError(); err == nil {
 		t.Fatal("startup accepted an unreadable config")
 	}
+
+	// A valid env override must not hide a committed duplicate: the file is
+	// checked before the env mode, so the operator still learns it is broken.
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rewrite("so_mode=enforcing\nso_mode=advisory\n")
+	t.Setenv("WALSY_SO_MODE", "advisory")
+	if got := soMode(); got != soModeEnforcing {
+		t.Fatalf("duplicate config behind a valid env mode = %q, want enforcing", got)
+	}
+	if err := soModeStartupError(); err == nil {
+		t.Fatal("startup accepted a duplicate config because the env mode was valid")
+	}
 }
 
 // Machine-independent cost of one config read, for the port/no-port decision.

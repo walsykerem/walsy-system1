@@ -694,9 +694,8 @@ func routeInner(state string, p *pin) routeResult {
 		recordDecisionReason("so-noul")
 		return withRaw(passResult("so-noul", true))
 	case d.TimedOut:
-		if soMode() == soModeEnforcing {
-			return withRaw(enforcingUnavailable())
-		}
+		// README and docs/AGENT_CONTRACT.md promise a timeout stays fail-open;
+		// enforcing blocks an outage, not a slow answer.
 		return withRaw(passResult("timeout", true))
 	case d.Choice == "":
 		if soMode() == soModeEnforcing {

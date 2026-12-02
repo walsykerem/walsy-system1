@@ -227,7 +227,7 @@ func TestSimT1BudgetGatesSO(t *testing.T) {
 		t.Fatalf("budget left = %d, want 0", left)
 	}
 	blocked := route(simT1T2State("classify budget case a", ""), nil)
-	if blocked.Reason != "so-degraded" || stub.count() != 0 {
+	if blocked.Reason != "so-degraded" || !blocked.Abstained || stub.count() != 0 {
 		t.Fatalf("empty budget result: %+v posts=%d", blocked, stub.count())
 	}
 	routerBudgetReset()

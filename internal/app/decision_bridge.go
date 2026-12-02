@@ -966,20 +966,16 @@ func (d *decisionBridge) enforcingGate(request []byte) ([]byte, bool) {
 	}
 	// No SO latency charge: askSOQ keeps its own attempt counter, and charging
 	// the tool-call retry budget for oracle slowness refused the next call.
-	beforeCalls, _ := logsView()
-	r, _, panicked := safeDecideFrameDetailed(d, request)
+	r, _, _ := safeDecideFrameDetailed(d, request)
 	routerAudit("decision", "method", f.Method, "decision", r.Decision, "reason", r.Reason)
-	afterCalls, logEntries := logsView()
-	soOutage := afterCalls.Calls > beforeCalls.Calls && len(logEntries) > 0 &&
-		logEntries[0].Kind == "systemone" &&
-		(logEntries[0].Outcome == "so-degraded" || strings.HasPrefix(logEntries[0].Outcome, "http_"))
-	// GOV-1: an unlogged decision panic in enforcing mode is a refusal, not
-	// advice to relay on. A logged HTTP/outage so-degraded refusal also blocks;
-	// bad_json and timeout keep the documented fail-open path.
-	if soMode() == soModeEnforcing && panicked {
-		return block("blocked: " + r.Reason)
-	}
-	if soMode() == soModeEnforcing && r.Decision == decDeny && r.Reason == "so-degraded" && soOutage {
+	// GOV-1: enforcing mode relays nothing the gate refused. Any deny - an SO
+	// outage, a local guard (open breaker / full POST cap) or a decision panic -
+	// is a refusal, and guessing at it from the log ring let guard denials slip
+	// through. The one exemption is the caller's missing key: there is nothing to
+	// enforce without a credential, so that stays the documented fail-open path.
+	// Bad JSON and timeouts never reach here as a deny: route() keeps them a
+	// typed abstain and a fail-open pass respectively.
+	if soMode() == soModeEnforcing && r.Decision == decDeny && r.Reason != "no-key" {
 		return block("blocked: " + r.Reason)
 	}
 	// Enforcing only, and only when the decision is not an admit: an admitted

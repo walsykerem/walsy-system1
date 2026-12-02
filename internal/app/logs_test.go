@@ -70,6 +70,11 @@ func TestLogsSheetAuditTailRejectsSymlink(t *testing.T) {
 	if rows, err := auditLogRowsTail(10); err == nil {
 		t.Fatalf("symlinked audit file accepted: %d rows", len(rows))
 	}
+	// The /api/logs reader opens the file itself, so it needs the same guard:
+	// otherwise the tail route refuses the swapped file and the API serves it.
+	if rows, err := auditLogRows(); err == nil {
+		t.Fatalf("symlinked audit file accepted by /api/logs: %d rows", len(rows))
+	}
 }
 
 func TestLogsSheetRendersRecordedCall(t *testing.T) {

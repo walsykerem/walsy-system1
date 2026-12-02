@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"html/template"
 	"net/http"
 	"net/url"
@@ -151,6 +152,10 @@ func renderPage(w http.ResponseWriter, page uiPage) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	// Sheets re-render the same URLs; a cached document hides freshly added state.
 	w.Header().Set("Cache-Control", "no-store")
+	// Sheets are same-origin iframes of this dashboard, so framing must stay
+	// allowed for self and refused for any other site: sameOrigin() cannot help
+	// a framed POST, whose Origin is this very host.
+	uiFrameHeaders(w)
 	// Render aside first: a template error after the body started would make
 	// the handler write a second header on a half-written page.
 	var buf bytes.Buffer
@@ -189,6 +194,12 @@ func uiPromptAdd(w http.ResponseWriter, r *http.Request) {
 	name, text := strings.TrimSpace(form.Get("name")), strings.TrimSpace(form.Get("text"))
 	if name == "" || text == "" {
 		renderPage(w, uiPage{Title: "Prompts", PromptSheetMode: true, Prompts: loadPrompts(), Msg: "NAME AND TEXT REQUIRED", MsgMs: uiMsgMs(r)})
+		return
+	}
+	// addPrompt caps the text silently, so a pasted long prompt would be saved
+	// truncated while the page said PROMPT SAVED. Refuse instead.
+	if len(text) > maxSystemPrompt {
+		renderPage(w, uiPage{Title: "Prompts", PromptSheetMode: true, Prompts: loadPrompts(), Msg: fmt.Sprintf("PROMPT TOO LONG (%d MAX)", maxSystemPrompt), MsgMs: uiMsgMs(r)})
 		return
 	}
 	if err := addPrompt(name, text); err != nil {

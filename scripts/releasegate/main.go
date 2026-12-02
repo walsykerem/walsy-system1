@@ -92,11 +92,26 @@ func checkEvidence(root string) error {
 		if len(strings.TrimSpace(body)) == 0 {
 			return fmt.Errorf("evidence empty: %s", rel)
 		}
+		// A file that exists but holds a sentence about a run is not the run:
+		// every cited file must carry the anchors finalStateFmt claims it does.
+		for _, want := range evidenceAnchors[rel] {
+			if !strings.Contains(body, want) {
+				return fmt.Errorf("evidence %s lacks %q", rel, want)
+			}
+		}
 		if err := freshEvidence(root, rel, body); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// evidenceAnchors is what each cited file must contain to be that file's proof.
+var evidenceAnchors = map[string][]string{
+	"scripts/finalgate/evidence/FINALGATE-R9.txt": {"AGGREGATE ", "VERDICT COMPLETE"},
+	"scripts/finalgate/evidence/K12.txt":          {"app test functions:", "lrecon digest:", "EXIT="},
+	"scripts/finalgate/evidence/K15.txt":          {"--- PASS: TestEveryDecisionPointSteers"},
+	"scripts/finalgate/evidence/K16.txt":          {"--- PASS: TestEveryDecisionPointLive"},
 }
 
 var (
@@ -225,7 +240,7 @@ func run(thr float64) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
 	if err != nil {

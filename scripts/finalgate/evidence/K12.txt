@@ -3,17 +3,17 @@
 == 3/10 go build ==
 == 4/10 go test -race ==
 ?   	walsy-system1/cmd/walsy-system1	[no test files]
-ok  	walsy-system1/internal/app	390.364s
-ok  	walsy-system1/scripts	50.553s
-ok  	walsy-system1/scripts/asciiscan	2.336s
-ok  	walsy-system1/scripts/finalgate	3.135s
-ok  	walsy-system1/scripts/recondigest	4.437s
-ok  	walsy-system1/scripts/relay56	7.762s
-ok  	walsy-system1/scripts/releasegate	4.240s
+ok  	walsy-system1/internal/app	340.727s
+ok  	walsy-system1/scripts	52.385s
+ok  	walsy-system1/scripts/asciiscan	2.694s
+ok  	walsy-system1/scripts/finalgate	5.988s
+ok  	walsy-system1/scripts/recondigest	3.004s
+ok  	walsy-system1/scripts/relay56	8.875s
+ok  	walsy-system1/scripts/releasegate	3.464s
 app test functions: 758
 == 5/10 lrecon digest ==
-lrecon digest: 617c08d114ee6288fb858b3809b8d8bd100cf0e841055a845e0c87a8a1250c2d
-lrecon kind: macho
+lrecon digest: a867bf8c72c32de8e4d2c3c494d0458b8eb8a7c2dbbc1f12ee10768c57f29f94
+lrecon digest matches manifest
 == 6/10 non-ascii scan ==
 ascii clean: 249 files
 == 7/10 subpackage vet ==
@@ -22,5 +22,5 @@ internal/app/decision_items.json: OK
 == 9/10 release gate ==
 SKIP 9/10: set WALSY_VERIFY_RELEASE=1 with RELEASE_APPROVAL, EVREN_API_KEY and a config m1_approval_owner (M1 approval is pending)
 == 10/10 verdict ==
-PASS
+PASS 9/10, skipped: 9
 EXIT=0

@@ -443,12 +443,21 @@ func loadKeys(name string) ([]string, error) {
 	return keys, nil
 }
 
-func keyCount(name string) int {
+// keyCountErr keeps "no key stored" apart from "the key store is unreadable".
+// loadKeys rejects symlinks, non-0600 modes and oversize files, so reporting
+// its error as a count of zero told the operator to re-paste a key that was
+// never the problem.
+func keyCountErr(name string) (int, error) {
 	keys, err := loadKeys(name)
 	if err != nil {
-		return 0
+		return 0, err
 	}
-	return len(keys)
+	return len(keys), nil
+}
+
+func keyCount(name string) int {
+	n, _ := keyCountErr(name)
+	return n
 }
 
 func keySlots(name string) []int {
@@ -632,10 +641,10 @@ func validSOMode(v string) bool {
 // callers; only main.go uses this check before any serve loop begins.
 func soModeStartupError() error {
 	envMode := strings.ToLower(strings.TrimSpace(os.Getenv("WALSY_SO_MODE")))
-	if !validSOMode(envMode) {
-		if err := soConfigSecurityError(); err != nil {
-			return fmt.Errorf("config.txt rejected: %v (mode fails closed to enforcing)", err)
-		}
+	// Checked regardless of the env mode: a malformed committed config must be
+	// reported at startup, not hidden by a valid env override.
+	if err := soConfigSecurityError(); err != nil {
+		return fmt.Errorf("config.txt rejected: %v (mode fails closed to enforcing)", err)
 	}
 	cfg, cfgErr := readSOConfigStrict()
 	if cfgErr != nil {
@@ -680,11 +689,14 @@ func soMode() string {
 		return soModeEnforcing
 	}
 	var v string
-	if e := strings.ToLower(strings.TrimSpace(os.Getenv("WALSY_SO_MODE"))); validSOMode(e) {
-		v = e
-	} else if err := soConfigSecurityError(); err != nil {
+	// The security shape of the file is checked before the env override: a
+	// committed BOM or duplicate so_mode must not hide behind a valid env mode.
+	if err := soConfigSecurityError(); err != nil {
 		routerAudit("so_config", "outcome", "rejected", "reason", "invalid")
 		return soModeEnforcing
+	}
+	if e := strings.ToLower(strings.TrimSpace(os.Getenv("WALSY_SO_MODE"))); validSOMode(e) {
+		v = e
 	} else if f := strings.ToLower(strings.TrimSpace(cfg["so_mode"])); validSOMode(f) {
 		v = f
 	}

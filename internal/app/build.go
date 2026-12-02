@@ -327,33 +327,31 @@ func handleUIBuild(w http.ResponseWriter, r *http.Request, sourceDir string) {
 		renderBuildResult(w, "BUILD FAILED: dist directory unavailable")
 		return
 	}
-	// A stale binary from an older release must never be served as current.
-	// An unknown installed version (no state file, or unreadable) proves
-	// nothing, so it is not grounds to delete the live binary or its backup;
-	// installBuild rotates .prev only after a successful build.
 	version := releaseVersion(sourceDir)
 	installed := installedBuildVersion()
-	// An unreadable release.tag proves nothing about the live binary, so it is
-	// not grounds to delete it: the refusal below would then leave nothing.
-	if version != "" && installed != "" && installed != version {
-		_ = os.Remove(filepath.Join(sourceDir, rel))
-	} else if installed == version && version != "" {
-		if _, err := os.Stat(filepath.Join(sourceDir, rel)); err == nil {
-			renderBuildResult(w, "BUILD OK: "+rel+" ("+goos+"/"+goarch+") (version "+version+" cached)")
-			return
-		}
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), buildTimeout)
 	defer cancel()
 	// vet and tests run on the working tree while the binary is built from a
 	// detached HEAD worktree, so an uncommitted tree would be tested and not
-	// shipped. Refuse instead of reporting BUILD OK for code nobody ran.
+	// shipped. Refuse instead of reporting BUILD OK for code nobody ran. The
+	// dirty check comes before the cached-version shortcut: that shortcut
+	// answered "BUILD OK (cached)" for a tree whose edits were never built.
 	if dirty, err := workTreeDirty(ctx, sourceDir); err != nil {
 		renderBuildResult(w, "BUILD REFUSED: "+err.Error())
 		return
 	} else if dirty {
 		renderBuildResult(w, "BUILD REFUSED: WORKING TREE HAS UNCOMMITTED CHANGES\ncommit or stash them first: the binary is built from HEAD, so vet and tests must describe the same code")
 		return
+	}
+	// A binary already built from this release is reused as-is. A stale binary
+	// from an older release is not deleted up front: installBuild rotates .prev
+	// only after a successful build, so deleting here would leave a failed
+	// build with neither the live binary nor its backup.
+	if installed == version && version != "" {
+		if _, err := os.Stat(filepath.Join(sourceDir, rel)); err == nil {
+			renderBuildResult(w, "BUILD OK: "+rel+" ("+goos+"/"+goarch+") (version "+version+" cached)")
+			return
+		}
 	}
 	// Cheap static pre-check: a dirty vet result would fail the consumer anyway.
 	if out, err := runGoVet(ctx, sourceDir); err != nil {

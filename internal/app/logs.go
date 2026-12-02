@@ -220,6 +220,17 @@ func auditLogRows() ([]auditRow, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Lstat, not f.Stat: os.Open follows a symlink, so a swapped audit file
+	// would let the dashboard read whatever it points at.
+	if st, err := os.Lstat(path); err == nil {
+		if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+			return nil, fmt.Errorf("audit file rejected")
+		}
+	} else if os.IsNotExist(err) {
+		return []auditRow{}, nil
+	} else {
+		return nil, err
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {

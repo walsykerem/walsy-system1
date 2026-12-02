@@ -367,6 +367,13 @@ func sameOrigin(r *http.Request) bool {
 	return u.Host == r.Host
 }
 
+// uiFrameHeaders refuses framing by other sites while keeping this dashboard's
+// own sheets (same-origin iframes of /ui/...) working.
+func uiFrameHeaders(w http.ResponseWriter) {
+	w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+	w.Header().Set("Content-Security-Policy", "frame-ancestors 'self'")
+}
+
 func serveAsset(w http.ResponseWriter, name, contentType string) {
 	data, err := fs.ReadFile(dashboardAssets, "web/"+name)
 	if err != nil {
@@ -376,6 +383,7 @@ func serveAsset(w http.ResponseWriter, name, contentType string) {
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
+	uiFrameHeaders(w)
 	_, _ = w.Write(data)
 }
 
@@ -409,6 +417,22 @@ func applyProviderSheet(req sheetProviderRequest, preserveModels bool) error {
 		}
 		models = append(models, m)
 	}
+	// The key is written first: a duplicate or over-limit key is an operator
+	// mistake, and rewriting the model list before rejecting it left the sheet
+	// half-applied. An empty key field means "keep" unless the user explicitly
+	// asks to clear; append instead of replace so the other slots survive.
+	if req.ClearKey {
+		if err := saveKey(req.Name, ""); err != nil {
+			return errStateWriteFailed
+		}
+	} else if req.Key != "" {
+		// Return the typed refusal: errKeyDuplicate and errKeyLimit are what the
+		// operator can act on, and flattening them into "state write failed"
+		// sends them hunting a storage fault that does not exist.
+		if err := addKey(req.Name, req.Key); err != nil {
+			return err
+		}
+	}
 	if !preserveModels {
 		all, err := loadModels()
 		if err != nil {
@@ -431,20 +455,6 @@ func applyProviderSheet(req sheetProviderRequest, preserveModels bool) error {
 					return errStateWriteFailed
 				}
 			}
-		}
-	}
-	// An empty key field means "keep" unless the user explicitly asks to clear.
-	// Append instead of replace so the other slots the keys UI manages survive.
-	if req.ClearKey {
-		if err := saveKey(req.Name, ""); err != nil {
-			return errStateWriteFailed
-		}
-	} else if req.Key != "" {
-		// Return the typed refusal: errKeyDuplicate and errKeyLimit are what the
-		// operator can act on, and flattening them into "state write failed"
-		// sends them hunting a storage fault that does not exist.
-		if err := addKey(req.Name, req.Key); err != nil {
-			return err
 		}
 	}
 	return nil
@@ -699,7 +709,12 @@ func NewDashboardHandler() http.Handler {
 				writeJSON(w, http.StatusOK, map[string]any{"status": 400, "result": "NO MODEL CONFIGURED", "winner": ""})
 				return
 			}
-			if keyCount(req.Provider) == 0 {
+			stored, keyErr := keyCountErr(req.Provider)
+			if keyErr != nil {
+				writeJSON(w, http.StatusOK, map[string]any{"status": 500, "result": "STATE UNAVAILABLE", "winner": ""})
+				return
+			}
+			if stored == 0 {
 				writeJSON(w, http.StatusOK, map[string]any{"status": 400, "result": "NO KEY STORED", "winner": ""})
 				return
 			}
@@ -742,7 +757,7 @@ func NewDashboardHandler() http.Handler {
 				return resp.StatusCode, resp.Header.Get("Retry-After")
 			}
 			outcome := http.StatusUnauthorized
-			for k := 1; k <= keyCount(req.Provider); k++ {
+			for k := 1; k <= stored; k++ {
 				status, retryAfter := probe429(k)
 				if status == http.StatusTooManyRequests {
 					secs := retryAfterSeconds(retryAfter, time.Now())
@@ -957,14 +972,10 @@ func NewDashboardHandler() http.Handler {
 			w.Header().Set("Cache-Control", "no-store")
 			w.WriteHeader(http.StatusNoContent)
 		case "/":
-			if r.Method == http.MethodPost && sameOrigin(r) {
-				// N1: JSON-RPC frames reach the same decision door as every other
-				// transport; the dashboard itself stays read-only.
-				body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBytes+1))
-				if err == nil && len(body) <= maxRequestBytes && bytes.Contains(body, []byte(`"jsonrpc"`)) {
-					_ = newDecisionBridge().decideFrame(body)
-				}
-			}
+			// The dashboard itself stays read-only, and a JSON-RPC frame posted
+			// here is refused before anything runs: deciding it and then
+			// answering 405 emitted a receipt for a call the client was told
+			// never happened. Transit transports own that decision door.
 			if r.Method != http.MethodGet {
 				writeAPIError(w, "method not allowed")
 				return

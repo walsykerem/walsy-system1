@@ -82,11 +82,16 @@ func writeEvidence(t *testing.T, root string) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// Every cited file carries the anchors checkEvidence requires, so a
+	// fixture is a plausible transcript rather than a stub that only exists.
+	bodies := []string{
+		"K1 done 0.9\nAGGREGATE 0.9 mean over 1 claims\nVERDICT COMPLETE 1/1\n",
+		"== 1/10 gofmt ==\napp test functions: 0\nlrecon digest: nil\nrelease gate: PASS\nEXIT=0\n",
+		"=== RUN   TestEveryDecisionPointSteers\n--- PASS: TestEveryDecisionPointSteers (0.12s)\n",
+		"=== RUN   TestEveryDecisionPointLive\n--- PASS: TestEveryDecisionPointLive (10.02s)\n",
+	}
 	for i, rel := range evidenceFiles {
-		body := "recorded evidence\n"
-		if i == 1 {
-			body = "== 1/10 gofmt ==\nrelease gate: PASS\n"
-		}
+		body := bodies[i]
 		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(rel)), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -133,11 +138,11 @@ func TestCheckEvidenceRejectsStaleTranscript(t *testing.T) {
 		root := t.TempDir()
 		writeEvidence(t, root)
 		staleTree(t, root)
-		k12(t, root, "app test functions: 1\nrelease gate: PASS\n")
+		k12(t, root, "app test functions: 1\nlrecon digest: nil\nEXIT=0\n")
 		if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "evidence stale") {
 			t.Fatalf("checkEvidence(stale count) = %v, want evidence stale", err)
 		}
-		k12(t, root, "app test functions: 2\nrelease gate: PASS\n")
+		k12(t, root, "app test functions: 2\nlrecon digest: nil\nEXIT=0\n")
 		if err := checkEvidence(root); err != nil {
 			t.Fatalf("checkEvidence(current count) = %v", err)
 		}
@@ -146,7 +151,7 @@ func TestCheckEvidenceRejectsStaleTranscript(t *testing.T) {
 	t.Run("failed run recorded", func(t *testing.T) {
 		root := t.TempDir()
 		writeEvidence(t, root)
-		k12(t, root, "release gate: PASS\nPASS\nEXIT=1\n")
+		k12(t, root, "app test functions: 0\nlrecon digest: nil\nEXIT=1\n")
 		if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "evidence records a failed run") {
 			t.Fatalf("checkEvidence(failed run) = %v, want failed run", err)
 		}
@@ -159,11 +164,11 @@ func TestCheckEvidenceRejectsStaleTranscript(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(root, "walsy-system1.digest.json"), []byte(manifest), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		k12(t, root, "lrecon digest: "+strings.Repeat("b", 64)+"\n")
+		k12(t, root, "app test functions: 0\nlrecon digest: "+strings.Repeat("b", 64)+"\nEXIT=0\n")
 		if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "evidence stale") {
 			t.Fatalf("checkEvidence(stale digest) = %v, want evidence stale", err)
 		}
-		k12(t, root, "lrecon digest: "+strings.Repeat("a", 64)+"\n")
+		k12(t, root, "app test functions: 0\nlrecon digest: "+strings.Repeat("a", 64)+"\nEXIT=0\n")
 		if err := checkEvidence(root); err != nil {
 			t.Fatalf("checkEvidence(current digest) = %v", err)
 		}

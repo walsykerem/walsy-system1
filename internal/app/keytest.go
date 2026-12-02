@@ -60,7 +60,10 @@ func providerModel(provider, requested string) string {
 // only a coarse outcome: the key value and raw base are never echoed.
 func testProviderKey(name string, index int) string {
 	keys, err := loadKeys(name)
-	if err != nil || index < 1 || index > len(keys) {
+	if err != nil {
+		return "STATE UNAVAILABLE"
+	}
+	if index < 1 || index > len(keys) {
 		return "INVALID KEY"
 	}
 	view, err := providerView()

@@ -362,11 +362,17 @@ func askSOQ(state string, q soQuestion) soDecision {
 	// decision, before key resolution or any POST. E1 promotion preconditions
 	// gate the promoting entry point (transport/bridge), never this gate POST.
 	// Concurrency is capped at 2; excess POSTs are rejected immediately.
-	if routerBreakerOpen("systemone") || routerBudgetLeft() <= 0 {
+	if routerBreakerOpen("systemone") {
 		// Fail-open with a trace: an operator reading the audit must see that the
 		// zero decision came from the local guard, not from the model.
 		routerAudit("gate", "reason", "so-guard-open", "status", "fail-open")
 		return soDecision{}
+	}
+	if routerBudgetLeft() <= 0 {
+		// Fail-open with a trace: a spent budget is a local guard, not SO health.
+		// The typed reason keeps route() fail-open instead of reading an outage.
+		routerAudit("gate", "reason", "so-guard-open", "status", "fail-open")
+		return soDecision{Reason: "so-degraded"}
 	}
 	if !questionApplicable(q, state) {
 		routerAudit("gate", "reason", "no-applicable-question", "status", "skipped")
@@ -387,7 +393,7 @@ func askSOQ(state string, q soQuestion) soDecision {
 	routerAudit("gate", "reason", "so-attempt", "count", fmt.Sprintf("%d", n))
 	// Typed parser rejections are dropped answers, not SO health failures;
 	// transport errors and timeouts still open the breaker.
-	shapeOK := d.Choice != "" || d.Reason == "invalid-response" || d.Reason == "invalid_probabilities"
+	shapeOK := d.Choice != "" || d.Reason == "so-degraded" || d.Reason == "invalid-response" || d.Reason == "invalid_probabilities"
 	routerRecord("systemone", shapeOK && !d.TimedOut, time.Since(start))
 	return d
 }
@@ -660,7 +666,9 @@ func soAskCandidate(ctx context.Context, cand soCandidate, state string, q soQue
 	})
 	if err != nil {
 		outcome = "bad_json"
-		return soDecision{}, false
+		// A 200 with an unparseable body is an unusable answer, not an outage:
+		// the typed reason keeps route() fail-open in enforcing mode too.
+		return soDecision{Reason: "so-degraded"}, false
 	}
 	var out struct {
 		Answers map[string]soAnswer `json:"answers"`
@@ -676,7 +684,7 @@ func soAskCandidate(ctx context.Context, cand soCandidate, state string, q soQue
 	}
 	if out.Answers == nil {
 		outcome = "bad_json"
-		return soDecision{}, false
+		return soDecision{Reason: "so-degraded"}, false
 	}
 	a, ok := out.Answers["gate"]
 	if !ok {

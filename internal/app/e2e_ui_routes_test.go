@@ -584,6 +584,15 @@ func TestUirPromptRoutes(t *testing.T) {
 	uirPage(t, uirForm(t, h, "/ui/prompts/add", url.Values{"name": {"p1"}, "text": {"again"}}), "PROMPT SAVE FAILED")
 	uirPage(t, uirForm(t, h, "/ui/prompts/add", url.Values{"name": {""}, "text": {"x"}}), "NAME AND TEXT REQUIRED")
 	uirPage(t, uirForm(t, h, "/ui/prompts/add", url.Values{"name": {"p2"}, "text": {" "}}), "NAME AND TEXT REQUIRED")
+	// addPrompt caps the text silently, so an over-cap paste was saved truncated
+	// with no word to the operator. The form refuses instead and stores nothing.
+	uirPage(t, uirForm(t, h, "/ui/prompts/add", url.Values{"name": {"p2"}, "text": {strings.Repeat("a", maxSystemPrompt+1)}}), "PROMPT TOO LONG (8192 MAX)")
+	if err := json.Unmarshal([]byte(uirRead(t, promptsPath)), &saved); err != nil {
+		t.Fatalf("prompts.json after refusal: %v", err)
+	}
+	if len(saved) != 1 || saved[0].Name != "p1" {
+		t.Fatalf("prompts.json after refused over-cap add = %+v, want only p1", saved)
+	}
 	uirPage(t, uirForm(t, h, "/ui/prompts/remove", url.Values{"name": {"ghost"}}), "PROMPT REMOVE FAILED")
 
 	uirRedirect(t, uirForm(t, h, "/ui/prompts/remove", url.Values{"name": {"p1"}}), "PROMPT REMOVED")
