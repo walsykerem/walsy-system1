@@ -67,14 +67,25 @@ jobs:
           want="$(sed -n 's/.*"file_sha256":"\([0-9a-f]*\)".*/\1/p' "$fixture")"
           echo "runner build: sha256=$actual size=$size"
           [ "$actual" = "$want" ] || { echo "linux fixture digest drift: build $actual vs pinned $want"; exit 1; }
+          # The fixture claims size and gitoid too. A sha256 match alone would
+          # leave those two fields free to rot, so they are checked against the
+          # same build the sha256 came from.
+          want_size="$(sed -n 's/.*"size":\([0-9]*\).*/\1/p' "$fixture")"
+          [ "$size" = "$want_size" ] || { echo "linux fixture size drift: build $size vs pinned $want_size"; exit 1; }
+          want_gitoid="$(sed -n 's/.*"gitoid":"\([^"]*\)".*/\1/p' "$fixture")"
+          got_gitoid="gitoid:blob:sha1:$(git hash-object --no-filters "$RUNNER_TEMP/walsy-system1")"
+          [ "$got_gitoid" = "$want_gitoid" ] || { echo "linux fixture gitoid drift: build $got_gitoid vs pinned $want_gitoid"; exit 1; }
           echo "binary digest matches citation"
 
-      # Temporary: expose the runner-built binary so its digest (size and
-      # gitoid, not just sha256) can be pinned from the artifact it describes.
-      - name: Upload runner build for digest pinning
+      # The pinned linux bytes cannot be reproduced locally: a local
+      # cross-compile of the same tree yields different bytes, and the fixture
+      # is only correct for the runner's own build. Publishing the built
+      # binary is therefore the only way to re-pin the fixture when the source
+      # or the toolchain changes.
+      - name: Publish runner build for digest pinning
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ci-linux-build
           path: ${{ runner.temp }}/walsy-system1
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
