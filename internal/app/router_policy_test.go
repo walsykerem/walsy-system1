@@ -13,6 +13,10 @@ func resetRouterForTest(t *testing.T) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	routerReset()
+	// Advisory SO work outlives the reply by design (transport_http.go). Join it
+	// before the next test starts, or a late routerRecord can close a breaker a
+	// later test just opened.
+	t.Cleanup(advisoryWG.Wait)
 	t.Cleanup(routerReset)
 }
 

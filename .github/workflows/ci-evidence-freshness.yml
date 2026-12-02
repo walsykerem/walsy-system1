@@ -58,7 +58,20 @@ jobs:
             *) echo "fixture toolchain $tool, runner $runner: pin the fixture's toolchain (setup-go go-version) or regenerate the fixture; refusing to claim freshness without the byte comparison"; exit 1 ;;
           esac
           go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/walsy-system1" ./cmd/walsy-system1
+          echo "linux binary: $(stat -c '%s' "$RUNNER_TEMP/walsy-system1") bytes"
           actual="$(sha256sum "$RUNNER_TEMP/walsy-system1" | cut -d ' ' -f 1)"
+          size="$(stat -c %s "$RUNNER_TEMP/walsy-system1")"
           want="$(sed -n 's/.*"file_sha256":"\([0-9a-f]*\)".*/\1/p' "$fixture")"
+          echo "runner build: sha256=$actual size=$size"
           [ "$actual" = "$want" ] || { echo "linux fixture digest drift: build $actual vs pinned $want"; exit 1; }
           echo "binary digest matches citation"
+
+      # Temporary: expose the runner-built binary so its digest (size and
+      # gitoid, not just sha256) can be pinned from the artifact it describes.
+      - name: Upload runner build for digest pinning
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ci-linux-build
+          path: ${{ runner.temp }}/walsy-system1
+          if-no-files-found: error
+          retention-days: 1
