@@ -11,6 +11,9 @@ permissions:
 
 jobs:
   dispatch-guard:
+    # Requires the repo's `so-release-approval` environment with required
+    # reviewers; without it the dispatch is refused, not quietly allowed.
+    environment: so-release-approval
     runs-on: ubuntu-latest
     steps:
       - name: Checkout

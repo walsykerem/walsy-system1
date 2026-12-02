@@ -3,14 +3,14 @@
 ## Usage
 
 ```
-go run . -transport dashboard -listen 8787   # http://127.0.0.1:8787
+go run ./cmd/walsy-system1 -transport dashboard -listen 8787   # http://127.0.0.1:8787
 ```
 
 `-listen` needs an explicit port (e.g. `8787`) for the dashboard. An empty
 `-listen` is only meaningful for the other transports.
 
-Default transport is `stdio`; existing clients are unchanged. Other transports:
-`stdio`, `unix`, `http`. `-dashboard` is an alias for `-transport dashboard`.
+Default transport is `stdio`; existing clients are unchanged. The full transport
+list is what `-help` prints. `-dashboard` is an alias for `-transport dashboard`.
 
 With `-transport http` and an empty `-listen`, the port comes from the
 `MCP_PROXY_PORT` env var when set, otherwise the OS picks a free loopback port

@@ -533,16 +533,26 @@ func soConfigPath() (string, error) {
 }
 
 // readSOConfig parses key=value lines. Malformed lines and comments are
-// ignored; a missing or rejected file is an empty config (fail-open).
+// ignored; a missing file is an empty config (fail-open default).
 func readSOConfig() map[string]string {
+	out, _ := readSOConfigStrict()
+	return out
+}
+
+// readSOConfigStrict is readSOConfig with the read error kept, so a mode
+// decision never mistakes "cannot read the config" for "no config".
+func readSOConfigStrict() (map[string]string, error) {
 	out := map[string]string{}
 	path, err := soConfigPath()
 	if err != nil {
-		return out
+		return out, nil
 	}
 	data, err := readStateFile(path)
 	if err != nil {
-		return out
+		// A file that exists but fails the trust boundary (symlink, wrong mode,
+		// oversized) may have declared enforcing; guessing advisory would
+		// silently downgrade it, so the caller must fail closed.
+		return out, err
 	}
 	for _, line := range strings.Split(string(data), "\n") {
 		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
@@ -559,7 +569,7 @@ func readSOConfig() map[string]string {
 		}
 		out[key] = strings.TrimSpace(f[1])
 	}
-	return out
+	return out, nil
 }
 
 var soConfigKeyFlatten = strings.NewReplacer("-", "", "_", "", " ", "")
@@ -627,7 +637,10 @@ func soModeStartupError() error {
 			return fmt.Errorf("config.txt rejected: %v (mode fails closed to enforcing)", err)
 		}
 	}
-	cfg := readSOConfig()
+	cfg, cfgErr := readSOConfigStrict()
+	if cfgErr != nil {
+		return fmt.Errorf("config.txt unreadable: %v (fix its mode or symlink; refusing to start)", cfgErr)
+	}
 	fileMode := strings.ToLower(strings.TrimSpace(cfg["so_mode"]))
 	mode := fileMode
 	if validSOMode(envMode) {
@@ -661,7 +674,11 @@ var (
 // Selecting enforcing requires a named approver from WALSY_SO_APPROVER or
 // config.txt; without one the flip is audited as denied.
 func soMode() string {
-	cfg := readSOConfig()
+	cfg, cfgErr := readSOConfigStrict()
+	if cfgErr != nil {
+		routerAudit("so_config", "outcome", "rejected", "reason", "unreadable")
+		return soModeEnforcing
+	}
 	var v string
 	if e := strings.ToLower(strings.TrimSpace(os.Getenv("WALSY_SO_MODE"))); validSOMode(e) {
 		v = e

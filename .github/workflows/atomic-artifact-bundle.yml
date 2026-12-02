@@ -34,9 +34,10 @@ jobs:
         with:
           name: walsy-system1-atomic-bundle
           if-no-files-found: error
+          # The checked-in digest, K12 and TRANSCRIPT describe other builds
+          # (darwin, fix-6 era). The bundled linux artifact is described by
+          # walsy-system1.sha256 alone.
           path: |
             walsy-system1
-            walsy-system1.digest.json
+            walsy-system1.sha256
             decision_items.json.sha256.sig
-            scripts/finalgate/evidence/K12.txt
-            scripts/relay56/TRANSCRIPT.txt

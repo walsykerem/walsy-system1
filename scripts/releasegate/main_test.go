@@ -143,6 +143,15 @@ func TestCheckEvidenceRejectsStaleTranscript(t *testing.T) {
 		}
 	})
 
+	t.Run("failed run recorded", func(t *testing.T) {
+		root := t.TempDir()
+		writeEvidence(t, root)
+		k12(t, root, "release gate: PASS\nPASS\nEXIT=1\n")
+		if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "evidence records a failed run") {
+			t.Fatalf("checkEvidence(failed run) = %v, want failed run", err)
+		}
+	})
+
 	t.Run("digest drift", func(t *testing.T) {
 		root := t.TempDir()
 		writeEvidence(t, root)

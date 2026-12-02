@@ -110,6 +110,11 @@ var (
 // app test-function count is compared with the live tree as well. Absent lines
 // or an absent manifest leave the fixture alone.
 func freshEvidence(root, rel, body string) error {
+	// A transcript that records a failed stage is not evidence of a pass, no
+	// matter how current its counts and digest are.
+	if strings.Contains(body, "EXIT=1") || strings.Contains(body, "release gate failed") {
+		return fmt.Errorf("evidence records a failed run: %s", rel)
+	}
 	if m := recordedTests.FindStringSubmatch(body); m != nil {
 		live, err := countAppTests(filepath.Join(root, "internal", "app"))
 		if err == nil && live > 0 && m[1] != strconv.Itoa(live) {

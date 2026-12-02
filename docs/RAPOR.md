@@ -1,4 +1,4 @@
-# walsy-system1 — static map; advisory, fail-open by default
+# walsy-system1 — static map; mode is operator-selected (unset refuses startup)
 
 Scope: read-only. One binary artifact plus its Go source tree. Static evidence only;
 No live SO call was made while producing this report.
@@ -6,11 +6,11 @@ No live SO call was made while producing this report.
 ## Binary identity
 
 - Artifact: `walsy-system1` (darwin/arm64, `CGO_ENABLED=0`). The sha256 and size are recorded in the repo-root `walsy-system1.digest.json`; the full digest is kept there and not reproduced in this map.
-- Build metadata names the supervising process with `vcs.modified=true`.
+- Build metadata carries no `vcs.modified=true`: the artifact is built with `-buildvcs=false`, so there are no `vcs.*` lines to report.
 
 | ID | Area | Static finding |
 | --- | --- | --- |
-| 20 | Supervising process | KeepAlive+RunAtLoad, -dashboard -listen 8787 |
+| 20 | Supervising process | no `KeepAlive+RunAtLoad` launch agent; runs inside the MCP process via `-dashboard-listen` |
 | 21 | Config parsing | `so_mode` must be set (`WALSY_SO_MODE` or config); unset or invalid is a startup refusal (exit 2), not a silent advisory default |
 | 22 | Mach-O constants | aes_sbox at 0x8b54a0 lives in __DATA,__noptrdata |
 | 23 | Procedures | procedures are pclntab names only; Go names recovered from __gopclntab |

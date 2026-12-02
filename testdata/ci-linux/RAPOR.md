@@ -1,24 +1,24 @@
-# walsy-system1 — static map; advisory, fail-open by default
+# walsy-system1 — static map; mode is operator-selected (unset refuses startup)
 
 Scope: read-only. One binary artifact plus its Go source tree. Static evidence only;
 No live SO call was made while producing this report.
 
 ## Binary identity
 
-- Artifact: `walsy-system1` (darwin/arm64, `CGO_ENABLED=0`). The sha256 and size are recorded in the sibling `walsy-system1.digest.json`; the full digest is kept there and not reproduced in this map.
-- Build metadata names the supervising process with `vcs.modified=true`.
+- Artifact: the CI linux fixture, an ELF `linux/amd64` build (`CGO_ENABLED=0`, `go1.26.5 linux/amd64 trimpath`, `-buildvcs=false`). Its sha256 `04e528900b3a695404b72f7b61513cc4b069bab0e33b451ccac5c5aef94d6ef4` and size are recorded in the sibling `walsy-system1.digest.json`; the full digest is kept there and not reproduced in this map.
+- Build metadata carries no `vcs.modified=true`: the fixture is built with `-buildvcs=false`, so there are no `vcs.*` lines to report.
 
 | ID | Area | Static finding |
 | --- | --- | --- |
-| 20 | Supervising process | KeepAlive+RunAtLoad, -dashboard -listen 8787 |
-| 21 | Config parsing | empty so_mode fails open to advisory |
-| 22 | Mach-O constants | aes_sbox at 0x8b54a0 lives in __DATA,__noptrdata |
-| 23 | Procedures | procedures are pclntab names only; Go names recovered from __gopclntab |
+| 20 | Supervising process | no `KeepAlive+RunAtLoad` launch agent; runs inside the MCP process via `-dashboard-listen` |
+| 21 | Config parsing | `so_mode` must be set (`WALSY_SO_MODE` or config); unset or invalid is a startup refusal (exit 2), not a silent advisory default |
+| 22 | Build identity | the fixture is a static ELF image; its own digest file carries the sections and hash |
+| 23 | Procedures | procedures are pclntab names only; Go names recovered from the Go metadata tables |
 
 ## Decision path (single surviving diagram)
 
 ```text
-[transport: stdio|unix|http|dashboard]
+[transport: stdio|unix|http|dashboard|tools]
         │
         ▼
    decodeFrame
@@ -28,11 +28,13 @@ No live SO call was made while producing this report.
         └─ ENFORCING ─ SO endpoint ─ upstream or -32001
 ```
 
-Default mode is advisory: a denied or unreachable oracle never blocks the client.
-Enforcing is explicit opt-in only.
+Default mode, once chosen, is advisory: a denied, low-confidence or unreachable
+oracle never blocks the client (the frame is relayed). Enforcing is explicit
+opt-in only, and there an SO outage does block `tools/call` with JSON-RPC
+`-32001 blocked: so-degraded`.
 
 ## Release status
 
-`release.tag` is `0.1.0-fix-7` only. M1 approval is pending: no approval record
+`release.tag` is `0.1.0-fix-9` only. M1 approval is pending: no approval record
 exists and the release gate still requires `RELEASE_APPROVAL`. No approval is
 claimed by this report.

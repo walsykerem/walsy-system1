@@ -36,7 +36,7 @@ Parent: run `bash scripts/verify.sh` after all parallel agents finish. Do not ru
 - enforcing end-to-end: covered by passing `TestEnforcingRegistryRefusalBlocks`, `TestEnforcingBadJSONFailsOpen`, `TestPerRequestGating`, `TestGapE2EEnforcingSOOutageRefusal` (real outage blocks)
 - K16 live sweep (same command finalgate cites): `WALSY_LIVE=1 go test -run TestEveryDecisionPointLive -count=1 -v .` (needs a provider key)
 - live SO via Evren: `choice=yes` conf bucket `0.8`, key never printed
-- final gate verdict: `complete`, confidence `0.8166174393048045`, p(complete)=`0.8777449595365363` (headless render + live binary e2e closed the weak-verdict gaps)
+- final gate verdict: `complete`, `scripts/finalgate/evidence/FINALGATE-R9.txt` `AGGREGATE 0.8570` / `VERDICT COMPLETE 24/24` (headless render + live binary e2e closed the weak-verdict gaps)
 
 Placeholders stay unfilled until the parent runs the suite.
 
@@ -68,9 +68,8 @@ Placeholders stay unfilled until the parent runs the suite.
   SAVE ENDPOINT, RESET) and no key value. A worst-case sheet with the maximum
   `maxKeysPerProvider = 8` keys stayed inside the viewport with internal
   overflow; the page behind did not move. All 9 form actions map to real routes
-  (23 submit buttons). Screenshots:
-  `/private/var/folders/_h/qvftqp9j125dppqpdv8kyb8m0000gn/T/opencode/walsy-main.png`,
-  `walsy-sheet.png`, `walsy-scroll12.png`. Temporary probe provider/keys were
+  (23 submit buttons). The screenshots were local artifacts of that pass and are
+  not kept in the repo. Temporary probe provider/keys were
   removed and the registry restored to its original single `0600` line.
 
 ## Sheet iframes + combo POST probe (m04822/m04838)

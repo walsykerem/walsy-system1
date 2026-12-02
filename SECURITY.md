@@ -9,15 +9,7 @@ upstream MCP server, and can ask a System One decision model whether an in-scope
 frame should proceed. All listeners are loopback-only (`stdio`, unix socket,
 `127.0.0.1` HTTP/dashboard); no port is exposed to a network.
 
-## Supported releases
-
-| Release | Supported |
-| ------- | --------- |
-| 0.1.0-fix-9 | :white_check_mark: |
-| older tags | :x: |
-
-Only the release named in `release.tag` (currently `0.1.0-fix-9`) is supported;
-older tags are kept for history and receive no fixes.
+`release.tag` names `0.1.0-fix-9` solely for the workflow's branch-binding check; no release approval is implied and M1 approval is pending.
 
 ## In scope
 

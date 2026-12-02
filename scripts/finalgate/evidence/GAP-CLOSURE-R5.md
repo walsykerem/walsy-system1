@@ -43,5 +43,6 @@ taken on them with the weakness stated here.
   the sole gate. Claim K22 0.8494.
 
 `var gaps` in `scripts/finalgate/main.go` is now empty. All 24 claims are `done`
-at ≥0.8; see `FINALGATE-R5.txt` (AGGREGATE 0.8597 over 24, min 0.8106,
-VERDICT COMPLETE 24/24) and `K12.txt` (verify.sh PASS 8/8).
+at ≥0.8; see `FINALGATE-R5.txt` (AGGREGATE 0.8600 over 24, min 0.8106,
+VERDICT COMPLETE 24/24) and `K12.txt` (verify.sh 9/10, stage 9 blocked on
+approval, `EXIT=1`).

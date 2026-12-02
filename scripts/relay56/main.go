@@ -25,9 +25,17 @@ import (
 	"time"
 )
 
-var bin = func() string {
+// bin is the shipped binary, resolved on first use: a package-level lookup
+// would make `go test ./...` fail in a tree that has not been built yet.
+var bin string
+
+func resolveBin() string {
+	if bin != "" {
+		return bin
+	}
 	if v := os.Getenv("RELAY56_BIN"); v != "" {
-		return v
+		bin = v
+		return bin
 	}
 	dir, err := os.Getwd()
 	if err != nil {
@@ -47,8 +55,9 @@ var bin = func() string {
 	if _, err := os.Stat(path); err != nil {
 		die(fmt.Errorf("relay56: %s is missing; build it with CGO_ENABLED=0 go build -trimpath -buildvcs=false -o walsy-system1 ./cmd/walsy-system1 or set RELAY56_BIN", path))
 	}
-	return path
-}()
+	bin = path
+	return bin
+}
 
 type frame struct {
 	ID     int             `json:"id"`
@@ -192,7 +201,7 @@ func spawn(ep string) *client {
 	if err != nil {
 		die(err)
 	}
-	cmd := exec.Command(bin, "cat")
+	cmd := exec.Command(resolveBin(), "cat")
 	cmd.Env = append(os.Environ(),
 		"HOME="+home,
 		"WALSY_SO_ENDPOINT="+ep,
@@ -396,7 +405,7 @@ func handshake(c *client, id int) { c.send(frame{ID: id, Method: "initialize"}) 
 
 func main() {
 	ep := endpoint()
-	shipped := shaFile(bin)
+	shipped := shaFile(resolveBin())
 	bin = buildTestBin(ep)
 	_, file, _, _ := runtime.Caller(0)
 	dir := filepath.Dir(file)

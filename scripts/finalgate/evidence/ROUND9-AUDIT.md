@@ -75,10 +75,10 @@ Live sweep exposed two wire defects, both SO-approved and applied:
 ## Verification evidence
 
 - full `CGO_ENABLED=0 go test -count=1 ./...` — EXIT 0, 7/7 packages
-- `scripts/verify.sh` — EXIT 0, 10/10 PASS, verbatim in `scripts/finalgate/evidence/K12.txt`
+- `scripts/verify.sh` — EXIT 1, 9/10: `scripts/finalgate/evidence/K12.txt` stops at stage 9 with the release gate blocked on approval (`RELEASE_APPROVAL` + `m1_approval_owner`)
 - `scripts/relay56/TRANSCRIPT.txt` — 28 PASS, 0 FAIL, RELAY-OK
 - `scripts/finalgate/evidence/K15.txt` — 3 local, 55 admitted, 52 refused, 55 low-conf steered, 52 low-confidence non-proceed, 3 with no non-proceed label
-- shipped binary `2ec4526bef5588f524f42be2714b8a5dbc5adefb924b496e1310535d1ff0dde6`, 11143 pclntab funcs, AES S-box `0x89d440`
+- historical shipped binary `2ec4526bef5588f524f42be2714b8a5dbc5adefb924b496e1310535d1ff0dde6` (2026-11-26 build record, not the current artifact), 11143 pclntab funcs, AES S-box `0x8ad480`
 - `scripts/finalgate/evidence/K16.txt` — honest degraded live sweep: `0 admitted, 0 refused, 0 low-conf, 55 degraded, 3 local`, PASS in 10.02s. Direct probe answered HTTP 200 with a valid typed choice in 13.07s, above the shipped 5s enforcing deadline at `gate.go:34`. Degradation is endpoint latency; no timeout constant was raised to manufacture green evidence. Stub sweeps carry the routing proof.
 
 ## Honest limitations

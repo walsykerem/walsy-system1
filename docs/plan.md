@@ -53,7 +53,7 @@
 > Durum: hayatta kalma simülasyonu (m00559, 8 ADHD ajanı) tamam → §8 + G maddeleri eklendi (SO `complete` p=0.627). 17 router dalı + 5 ADHD frame + 2 deepen + router audit tamam. System One mimari oylaması tur 2: **go_routerd_plus_ts_shim 0.939** (prob 0.954, ≥0.8 = geçerli verdict). Tur 1 zayıf seçimi (saf standalone proxy 0.731) override edildi.
 > MCP-global araştırması (m00251): 5 frame + 4 deepen + web kanıt. System One: **koru_ve_mcp_extension_ekle 0.951** (prob 0.963); kullanıcı iddiası **kısmen doğru** (score 1.05, p=0.882). Aşağı §1b.
 > **GLOBAL PIVOT (m00377, SO 0.961/0.984):** 9router/opencode'a özel port YOK. Tek statik Go binary = protokol-seviyesi global MCP relay; 9router/opencode sadece örnek dağıtım. **Aşağı §0 ve §1d güncel — önceki §0 metni tarihseldir.**
-> Repo: `/Users/keremurhan/walsy-system1` — greenfield, 0 dosya. Secret'lar asla plan'a/log'a yazılmaz.
+> Repo: `walsy-system1` (greenfield at planning time, 0 dosya). Secret'lar asla plan'a/log'a yazılmaz.
 > Kapsam (m00181): **System One router only.** lrecon = analoji, PARK (aşağı §7).
 
 ## 0. Nihai mimari — GLOBAL MCP relay (System One onaylı, m00377)
@@ -287,12 +287,12 @@ TRIGGER plane→ mevcut 10 satır TS shim (OpenCode) — client-specific, garant
 - Timeout / HTTP≠200 / parse hatası → fail-safe default (her dalda tanımlı).
 - `state` her şeyi içerir (modelin hafızası yok), ama secret/PII/uzun context **asla**; untrusted içerik ayrı alanda.
 
-## 5. Dosya haritası (Go — final)
+## 5. Dosya haritası (Go — ilk tasarım, tarihsel; güncel yapı `cmd/walsy-system1` + `internal/app`)
 
 ```
 walsy-system1/
-  go.mod                      # module global-mcp-relay, stdlib only, CGO_ENABLED=0
-  main.go                     # tek binary: transport seç (stdio|http|unix), env config
+  go.mod                      # module walsy-system1, stdlib only, CGO_ENABLED=0
+  main.go                     # (design only, no root .go today) tek binary: transport seç (stdio|http|unix), env config
   mcp_relay.go                # JSON-RPC 2.0 çekirdek: id/protocolVersion/progressToken kopya (§0/§1d)
   transport_stdio.go          # type:local child — ÖNCE yazılır
   transport_unix.go           # unix socket/FIFO — 3. gün
@@ -322,7 +322,7 @@ Kesilen: 9router/opencode'a özel TS shim + daemon plisti + config.json/.env, se
 
 ## 7. lrecon — PARK (m00181)
 
-16 ADHD dalı + 3 zayıf System One turu (hepsi <0.8) sonucu: **yeni Go aracı yok, ayrı binary yok, şimdilik extend yok.** Mevcut `/Users/keremurhan/walsyrea/env/lrecon/` (635 `.go`, ~138k LOC, 235 `--op` + 80 `--ext-op`) olduğu gibi kullanılır. m00196 ile sadece *analoji* ("daima çalışan"), kapsam dışı. Notlar: docs pin bayat (`op-table.md:53` `238a7be6…` vs shipped `60581ed8…`), `native.go:1564` shell-quote eksik, `op_extract_firmware.go:50` `checkMember` doğrulanmadı — hepsi ayrı iş, bu planda yok.
+16 ADHD dalı + 3 zayıf System One turu (hepsi <0.8) sonucu: **yeni Go aracı yok, ayrı binary yok, şimdilik extend yok.** Mevcut `walsyrea/env/lrecon/` (635 `.go`, ~138k LOC, 235 `--op` + 80 `--ext-op`) olduğu gibi kullanılır. m00196 ile sadece *analoji* ("daima çalışan"), kapsam dışı. Notlar: docs pin bayat (`op-table.md:53` `238a7be6…` vs shipped `60581ed8…`), `native.go:1564` shell-quote eksik, `op_extract_firmware.go:50` `checkMember` doğrulanmadı — hepsi ayrı iş, bu planda yok.
 
 ## 8. Hayatta kalma matrisi — "kurulu ama bozuk" (m00559, SO `complete` p=0.627)
 
@@ -413,6 +413,6 @@ Her yapılacak maddeye ≥1 doğrulama. `VAR` = mevcut checker, `EKLE` = mevcut 
 | 29 | offline kalibrasyon | `route_test.go` PAV öncesi/sonrası ECE assert (`ece_cal<ece_raw`) + R_zero karşılaştırma | KODDA |
 | 30 | dürüst kapsam oranı | `route_test.go` client×otorite matrisi: context-only/post-tool paydaya girmez | KODDA |
 
-**Toplam: 28 checker** (19 VAR + 9 EKLE→KODDA); 2 SKIP maddesi checker'sız. 9 EKLE dağılımı: `route_test.go` 8, `mcp_relay_test.go` 1 — yeni dosya/modül YOK, 503/fail-safe kuralları korunur.
+**Toplam: 28 tasarım checker maddesi** (19 VAR + 9 EKLE); 2 SKIP maddesi checker'sız. 9 EKLE dağılımı tasarımda `route_test.go` 8, `mcp_relay_test.go` 1 — yeni dosya/modül YOK, 503/fail-safe kuralları korunur.
 
-**Uygulama durumu (v1+):** Tüm 28 checker kodda karşılandı. `route.go`, `cache.go`, `guard.go`, `calibrate.go`, `transport_unix.go`, `transport_http.go` + ilgili testler eklendi. `CGO_ENABLED=0 go build ./...` temiz. Son doğrulama `CGO_ENABLED=0 go test ./...` (agent-lsp teşhisi sonrası 3 fix: named-return panic recover, quantile epsilon, coalescing barrier).
+**Uygulama durumu (v1+):** Bu bölüm tasarım envanteridir, güncel kod durumu değil. Güncel doğrulama: `scripts/verify.sh` ve `scripts/finalgate/evidence/K12.txt`.

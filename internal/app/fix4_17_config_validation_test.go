@@ -78,6 +78,17 @@ func TestFix417SOModeReload(t *testing.T) {
 	if got := soMode(); got != soModeEnforcing {
 		t.Fatalf("reloaded enforcing mode = %q, want enforcing", got)
 	}
+	// A config that exists but fails the trust boundary mid-run must fail
+	// closed, not silently downgrade enforcing to advisory.
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := soMode(); got != soModeEnforcing {
+		t.Fatalf("unreadable config mode = %q, want enforcing (fail closed)", got)
+	}
+	if err := soModeStartupError(); err == nil {
+		t.Fatal("startup accepted an unreadable config")
+	}
 }
 
 // Machine-independent cost of one config read, for the port/no-port decision.
