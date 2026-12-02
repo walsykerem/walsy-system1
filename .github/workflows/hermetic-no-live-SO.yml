@@ -3,7 +3,7 @@ name: Hermetic no live SO
 on:
   push:
     branches:
-      - 0.1.0-fix-9
+      - main
   pull_request:
 
 permissions:
@@ -24,12 +24,24 @@ jobs:
           set -euo pipefail
           # Assemble spellings at runtime so this checker cannot match itself.
           ekey="$(printf 'EV%s' 'REN_API_KEY')"
+          ep="$(printf 'WALSY_%s' 'SO_ENDPOINT')"
+          host="$(printf '%s.%s' 'evren-llmapi' 'ssyz.org.tr')"
           rel="$(printf 'release%s' 'gate')"
           sfin="$(printf '%s%s' '-so-final-' 'complete')"
           vsh="$(printf 'scripts/verify.%s' 'sh')"
           bad=0
           for f in .github/workflows/*.yml; do
-            for tok in "$ekey" "$rel" "$sfin" "$vsh"; do
+            for tok in "$ekey" "$ep" "$host" "$rel" "$sfin" "$vsh"; do
+              if grep -qF -- "$tok" "$f"; then
+                echo "forbidden live-SO reference in $f"
+                bad=1
+              fi
+            done
+          done
+          # Scripts may name the release gate; they must not name a live SO
+          # reach, so only the endpoint spellings are checked here.
+          for f in scripts/*.sh; do
+            for tok in "$ekey" "$ep" "$host"; do
               if grep -qF -- "$tok" "$f"; then
                 echo "forbidden live-SO reference in $f"
                 bad=1

@@ -3,7 +3,6 @@ package app
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,15 +12,34 @@ import (
 // A single frame that never terminates before the byte cap must stop the tools
 // server without producing a reply or allocating without bound.
 func TestToolsServerRejectsOversizedFrame(t *testing.T) {
-	lr := &frameLimitReader{r: strings.NewReader(strings.Repeat("a", maxToolsFrame+1))}
-	if _, err := io.Copy(io.Discard, lr); err != errFrameTooLarge {
-		t.Fatalf("frame cap must return errFrameTooLarge, got %v", err)
-	}
-	frame := `{"id":1,"method":"tools/call","params":"` + strings.Repeat("a", maxToolsFrame+1)
+	frame := `{"id":1,"method":"tools/call","params":"` + strings.Repeat("a", maxStdioFrame+1)
 	out := &strings.Builder{}
 	runToolsServer(strings.NewReader(frame), out)
 	if out.Len() != 0 {
 		t.Fatalf("oversized frame produced output: %q", out.String())
+	}
+}
+
+// A broken frame must not take the session down: the frames after it are
+// still served. The old stream decoder stopped at the first syntax error, so
+// one malformed line silently killed every later frame.
+func TestToolsServerKeepsServingAfterBrokenFrame(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	out := &strings.Builder{}
+	runToolsServer(strings.NewReader("not json at all\n"+pingFrame), out)
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("replies = %d, want only the ping after the broken frame: %q", len(lines), out.String())
+	}
+	var reply struct {
+		ID     int            `json:"id"`
+		Result map[string]any `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &reply); err != nil {
+		t.Fatalf("ping reply not JSON: %v: %s", err, lines[0])
+	}
+	if reply.ID != 1 || reply.Result == nil {
+		t.Fatalf("ping after a broken frame = %s", lines[0])
 	}
 }
 

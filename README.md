@@ -71,16 +71,18 @@ and exits 2, so a missing mode is a startup error, never a silent default.
 - `enforcing`: explicit opt-in only, via `WALSY_SO_MODE=enforcing` or
   `so_mode=enforcing` in `~/.walsy-system1/config.txt` (env wins). On an SO deny,
   `tools/call` is stopped before the upstream and answered with a JSON-RPC error
-  (never HTTP 503). It still fails open when SO is unavailable, returns
-  low-confidence, or times out.
+  (never HTTP 503). A real SO outage (HTTP error) or a logged `so-degraded`
+  refusal also blocks that way (`-32001 blocked: so-degraded`); low confidence,
+  bad JSON, timeouts and frames without the capability stay fail-open.
 
 System One decision capabilities require explicit opt-in: a client frame must
 carry `need_label`, `no_scratch`, `safe`, `reversible`, `authority`, `calibrated`,
 `opt_in` all true, use method `initialize` or `tools/call`, and carry a non-empty
-`phase` that is not an after-/post-model/tool/call/response phase
-(`route.go:288-300`). `before-model` and `pre-model` are the canonical forms; an
+`phase` that is not an after-/post-model/tool/call/response phase (the scope
+test is `inScope`, called from `buildState`). `before-model` and `pre-model` are
+the canonical forms; an
 unknown phase such as `UserPromptSubmit` remains in scope, but a non-label-shaped
-body takes the `layer0-shape` pass (`route_test.go:246`). Missing capability is
+body takes the `layer0-shape` pass (`TestRouteLayers`). Missing capability is
 advisory-only warning, enforcing-mode JSON-RPC error `-32001`. There is no
 dashboard SO CONFIG panel. Nothing is inferred from raw content. User prompts are
 untrusted data and never enter SO state. No key values or secrets are ever
@@ -140,19 +142,8 @@ written into the provider registry.
 
 ## Docs
 
-- `docs/RAPOR.md` — static map of the shipped surfaces
-- `docs/VERIFY.md` — verification commands
-- `docs/SURFACES.md` — surface inventory
-- `docs/AGENT_CONTRACT.md` — relay behaviour contract
-- `docs/TODO.md` — open work
-- `docs/ONERILER.md` — proposals
-- `docs/plan.md` — build plan
-- `CHANGELOG.md` — release history
-
-## Docs
-
-- `docs/VERIFY.md` — how to verify a change; the gates a claim must pass.
 - `docs/RAPOR.md` — architecture map and offsets the simulator checks.
+- `docs/VERIFY.md` — how to verify a change; the gates a claim must pass.
 - `docs/SURFACES.md` — shipped HTTP/logs/prompts surfaces.
 - `docs/AGENT_CONTRACT.md` — rules the relay and its agents follow.
 - `docs/TODO.md`, `docs/plan.md`, `docs/ONERILER.md` — open work and proposals.

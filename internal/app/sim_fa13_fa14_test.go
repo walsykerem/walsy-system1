@@ -345,8 +345,9 @@ func TestSimFA13(t *testing.T) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binPath, "-transport", "tools")
 	cmd.Env = faChildEnv(childHome, so.srv.URL)
-	// Two real in-scope frames: one receipt cannot exercise a hash link.
-	twoFrames := append(fa1314Frame(200, "fa13 binary frame one", true), fa1314Frame(201, "fa13 binary frame two", true)...)
+	// Two real in-scope frames: one receipt cannot exercise a hash link. stdio
+	// frames are newline-delimited, so each one is its own line.
+	twoFrames := append(append(fa1314Frame(200, "fa13 binary frame one", true), '\n'), fa1314Frame(201, "fa13 binary frame two", true)...)
 	cmd.Stdin = bytes.NewReader(twoFrames)
 	var binOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &binOut, &binOut

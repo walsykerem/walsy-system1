@@ -37,6 +37,8 @@ var steerTable = map[string]string{
 	"cache-hit":              "proceed with the cached admitted label; nothing is left to ask.",
 	"so-degraded":            "name the label set and the concrete options, or decide locally; the model returned no usable label.",
 	"so-low-conf":            "the evidence is too thin for a confident label: name the missing fact and decide locally.",
+	"so-noul":                "the decision model answered with no label at all: answer the question yourself or decide locally.",
+	"so-flight-panic":        "the decision path panicked, so nothing was decided: decide locally and note the relay was unusable.",
 	"so-no":                  "not admitted: the typed layer passes this through unchanged, so keep going on your own judgment.",
 	"so-other":               "no side picked: the typed layer passes this through unchanged, so keep going on your own judgment.",
 	"so-admit":               "proceed with the admitted label.",

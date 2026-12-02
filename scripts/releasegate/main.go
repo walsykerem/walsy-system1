@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -77,19 +79,85 @@ func localEvidence(root string) string {
 	return b.String()
 }
 
-// checkEvidence fails closed when any cited evidence file is missing or
-// unreadable: finalStateFmt claims all four were verified present.
+// checkEvidence fails closed when any cited evidence file is missing,
+// unreadable, or describes a tree that is no longer this one: finalStateFmt
+// claims all four were verified present and current.
 func checkEvidence(root string) error {
 	for _, rel := range evidenceFiles {
 		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
 		if err != nil {
 			return fmt.Errorf("evidence missing: %s", rel)
 		}
-		if len(strings.TrimSpace(string(raw))) == 0 {
+		body := string(raw)
+		if len(strings.TrimSpace(body)) == 0 {
 			return fmt.Errorf("evidence empty: %s", rel)
+		}
+		if err := freshEvidence(root, rel, body); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+var (
+	recordedTests  = regexp.MustCompile(`(?m)^app test functions: ([0-9]+)$`)
+	recordedDigest = regexp.MustCompile(`(?m)^lrecon digest: ([0-9a-f]{64})$`)
+)
+
+// freshEvidence fails a recorded transcript that no longer matches this
+// checkout. The digest alone cannot catch staleness (a transcript copied before
+// a source change still carries the digest its manifest holds), so the recorded
+// app test-function count is compared with the live tree as well. Absent lines
+// or an absent manifest leave the fixture alone.
+func freshEvidence(root, rel, body string) error {
+	if m := recordedTests.FindStringSubmatch(body); m != nil {
+		live, err := countAppTests(filepath.Join(root, "internal", "app"))
+		if err == nil && live > 0 && m[1] != strconv.Itoa(live) {
+			return fmt.Errorf("evidence stale: %s records %s app test functions, tree has %d", rel, m[1], live)
+		}
+	}
+	if m := recordedDigest.FindStringSubmatch(body); m != nil {
+		if want := manifestDigest(root); want != "" && want != m[1] {
+			return fmt.Errorf("evidence stale: %s digest %s, manifest %s", rel, m[1], want)
+		}
+	}
+	return nil
+}
+
+func countAppTests(dir string) (int, error) {
+	names, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, name := range names {
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			return 0, err
+		}
+		for _, line := range strings.Split(string(raw), "\n") {
+			if strings.HasPrefix(line, "func Test") {
+				n++
+			}
+		}
+	}
+	return n, nil
+}
+
+func manifestDigest(root string) string {
+	raw, err := os.ReadFile(filepath.Join(root, "walsy-system1.digest.json"))
+	if err != nil {
+		return ""
+	}
+	var file struct {
+		Target struct {
+			FileSHA256 string `json:"file_sha256"`
+		} `json:"target"`
+	}
+	if json.Unmarshal(raw, &file) != nil {
+		return ""
+	}
+	return file.Target.FileSHA256
 }
 
 func run(thr float64) error {

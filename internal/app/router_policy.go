@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/url"
 	"os"
@@ -154,6 +155,11 @@ func routerBudgetOK() bool {
 
 // routerBudgetSpendLatency spends one extra retry token when an observed SO
 // call exceeds the latency threshold. It is additive to routerBudgetSpend.
+//
+// Nothing in the production decision path calls this: an oracle's latency is
+// the oracle's problem, and charging it here let three slow SO answers refuse
+// the agent's next tools/call with "router tool budget spent". Only the
+// concurrency-invariant test still exercises it.
 func routerBudgetSpendLatency(latency time.Duration) (left, max int, spent bool) {
 	routerMu.Lock()
 	defer routerMu.Unlock()
@@ -333,6 +339,16 @@ func routerMirrorURL() string {
 	return routerState.mirror
 }
 
+var auditUnavailableOnce sync.Once
+
+// warnAuditUnavailable says once, on stderr, that audit rows are being dropped:
+// a receipt claiming completeness must not fail silently when the store dies.
+func warnAuditUnavailable(err error) {
+	auditUnavailableOnce.Do(func() {
+		fmt.Fprintln(os.Stderr, "audit: rows dropped, store unavailable:", err)
+	})
+}
+
 // routerAudit appends a redacted JSONL record to ~/.walsy-system1/audit.jsonl.
 // Only allowlisted keys and sanitized name/bucket values reach disk.
 func routerAudit(event string, kv ...string) {
@@ -366,21 +382,25 @@ func routerAudit(event string, kv ...string) {
 	}
 	dir := filepath.Join(home, routerDir)
 	if err := os.MkdirAll(dir, 0700); err != nil {
+		warnAuditUnavailable(err)
 		return
 	}
 	path := filepath.Join(dir, routerAuditName)
 	if st, err := os.Lstat(path); err == nil {
 		if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+			warnAuditUnavailable(fmt.Errorf("audit path is not a regular file"))
 			return
 		}
 		if st.Size() > routerAuditMaxBytes {
 			_ = os.Rename(path, path+".1")
 		}
 	} else if !os.IsNotExist(err) {
+		warnAuditUnavailable(err)
 		return
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
 	if err != nil {
+		warnAuditUnavailable(err)
 		return
 	}
 	defer f.Close()

@@ -29,7 +29,25 @@ var bin = func() string {
 	if v := os.Getenv("RELAY56_BIN"); v != "" {
 		return v
 	}
-	return "/Users/keremurhan/walsy-system1/walsy-system1"
+	dir, err := os.Getwd()
+	if err != nil {
+		die(fmt.Errorf("relay56: working directory: %w", err))
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			break
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			die(fmt.Errorf("relay56: no go.mod above %s; set RELAY56_BIN to a built walsy-system1", dir))
+		}
+		dir = parent
+	}
+	path := filepath.Join(dir, "walsy-system1")
+	if _, err := os.Stat(path); err != nil {
+		die(fmt.Errorf("relay56: %s is missing; build it with CGO_ENABLED=0 go build -trimpath -buildvcs=false -o walsy-system1 ./cmd/walsy-system1 or set RELAY56_BIN", path))
+	}
+	return path
 }()
 
 type frame struct {

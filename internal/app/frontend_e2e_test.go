@@ -484,7 +484,15 @@ func TestE2EFrontendToastContract(t *testing.T) {
 	if closeRule == "" || !strings.Contains(closeRule, "pointer-events: auto") {
 		t.Errorf(".toast-close must re-enable pointer events: %q", closeRule)
 	}
-	for _, p := range []string{"/?msg=INVALID+FIELD", "/?msg=PROMPT+SAVED&ms=30000"} {
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"/?msg=INVALID+FIELD", defaultMsgMs},
+		{"/?msg=PROMPT+SAVED&ms=30000", maxMsgMs},
+		{"/?msg=PROMPT+SAVED&ms=10", minMsgMs},
+	} {
+		p := tc.path
 		r := feGet(t, c, srv, p)
 		ms := regexp.MustCompile(`data-toast-ms="(\d+)"`).FindStringSubmatch(r.body)
 		if len(ms) != 2 {
@@ -492,8 +500,8 @@ func TestE2EFrontendToastContract(t *testing.T) {
 			continue
 		}
 		var value int
-		if _, err := fmt.Sscan(ms[1], &value); err != nil || value <= 0 || value > 4000 {
-			t.Errorf("%s toast lifetime %sms, want 1..4000ms", p, ms[1])
+		if _, err := fmt.Sscan(ms[1], &value); err != nil || value != tc.want {
+			t.Errorf("%s toast lifetime %sms, want %dms", p, ms[1], tc.want)
 		}
 		if !strings.Contains(r.body, `class="toast toast-error"`) && strings.Contains(p, "INVALID") {
 			t.Error("refusal toast missing error class")
@@ -501,6 +509,11 @@ func TestE2EFrontendToastContract(t *testing.T) {
 	}
 	if !strings.Contains(css, "@keyframes toast-out") {
 		t.Error("toast auto-dismiss keyframes missing")
+	}
+	// The visible fade must end when the JS removal does, so a long ?ms= stays
+	// on screen instead of fading at the fixed 1.5s fallback.
+	if rule := feCSSRule(css, ".toast"); !strings.Contains(rule, "var(--ms") {
+		t.Errorf(".toast animation must honour --ms: %q", rule)
 	}
 }
 

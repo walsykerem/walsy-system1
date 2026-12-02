@@ -389,7 +389,7 @@ func TestDshPromptsRoundTripHundred(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		want = append(want, Prompt{
 			Name: fmt.Sprintf("p%03d", i),
-			Text: fmt.Sprintf("line %d \"quoted\" \\slash\nünïcode ✓ %d", i, i),
+			Text: fmt.Sprintf("line %d \"quoted\" \\slash\n\u00fcn\u00efcode \u2713 %d", i, i),
 		})
 	}
 	if err := savePrompts(want); err != nil {
@@ -517,5 +517,46 @@ func TestDshLogTailNeverExceedsRingSize(t *testing.T) {
 		t.Errorf("rendered rows = %d, want <= %d", n, logRingSize)
 	} else {
 		t.Logf("CALIBRATION: sheet rendered %d rows from a %d-row audit file", n, total)
+	}
+}
+
+// In enforcing mode a registry line cannot replace the baked System One
+// provider: the write is refused instead of saved and then silently dropped.
+func TestDashSaveCustomProviderDeniesBakedOverrideWhenEnforcing(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("WALSY_SO_MODE", soModeEnforcing)
+	if err := saveCustomProvider("Evren System One", "http://127.0.0.1:9/v1/systemone", "EVREN_API_KEY"); err == nil {
+		t.Fatal("MUST: enforcing mode accepted a registry line that replaces the baked SO provider")
+	}
+	t.Setenv("WALSY_SO_MODE", "")
+	if err := saveCustomProvider("Evren System One", "http://127.0.0.1:9/v1/systemone", "EVREN_API_KEY"); err != nil {
+		t.Fatalf("advisory mode must accept the override: %v", err)
+	}
+}
+
+// savePrompts must not silently destroy an unreadable prompts.json: the loader
+// reports it as "no prompts", so the overwrite keeps the old bytes as a backup.
+func TestDashSavePromptsKeepsUnreadableBytes(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	path, err := promptsPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	corrupt := []byte("not json at all")
+	if err := os.WriteFile(path, corrupt, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := savePrompts([]Prompt{{Name: "sim", Text: "alpha"}}); err != nil {
+		t.Fatalf("save over a corrupt file failed: %v", err)
+	}
+	all, err := filepath.Glob(path + ".corrupt-*")
+	if err != nil || len(all) != 1 {
+		t.Fatalf("no single backup of the unreadable file: %v %v", all, err)
+	}
+	if got, err := os.ReadFile(all[0]); err != nil || string(got) != string(corrupt) {
+		t.Fatalf("backup = %q (%v), want the original bytes", got, err)
 	}
 }

@@ -32,6 +32,10 @@ func htp_env(t *testing.T) {
 	t.Setenv("WALSY_SO_MODE", soModeAdvisory)
 	routerReset()
 	t.Cleanup(routerReset)
+	// A reply no longer waits for advisory work, so an in-flight writer can
+	// still re-read HOME while this test's TempDir is being removed. Drain it
+	// first; cleanup runs LIFO, so this runs before the TempDir cleanup.
+	t.Cleanup(advisoryWG.Wait)
 }
 
 func htp_client() *http.Client {

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -29,6 +30,9 @@ var mcpSupportedProtocolVersions = map[string]struct{}{"2025-06-18": {}}
 const (
 	mcpMethodHeader = "Mcp-Method"
 	mcpNameHeader   = "Mcp-Name"
+	// mcpSessionHeader is the Streamable HTTP session handle; the relay is a
+	// transparent proxy, so it forwards and mirrors it instead of inventing one.
+	mcpSessionHeader = "Mcp-Session-Id"
 )
 
 // maxHTTPFrame bounds request bodies. Oversized bodies get HTTP 413 before
@@ -53,6 +57,12 @@ var (
 	// advisoryHTTPGrace bounds how long a reply waits for advisory SO work.
 	advisoryHTTPGrace = 100 * time.Millisecond
 )
+
+// advisoryWG tracks advisory goroutines a reply no longer waits for. Reads of
+// environment-derived state in those goroutines race the next request's
+// per-session refresh, so a slow one must not outlive the process test that
+// started it; tests drain it before switching HOME.
+var advisoryWG sync.WaitGroup
 
 // listenHTTP binds loopback only. Empty addr means MCP_PROXY_PORT override,
 // else 127.0.0.1:0 (OS picks a free port). No port++ retry, no SSE, no
@@ -200,7 +210,10 @@ func proxyHTTP(ctx context.Context, upstream string, body []byte, r *http.Reques
 		return fail
 	}
 	req.Header.Set("Content-Type", "application/json")
-	for _, h := range []string{mcpProtocolVersionHeader, mcpMethodHeader, mcpNameHeader} {
+	// Accept carries the client's response-format preference and Mcp-Session-Id
+	// carries its session; dropping either turns a Streamable HTTP conversation
+	// into a stream of unrelated one-shot requests.
+	for _, h := range []string{mcpProtocolVersionHeader, mcpMethodHeader, mcpNameHeader, mcpSessionHeader, "Accept"} {
 		if v := r.Header.Get(h); v != "" {
 			req.Header.Set(h, v)
 		}
@@ -266,8 +279,12 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 	d := newDecisionBridge()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
-		// Reread per request: a live SO mode flip must reach an already-bound
-		// handler without a restart (no-restart config contract).
+		// A SO mode flip must reach an already-bound handler without a restart
+		// (no-restart config contract; soMode() itself is read per request). The
+		// oracle pin is re-read at each session start, so a key or endpoint
+		// rotated between sessions takes effect without a restart while a
+		// rotation inside one session still trips the drift guard.
+		d.refreshIdentityForSession(r.Header.Get(mcpSessionHeader))
 		enforcing := soMode() == "enforcing"
 		// Reply bodies are state snapshots: no heuristic cache may reuse them,
 		// including on the error paths below.
@@ -370,7 +387,7 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		setMCPProtocolVersion(w, r)
 		mirrorSEP2243(w, r)
-		for _, h := range []string{mcpProtocolVersionHeader, mcpMethodHeader, mcpNameHeader} {
+		for _, h := range []string{mcpProtocolVersionHeader, mcpMethodHeader, mcpNameHeader, mcpSessionHeader, "Accept"} {
 			if v := out.headers.Get(h); v != "" {
 				w.Header().Set(h, v)
 			}
@@ -401,9 +418,11 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 		if !enforcing && !out.failed {
 			ctx, cancel := context.WithCancel(r.Context())
 			done := make(chan struct{})
+			advisoryWG.Add(1)
 			go func() {
 				defer close(done)
 				defer cancel()
+				defer advisoryWG.Done()
 				defer func() { _ = recover() }()
 				d.advisoryHTTP(ctx, body, f)
 			}()

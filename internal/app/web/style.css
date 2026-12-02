@@ -243,10 +243,11 @@ body.sheet-document .sheet-body { height: 100vh; height: 100dvh; max-height: 100
   border: var(--b); border-left-width: 6px;
   box-shadow: var(--shadow);
   font-size: 13px; font-weight: 700; overflow-wrap: anywhere;
-  /* 1280ms hold + 220ms fade = 1500ms total; JS removes at the same moment. */
+  /* Hold = requested lifetime minus the fade, so CSS and the JS removal at
+     data-toast-ms end together. 1500ms is the no-parameter fallback. */
   animation-name: toast-out;
   animation-duration: 220ms;
-  animation-delay: 1280ms;
+  animation-delay: calc(var(--ms, 1500ms) - 220ms);
   animation-timing-function: linear;
   animation-fill-mode: forwards;
 }

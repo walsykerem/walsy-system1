@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,72 +11,44 @@ import (
 	"strings"
 )
 
-// maxToolsFrame bounds one stdin frame, so an oversized frame cannot make the
-// tools server allocate without bound. It reuses the HTTP body bound.
-const maxToolsFrame = maxHTTPFrame
-
-// frameLimitReader counts the bytes read since the last reset, so one frame is
-// capped. The caller resets n before each decode.
-type frameLimitReader struct {
-	r io.Reader
-	n int
-}
-
-var errFrameTooLarge = errors.New("tools frame too large")
-
 // releaseAliases are the operator-facing release names exposed on MCP surfaces.
 const releaseAliases = "walsy-system1, systemone, system one, Smart Router (System One)"
-
-func (l *frameLimitReader) Read(p []byte) (int, error) {
-	if l.n >= maxToolsFrame {
-		return 0, errFrameTooLarge
-	}
-	if len(p) > maxToolsFrame-l.n {
-		p = p[:maxToolsFrame-l.n]
-	}
-	n, err := l.r.Read(p)
-	l.n += n
-	return n, err
-}
 
 // runToolsServer is walsy-system1's own MCP stdio server: it exposes the
 // dashboard state and the relay audit log as read-only tools plus the gated
 // system1_decide tool, so the proxy is a visible MCP entry instead of only
 // wrapping someone else's server.
+//
+// Frames are newline delimited (the MCP stdio framing). A line that is not a
+// JSON-RPC object is skipped without a reply and the stream keeps serving, so
+// one broken frame no longer takes the whole session down.
 func runToolsServer(in io.Reader, out io.Writer) {
-	lr := &frameLimitReader{r: in}
-	dec := json.NewDecoder(lr)
+	br := bufio.NewReader(in)
 	enc := json.NewEncoder(out)
 	d := newDecisionBridge()
 	// shortcut: full cache resets at 1024 keys; raise when sessions outlive that.
 	const replayMax = 1024
 	replies := make(map[string]map[string]any, replayMax)
-	for {
-		lr.n = 0
-		var raw json.RawMessage
-		if err := dec.Decode(&raw); err != nil {
-			return
-		}
+	serve := func(line []byte) {
 		var req struct {
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
 			Params json.RawMessage `json:"params"`
 		}
-		if json.Unmarshal(raw, &req) != nil {
-			continue
-		}
-		if len(req.ID) == 0 {
-			continue // notification
+		// A malformed frame, a non-object frame and a notification are all
+		// skipped without a reply; none of them ends the session.
+		if json.Unmarshal(line, &req) != nil || len(req.ID) == 0 {
+			return
 		}
 		idemKey := ""
 		if req.Method == "tools/call" {
 			idemKey = string(req.ID) + "\x00" + string(req.Params)
 			if cached, ok := replies[idemKey]; ok {
 				_ = enc.Encode(cached)
-				continue
+				return
 			}
 		}
-		r, dec := d.decideFrameDetailed(toolsGateFrame(raw, req))
+		r, dec := d.decideFrameDetailed(toolsGateFrame(line, req))
 		if r.Reason == "no-applicable-question" && dec.Reason == "" {
 			// Bucket-only route results carry no decision; pass the typed reason
 			// so the tool can name the local refusal instead of a model failure.
@@ -89,6 +62,15 @@ func runToolsServer(in io.Reader, out io.Writer) {
 			replies[idemKey] = reply
 		}
 		_ = enc.Encode(reply)
+	}
+	for {
+		line, err := readFrame(br)
+		if len(line) > 0 {
+			serve(line)
+		}
+		if err != nil {
+			return
+		}
 	}
 }
 
@@ -403,9 +385,9 @@ func toolsAudit(limit int, errorsOnly bool) (string, error) {
 		return "", err
 	}
 	defer f.Close()
-	tail := st.Size() > int64(maxToolsFrame)
+	tail := st.Size() > int64(maxHTTPFrame)
 	if tail {
-		if _, err := f.Seek(-int64(maxToolsFrame), io.SeekEnd); err != nil {
+		if _, err := f.Seek(-int64(maxHTTPFrame), io.SeekEnd); err != nil {
 			return "", err
 		}
 	}

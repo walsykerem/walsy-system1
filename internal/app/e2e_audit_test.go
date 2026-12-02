@@ -164,6 +164,6 @@ func TestAudCalibrationFlipBoundary(t *testing.T) {
 	if flip != 5 {
 		t.Fatalf("flip index = %d, want 5 (boundary moved)", flip)
 	}
-	t.Logf("boundary: deny through %q; covered from %q — inserting a word-bounded evidence verb flips the audit",
+	t.Logf("boundary: deny through %q; covered from %q -- inserting a word-bounded evidence verb flips the audit",
 		variants[flip-1], variants[flip])
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -60,6 +61,22 @@ func TestResolveFailsClosed(t *testing.T) {
 	}
 	if err := resolve(claim{"K", "see internal/app/decision_bridge.go:99999"}); err == nil {
 		t.Fatal("out-of-range cited line did not fail closed")
+	}
+	// A real file and a real line are not evidence: the window around the cited
+	// line has to name something the claim names. A blank window must fail.
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "blank.txt"), []byte("\n\n\n\n\n\n\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "named.txt"), []byte("first\nzzznamedproof line\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	if err := resolve(claim{"K", "the zzznamedproof holds; see blank.txt:3"}); err == nil {
+		t.Fatal("cited blank window did not fail closed")
+	}
+	if err := resolve(claim{"K", "the zzznamedproof holds; see named.txt:2"}); err != nil {
+		t.Fatalf("cited positive control did not resolve: %v", err)
 	}
 }
 

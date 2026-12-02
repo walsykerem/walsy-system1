@@ -25,14 +25,20 @@ CGO_ENABLED=1 go test -race -count=1 ./...
 echo "app test functions: $(grep -h '^func Test' internal/app/*_test.go | wc -l | tr -d ' ')"
 
 echo "== 5/10 lrecon digest =="
-LRECON="${LRECON:-/Users/keremurhan/.config/opencode/skills/walsyrea/macos/lrecon}"
+if [ -z "${LRECON:-}" ]; then
+  LRECON="$(command -v lrecon || true)"
+fi
+if [ -z "$LRECON" ]; then
+  echo "lrecon not found: install walsyrea lrecon or set LRECON" >&2
+  exit 1
+fi
 RECON="${TMPDIR:-/tmp}/walsy_verify_lrecon.json"
 "$LRECON" --json ./walsy-system1 > "$RECON"
 go run ./scripts/recondigest "$RECON"
 
 echo "== 6/10 non-ascii scan =="
 files=()
-for f in internal/app/*.go internal/app/web/*; do
+for f in internal/app/*.go internal/app/web/* cmd/*/*.go scripts/*.go scripts/*/*.go; do
   [ -e "$f" ] || continue
   files+=("$f")
 done

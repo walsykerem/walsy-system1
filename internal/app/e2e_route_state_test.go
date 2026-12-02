@@ -370,7 +370,7 @@ func TestRtsHomoglyphCredentialKeys(t *testing.T) {
 		})
 	}
 	// A plain non-ASCII word is data, not a key, and must survive untouched.
-	if got := scrubUntrustedField("çalışma café şifre"); got != "çalışma café şifre" {
+	if got := scrubUntrustedField("\u00e7al\u0131\u015fma caf\u00e9 \u015fifre"); got != "\u00e7al\u0131\u015fma caf\u00e9 \u015fifre" {
 		t.Fatalf("ordinary non-ASCII text was rewritten: %q", got)
 	}
 }

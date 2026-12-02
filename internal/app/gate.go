@@ -363,6 +363,9 @@ func askSOQ(state string, q soQuestion) soDecision {
 	// gate the promoting entry point (transport/bridge), never this gate POST.
 	// Concurrency is capped at 2; excess POSTs are rejected immediately.
 	if routerBreakerOpen("systemone") || routerBudgetLeft() <= 0 {
+		// Fail-open with a trace: an operator reading the audit must see that the
+		// zero decision came from the local guard, not from the model.
+		routerAudit("gate", "reason", "so-guard-open", "status", "fail-open")
 		return soDecision{}
 	}
 	if !questionApplicable(q, state) {
@@ -382,11 +385,6 @@ func askSOQ(state string, q soQuestion) soDecision {
 	// tool-call retry budget is spent only after admission by the bridge.
 	n := soAttemptRecord()
 	routerAudit("gate", "reason", "so-attempt", "count", fmt.Sprintf("%d", n))
-	if d.TimedOut {
-		if _, _, spent := routerBudgetSpendLatency(time.Duration(d.LatencyMS) * time.Millisecond); spent {
-			routerAudit("gate", "reason", "so-latency-budget-spend", "status", "spent")
-		}
-	}
 	// Typed parser rejections are dropped answers, not SO health failures;
 	// transport errors and timeouts still open the breaker.
 	shapeOK := d.Choice != "" || d.Reason == "invalid-response" || d.Reason == "invalid_probabilities"

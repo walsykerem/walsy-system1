@@ -2,24 +2,24 @@
 
 Parent: run `bash scripts/verify.sh` after all parallel agents finish. Do not run early.
 
-## 7 gaps under test (`zz_acceptance_test.go`)
+## 7 gaps under test (`internal/app/gaps_*_test.go`, `internal/app/zz_acceptance_test.go`)
 
-1. Client wiring — `opencodeMCPSnippet("walsy-system1", []string{"stdio","echo"})` contains `walsy-system1`, `-transport`, `stdio`; valid JSON.
-2. Mode default — `soMode()` is advisory by default, returns advisory/enforcing only.
-3. Transport flags — `-upstream` and `-print-client-config` registered (`flag.Lookup`).
-4. Capability opt-in — `soCapability()` empty by default; all fields true, `phase=before-model` with explicit `~/.walsy-system1/config.txt`.
-5. HTTP security — POST with wrong `Origin` or mismatched `Mcp-Method` to `mcpHTTPHandler()` returns non-200.
-6. Smart router — `routerAllow`, `routerBudgetOK`, `routerRecord`, `routerAudit`, `routerMirrorURL`, and weighted `RunCombo` all work.
-7. Per-request gating — `newDecisionBridge().decide()` succeeds for two distinct initialize frames; no one-shot latch.
+1. Client wiring — `-print-client-config` (through `Main`, `opencodeMCPSnippet`) emits `mcp.servers.walsy-system1` with `-transport` plus the listen/upstream argv and no secret; valid JSON (`TestBootstrapPrintClientConfig`, `TestGapMainPrintClientConfig`).
+2. Mode default — `soMode()` returns advisory/enforcing only; an unset mode is a startup refusal (exit 2), not a silent default (`soModeStartupError`, `TestGapStateSOModeStartupRefusals`).
+3. Transport flags — `-transport`, `-listen`, `-upstream`, `-dashboard-listen` and `-print-client-config` are registered and honoured (`TestBootstrapPrintClientConfig`).
+4. Capability opt-in — `soCapability()` always returns an empty `capabilityConfig` (all flags false, `Phase` empty); nothing in `config.txt` can fill it. A frame reaches SO only when it carries `need_label`, `no_scratch`, `safe`, `reversible`, `authority`, `calibrated`, `opt_in` all true and a non-empty `before-model` `phase` itself (`buildState`, `stateEnvelope`); pinned by `TestConfigDeclaredCapabilityNeverBackfillsMCP`.
+5. HTTP security — POST with wrong `Origin` or mismatched `Mcp-Method` to `mcpHTTPHandler()` returns non-200 (`TestAcceptanceGap5HTTPOriginAndMethod`, `TestGapTransportHTTPOriginPolicy`).
+6. Smart router — `routerAllow`, `routerBudgetOK`, `routerRecord`, `routerAudit`, `routerMirrorURL`, and weighted `RunCombo` all work (`TestRouterAllowDeny`, `TestRouterBudgetSpendTable`, `TestRouterAuditRedaction`, `TestRouterMirrorURL`, `TestRtrRouteOrderMixedHealth`).
+7. Per-request gating — `newDecisionBridge()` decides every frame: two distinct initialize frames each reach SO; no one-shot latch (`TestPerRequestGating`).
 
 ## Exact commands `scripts/verify.sh` runs, in order
 
-1. `gofmt -l *.go scripts/*/*.go` — must output nothing
+1. `gofmt -l ./cmd ./internal ./scripts` — must output nothing
 2. `CGO_ENABLED=0 go vet ./...`
-3. `CGO_ENABLED=1 go test -race -count=1 ./...` — race detector needs cgo
-4. `CGO_ENABLED=0 go build -trimpath -buildvcs=false -o walsy-system1 ./cmd/walsy-system1`
+3. `CGO_ENABLED=0 go build -trimpath -buildvcs=false -o walsy-system1 ./cmd/walsy-system1`
+4. `CGO_ENABLED=1 go test -race -count=1 ./...` — race detector needs cgo; also prints the `internal/app` test-function count
 5. `lrecon --json ./walsy-system1` consumed by `go run ./scripts/recondigest` — digest + kind only
-6. `go run ./scripts/asciiscan *.go web/*` — stdlib non-ASCII scan, no `python3` in product verification
+6. `go run ./scripts/asciiscan` over `internal/app/*.go internal/app/web/* cmd/*/*.go scripts/*.go scripts/*/*.go` — stdlib non-ASCII scan, no `python3` in product verification
 7. `CGO_ENABLED=0 go vet ./scripts/...`
 8. `shasum -a 256 -c decision_items.json.sha256.sig`
 9. `go run ./scripts/releasegate -so-final-complete 0.8` — needs `RELEASE_APPROVAL` and a provider key; subagents must not run it
@@ -27,11 +27,13 @@ Parent: run `bash scripts/verify.sh` after all parallel agents finish. Do not ru
 
 ## Records to fill after the full run
 
-- lrecon digest: historical `3568a33005c91a781f1575ec379942c0ff72369eb9a528f481164b5865d24d6d` (fix1), `30cb4b0cbff699d4803c12d67b0e5a550958ee7b01df5588c936cf35f4dff4dd` (fix2); current (post-fix3) `edad166da066b1881efd2489a80c5c5f8e5171c0df3efad7c9b36da10f3cdc4a`
+- lrecon digest: historical `3568a33005c91a781f1575ec379942c0ff72369eb9a528f481164b5865d24d6d` (fix1), `30cb4b0cbff699d4803c12d67b0e5a550958ee7b01df5588c936cf35f4dff4dd` (fix2); the digest recorded for the checked-in artifact is the `file_sha256` in `walsy-system1.digest.json` (`7a31aacfec22e376a8a8bfdf0d6b282a3ac4836444a0a91078e2367cda0a43be`, size 13910994, `pclntab:11267`); the build is reproducible (`CGO_ENABLED=0 go build -trimpath -buildvcs=false` produces that hash twice)
+- Coverage limit: the 6 digest-identity tests (`TestA01DigestGitoidMatchesBinary`, `TestSimE2W24ArtifactFingerprint`, `Test_w21_Q2_NoVerbatimDigest`, `TestSimQ3`, `TestSimQ5`, `TestSimQ6`) need a Mach-O binary at `walsy-system1` and skip when it is absent. They run here, on the machine that produced `walsy-system1.digest.json`. No CI lane runs them yet: `ci-go-tests.yml` builds with `go build ./...` (no `-o`), so the binary is absent and they skip on the linux runner, where the Mach-O parsers could not read an ELF file anyway. The linux lane instead pins the linux build in `ci-evidence-freshness.yml` (sha256/size against `testdata/ci-linux/walsy-system1.digest.json`). Known gap: no CI step proves the macho identity. A cross-host byte-equality step (darwin build on a linux runner, or a macos runner pinning this machine's bytes) was rejected because the Go toolchain bytes are not verifiable from here, and a red gate that cannot be reproduced locally is worse than a named gap.
+- Stage 9 (`scripts/releasegate`) needs a live System One endpoint plus `RELEASE_APPROVAL` naming the M1 approval owner. Without both it fails closed rather than printing a verdict, so a transcript that stops at `== 9/10 release gate ==` is a real blocked run, not a green one.
 - agent-lsp approval: `start_lsp OK`, `blast_radius` on 19 changed Go files, `get_diagnostics` 19 files, 0 severity-1 errors
-- UI check: `GET /` 200, BUILD TARGET panel with 6 platforms + NATIVE, no `#so-config` panel, no `/ui/so` form, no key values; `GET /style.css` `--bg: #E5E5E5`, no `<script>`/CDN/font/node_modules refs. SO capabilities are on by default (`soCapability()`), advisory/fail-open mode unchanged. browse MCP paired-offline; verified by `TestJSParityNoSOConfigPanel`. Auto-on reached by `TestSOAutoOnForPlainClientFrame` (plain `initialize` frame triggers SO with built-in cap fields).
+- UI check: `GET /` 200, BUILD TARGET panel with 6 platforms + NATIVE, no `#so-config` panel, no `/ui/so` form, no key values; `GET /style.css` `--bg: #E5E5E5`, no `<script>`/CDN/font/node_modules refs. SO capability is never on by default: `soCapability()` returns an empty `capabilityConfig`, and a frame reaches SO only when the client frame itself carries the full opt-in set (`explicitCaps`), advisory/fail-open mode unchanged for everything else. browse MCP paired-offline; verified by `TestJSParityNoSOConfigPanel`. Reached by `TestSOAutoOnForPlainClientFrame` (frame with explicit caps triggers SO).
 - client config snippet: `-print-client-config` merges into a temp `opencode.json` copy, valid JSON, `type=local`, `command[1:3]=[-transport stdio]`, binary path exists
-- enforcing end-to-end: covered by passing `TestEnforcingDenyBlocksToolCall`, `TestEnforcingBadJSONFailsOpen`, `TestPerRequestGating`, `TestGapE2EEnforcingSOOutageRefusal` (real outage blocks)
+- enforcing end-to-end: covered by passing `TestEnforcingRegistryRefusalBlocks`, `TestEnforcingBadJSONFailsOpen`, `TestPerRequestGating`, `TestGapE2EEnforcingSOOutageRefusal` (real outage blocks)
 - K16 live sweep (same command finalgate cites): `WALSY_LIVE=1 go test -run TestEveryDecisionPointLive -count=1 -v .` (needs a provider key)
 - live SO via Evren: `choice=yes` conf bucket `0.8`, key never printed
 - final gate verdict: `complete`, confidence `0.8166174393048045`, p(complete)=`0.8777449595365363` (headless render + live binary e2e closed the weak-verdict gaps)
@@ -96,7 +98,4 @@ Placeholders stay unfilled until the parent runs the suite.
   `read_file`, and blocked the 9th identical `tools/call` as a repeat. Advisory
   mode (default) forwarded all three unchanged. `verify.sh` PASS, ascii clean
   59 files.
-- Every registry item now carries a `requirement` line (41/41), asserted by
-  `TestEveryRegistryItemStatesItsRequirement`. The 24 lines that had no
-  user-message trace are derived from each item's own rubric, not quoted from
-  the user; confirming them is still open.
+- Every registry item carries a `requirement` line (58/58); no requirement string claims "every request", which is the N3.5 check in `internal/app/sim_n2_n3_test.go` and the item count is pinned by `assertRegistryCount56` (58) in `internal/app/registry_decisions_test.go`. The 24 lines that had no user-message trace are derived from each item's own rubric, not quoted from the user; confirming them is still open.

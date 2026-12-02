@@ -3,7 +3,7 @@ name: SHA-pinned actions
 on:
   push:
     branches:
-      - 0.1.0-fix-9
+      - main
   pull_request:
 
 permissions:

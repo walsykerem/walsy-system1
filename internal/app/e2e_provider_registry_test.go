@@ -45,7 +45,7 @@ func TestPrvRegistryRoundTrip200Lines(t *testing.T) {
 		key := fmt.Sprintf("PROV_%03d_KEY", i)
 		switch {
 		case i%11 == 3:
-			name = fmt.Sprintf("Prövider%03d✓", i) // unicode survives
+			name = fmt.Sprintf("Pr\u00f6vider%03d\u2713", i) // unicode survives
 		case i%7 == 2:
 			base = fmt.Sprintf("http://127.0.0.1:%d/v1/systemone", 20000+i) // loopback
 		case i%13 == 5:

@@ -83,8 +83,11 @@ type uiPage struct {
 	MsgOK bool
 	// Operator feedback is read-only: the mode banner names the active SO mode
 	// and the embedded feedback widget never accepts a mutation.
-	SOMode         string
-	ReadOnlyBanner bool
+	SOMode string
+	// DecisionReadOnly marks the read-only decision surface, not the whole
+	// dashboard: mutations (keys, providers, prompts) are accepted, a mutation
+	// token never changes a decision.
+	DecisionReadOnly bool
 }
 
 var uiTemplate = template.Must(template.New("index.html").ParseFS(dashboardAssets, "web/index.html"))
@@ -249,7 +252,7 @@ func uiSteps(steps []stateStep) []uiStep {
 func uiHomePage(msg string) uiPage {
 	goos, goarch := effectiveBuildTarget()
 	p := uiPage{Title: "Providers / Combo", Msg: msg, BuildTarget: goos + "/" + goarch, Prompt: loadSystemPrompt(),
-		SOMode: soMode(), ReadOnlyBanner: true}
+		SOMode: soMode(), DecisionReadOnly: true}
 	view, err := providerView()
 	if err != nil {
 		p.Msg = msg + " STATE UNAVAILABLE"
@@ -399,8 +402,19 @@ func uiProviderKey(w http.ResponseWriter, r *http.Request) {
 		stateMu.Lock()
 		removeErr := removeKeyAt(name, index-1)
 		stateMu.Unlock()
+		// A storage failure is not a bad index: only "invalid key index" is the
+		// operator's mistake. Anything else gets the same load-probe the add
+		// branch uses, so a failed write never reads as "INVALID KEY".
 		if removeErr != nil {
-			uiGo(w, r, target, "INVALID KEY")
+			if strings.Contains(removeErr.Error(), "invalid key index") {
+				uiGo(w, r, target, "INVALID KEY")
+				return
+			}
+			if _, loadErr := loadKeys(name); loadErr != nil {
+				uiGo(w, r, target, "STATE UNAVAILABLE")
+				return
+			}
+			uiGo(w, r, target, "STATE WRITE FAILED")
 			return
 		}
 		uiGo(w, r, target, "KEY REMOVED")
@@ -753,7 +767,9 @@ func uiComboRun(w http.ResponseWriter) {
 	out := runComboSteps(view, steps)
 	rounds := strconv.Itoa(out.Rounds)
 	winner := out.Winner
-	if winner == "" {
+	if winner == "" && len(steps) == 0 {
+		winner = "NO COMBO STEPS TO RUN"
+	} else if winner == "" {
 		winner = "NO WINNER AFTER " + rounds + " ROUNDS"
 	} else {
 		winner = "WINNER ON ROUND " + rounds + ": " + winner

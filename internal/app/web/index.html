@@ -9,7 +9,7 @@
 <body{{if or .SheetMode .PromptSheetMode}} class="sheet-document"{{end}}>
   <span id="providers" class="anchor" aria-hidden="true"></span>
   {{if .RefreshParent}}<script>if (window.parent !== window) window.parent.postMessage('walsy-refresh|{{urlquery .Msg}}', window.location.origin);</script>{{end}}
-  {{if .Msg}}<div class="toasts" role="status" aria-live="polite"><div class="toast {{if or .MsgOK (eq .Msg "LOGS CLEARED")}}toast-ok{{else}}toast-error{{end}}" style="--ms:{{.MsgMs}}ms" data-toast-ms="1500"><button class="toast-close" type="button" aria-label="Dismiss notification">&times;</button><span class="toast-text">{{.Msg}}</span></div></div>{{end}}
+  {{if .Msg}}<div class="toasts" role="status" aria-live="polite"><div class="toast {{if or .MsgOK (eq .Msg "LOGS CLEARED")}}toast-ok{{else}}toast-error{{end}}" style="--ms:{{.MsgMs}}ms" data-toast-ms="{{.MsgMs}}"><button class="toast-close" type="button" aria-label="Dismiss notification">&times;</button><span class="toast-text">{{.Msg}}</span></div></div>{{end}}
   {{if not (or .SheetMode .ComboSheetMode .ComboResultMode .ComboAddMode .LogsSheetMode .PromptSheetMode)}}
   <header class="topbar">
     <a class="brand" href="/" aria-label="walsy-system1 - reload dashboard">WALSY-SYSTEM1</a>
@@ -20,7 +20,7 @@
       <a class="topbar-link" href="#logs">LOGS</a>
     </nav>
   </header>
-  {{if .ReadOnlyBanner}}<p class="mode-banner sr-only" role="status">SALT-OKUNUR / {{.SOMode}} / READ-ONLY</p>{{end}}
+  {{if .DecisionReadOnly}}<p class="mode-banner sr-only" role="status">KARAR YUZEYI SALT-OKUNUR / {{.SOMode}} / READ-ONLY DECISION SURFACE (dashboard mutations enabled)</p>{{end}}
   <p class="so-status sr-only" aria-label="walsy-system1 read-only status">
     <span class="denial-alarm" role="status">SO -32001 DENIAL ALARM (armed)</span>
     <span class="so-health" data-mode="{{.SOMode}}">SO HEALTH: {{.SOMode}} / DEGRADED MONITORED</span>

@@ -159,6 +159,11 @@ func saveCustomProvider(name, base, keyEnv string) error {
 		return err
 	}
 	next := provider{Name: name, Base: base, KeyEnv: keyEnv}
+	if soMode() == soModeEnforcing && soProviderOverrideDeniedLine(next) {
+		// loadRegistry already drops such a line; refusing the write keeps the
+		// operator from believing a baked provider was replaced.
+		return fmt.Errorf("baked provider override denied in enforcing mode")
+	}
 	found := false
 	for i := range lines {
 		if lines[i].Name == name {
@@ -280,42 +285,6 @@ var mcpDashboardAddr atomic.Value
 // unlockedPost lists POST routes the router leaves unlocked. The probe/run
 // routes never write state; /ui/providers/keys takes stateMu itself for its
 // add/remove/clear actions so a 2s key TEST cannot stall every other save.
-// probeKeyStatus returns only the HTTP status class of a key probe. The key
-// value is never returned, logged, or echoed; only Authorization/x-api-key
-// headers carry it, and the body is discarded. A status of 0 means no HTTP
-// answer arrived at all: the state, the base or the network failed.
-func probeKeyStatus(name string, index int, model string) int {
-	keys, err := loadKeys(name)
-	if err != nil || index < 1 || index > len(keys) {
-		return http.StatusUnauthorized
-	}
-	view, err := providerView()
-	if err != nil {
-		return 0
-	}
-	base := providerBase(view, name)
-	if !validProviderBase(base) {
-		return 0
-	}
-	// The System One wire contract, not a chat body: a chat-shaped request is
-	// answered 400/422, which says nothing about the credential.
-	body := soProbeBody(providerModel(name, model))
-	req, err := http.NewRequest(http.MethodPost, base, strings.NewReader(body))
-	if err != nil {
-		return 0
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+keys[index-1])
-	req.Header.Set("x-api-key", keys[index-1])
-	resp, err := keyTestClient.Do(req)
-	if err != nil {
-		return 0
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	return resp.StatusCode
-}
-
 // retryAfterSeconds reads RFC 7231 delay-seconds or an HTTP-date. The caller
 // clamps the result so a key test never blocks for minutes.
 func retryAfterSeconds(v string, now time.Time) int {
@@ -471,8 +440,11 @@ func applyProviderSheet(req sheetProviderRequest, preserveModels bool) error {
 			return errStateWriteFailed
 		}
 	} else if req.Key != "" {
+		// Return the typed refusal: errKeyDuplicate and errKeyLimit are what the
+		// operator can act on, and flattening them into "state write failed"
+		// sends them hunting a storage fault that does not exist.
 		if err := addKey(req.Name, req.Key); err != nil {
-			return errStateWriteFailed
+			return err
 		}
 	}
 	return nil

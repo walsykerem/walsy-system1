@@ -558,14 +558,26 @@ func TestSimF6(t *testing.T) {
 		t.Errorf("feedback POST accepted with status %d (feedback mutations must stay rejected)", fbResp.StatusCode)
 	}
 
-	stub.setDelay(300 * time.Millisecond)
 	nbMCP := w03_spawnHTTP(t, bin, home, stub.srv.URL, upstream.URL)
+	// The reply must not wait for the slow upstream. Compare the extra latency
+	// a blocked reply adds over a warm baseline instead of a fixed wall clock,
+	// so the check still bites when the reply waits for SO work but does not
+	// depend on how fast the machine answers.
+	if _, _, _, err := w03_postMCP(client, nbMCP, w03_frame(8998, "classify sim nonblocking warmup")); err != nil {
+		t.Fatalf("warmup frame: %v", err)
+	}
+	_, baseElapsed, _, err := w03_postMCP(client, nbMCP, w03_frame(8999, "classify sim nonblocking baseline"))
+	if err != nil {
+		t.Fatalf("baseline frame: %v", err)
+	}
+	stub.setDelay(300 * time.Millisecond)
 	_, nbElapsed, _, err := w03_postMCP(client, nbMCP, w03_frame(9000, "classify sim nonblocking"))
 	if err != nil {
 		t.Fatalf("non-blocking frame: %v", err)
 	}
-	if nbElapsed >= 150*time.Millisecond {
-		t.Errorf("reply blocked %v on SO/receipt work, want < 150ms", nbElapsed)
+	t.Logf("nonblocking reply: baseline %v, delayed %v", baseElapsed, nbElapsed)
+	if wait := nbElapsed - baseElapsed; wait >= 150*time.Millisecond {
+		t.Errorf("reply waited %v extra on SO/receipt work (baseline %v, delayed %v), want < 150ms", wait, baseElapsed, nbElapsed)
 	}
 	stub.setDelay(0)
 

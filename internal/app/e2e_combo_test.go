@@ -237,7 +237,8 @@ func TestCmbRunUnreachable(t *testing.T) {
 func TestCmbRunEmptyCombo(t *testing.T) {
 	srv, _ := feServer(t)
 	body := cmbRun(t, feClient(t), srv)
-	if !strings.Contains(body, "NO WINNER AFTER 0 ROUNDS") {
+	// An empty combo is an empty run, not a loser: the verdict must say so.
+	if !strings.Contains(body, "NO COMBO STEPS TO RUN") {
 		t.Fatalf("want empty-run verdict:\n%s", body)
 	}
 	if n := cmbRows(t, body); n != 0 {

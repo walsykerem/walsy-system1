@@ -163,7 +163,7 @@ func TestBrgRequestFallbackKeepsContent(t *testing.T) {
 
 // TestBrgRequestFallbackFoldsLikeState: "request" carries the decision text
 // when "state" is absent, so the key must fold its filler words exactly as it
-// folds a "state" string — otherwise a padded rephrase pays for a second SO
+// folds a "state" string -- otherwise a padded rephrase pays for a second SO
 // call in the fallback path only.
 func TestBrgRequestFallbackFoldsLikeState(t *testing.T) {
 	cap := soCapability()

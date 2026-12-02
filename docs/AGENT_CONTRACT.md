@@ -2,7 +2,7 @@
 
 User m03234 (Turkish): "7sinide pass diye walsyrea+test scripti+agent-lsp onayı gelene kadar fixle paralel agentlarla sistemi oturt". The 7 gaps to make pass:
 1. Client wiring: wrapper `command` needed or no traffic reaches us.
-2. Forward-first architecture: SO decision blocks nothing; `decDeny`/`decAsk` reserved (`route.go:15-16`).
+2. Forward-first architecture: SO decides the frame but the relay forwards first in advisory mode; `decPass`/`decPin`/`decDeny` are the only decision values (`route.go`), and enforcing mode does block (JSON-RPC -32001).
 3. unix/http have no upstream dial; they are scaffolds.
 4. Real clients don't send opt-in fields (`need_label`, `no_scratch`, `safe`, `reversible`, `phase`, `authority`, `calibrated`).
 5. HTTP has no Origin check; no SEP-2243 `Mcp-Method`/`Mcp-Name`.
@@ -22,15 +22,15 @@ Do not report done until owned files compile, targeted tests pass, and diagnosti
 
 ## Shared API contract (do not change signatures)
 - Agent 2 owns `state.go`: `func soMode() string` → `"advisory"` default, `"enforcing"` from env `WALSY_SO_MODE` then `~/.walsy-system1/config.txt` key `so_mode=`. Never secret.
-- Agent 2 owns `state.go`: `type capabilityConfig struct { NeedLabel, NoScratch, Safe, Reversible, Authority, Calibrated bool; Phase string }` and `func soCapability() capabilityConfig` → all false/empty by default, explicit config keys only (`need_label=true`, `no_scratch=true`, `safe=true`, `reversible=true`, `phase=before-model`, `authority=true`, `calibrated=true`). Never infer from content.
-- Agent 2 owns `bootstrap.go`: `func opencodeMCPSnippet(name string, upstream []string) string` → JSON snippet for OpenCode `mcp.servers.<name>` local wrapper with command `[binary, -transport, stdio, upstream...]`, no secrets.
+- Agent 2 owns `state.go`: `type capabilityConfig struct { NeedLabel, NoScratch, Safe, Reversible, Authority, Calibrated bool; Phase string }` and `func soCapability() capabilityConfig` → always the zero value today (every flag false, `Phase` empty). It is not config-driven: `config.txt` may only carry `so_mode`, `approver` and `so_go_confidence`, and any other key is rejected as an unknown security key. The per-frame capability fields (`need_label`, `no_scratch`, `safe`, `reversible`, `authority`, `calibrated`, `opt_in`, `phase`) come from the client's own `stateEnvelope` and are read by `buildState`; a frame without them takes the advisory `layer0-opt-in` pass. Never infer from content.
+- Agent 2 owns `bootstrap.go`: `func opencodeMCPSnippet(name, transport, listen, upstreamAddr, dashboardListen string, upstream []string) string` → JSON snippet for OpenCode `mcp.servers.<name>` local wrapper with command `[binary, -transport, <transport>, …flags, upstream...]`, no secrets.
 - Agent 3 owns `router_policy.go`: `func routerAllow(tool string) bool`, `func routerBudgetOK() bool`, `func routerRecord(tool string, ok bool)`, `func routerMirrorURL() string`, `func routerAudit(event string, kv ...string)`, plus weighted failover / circuit breaker helpers used by `combo.go`.
-- Agent 1 calls `soMode()`, `soCapability()`, and the `router*` functions. Agent 1 adds `-print-client-config` flag in `main.go` that calls `opencodeMCPSnippet("system1", flag.Args())`.
+- Agent 1 calls `soMode()`, `soCapability()`, and the `router*` functions. Agent 1 adds `-print-client-config` flag in `main.go` that calls `opencodeMCPSnippet("walsy-system1", *flagTransport, *flagListen, *flagUpstream, *flagDashboardIn, flag.Args())`.
 
 Default mode stays advisory: fail-open, byte-for-byte relay, no client delay. Enforcing mode is explicit opt-in via config; it may block `tools/call` before upstream on SO deny with a JSON-RPC error (never HTTP 503). Bad JSON, timeout and low-confidence abstain stay fail-open; a real SO HTTP outage fails closed (no upstream relay, JSON-RPC error), as pinned by `TestGapE2EEnforcingSOOutageRefusal`.
 
 ## Ownership
-- Agent 1 (core): `main.go`, `transport_stdio.go`, `transport_unix.go`, `transport_http.go`, `decision_bridge.go`, `route.go`, `gate.go`, `mcp_relay.go`, `wiring_test.go`, `transport_*_test.go`, `route_test.go`, `gate_test.go`, `mcp_relay_test.go`.
-- Agent 2 (config/UI/docs): `state.go`, `dashboard.go`, `ui.go`, `web/index.html`, `web/style.css`, `README.md`, `bootstrap.go`, `bootstrap_test.go`, `state_test.go`, `dashboard_test.go`, `js_to_go_parity_test.go`.
-- Agent 3 (smart router): `combo.go`, `combo_test.go`, `router_policy.go`, `router_policy_test.go`.
-- Agent 4 (verification only): `scripts/verify.sh`, `zz_acceptance_test.go`, `VERIFY.md`. No production edits.
+- Agent 1 (core): `internal/app/main.go`, `internal/app/transport_stdio.go`, `internal/app/transport_unix.go`, `internal/app/transport_http.go`, `internal/app/decision_bridge.go`, `internal/app/route.go`, `internal/app/gate.go`, `internal/app/mcp_relay.go`, `internal/app/wiring_test.go`, `internal/app/transport_*_test.go`, `internal/app/route_test.go`, `internal/app/gate_test.go`, `internal/app/mcp_relay_test.go`.
+- Agent 2 (config/UI/docs): `internal/app/state.go`, `internal/app/dashboard.go`, `internal/app/ui.go`, `internal/app/web/index.html`, `internal/app/web/style.css`, `README.md`, `internal/app/bootstrap.go`, `internal/app/bootstrap_test.go`, `internal/app/state_test.go`, `internal/app/dashboard_test.go`, `internal/app/js_to_go_parity_test.go`.
+- Agent 3 (smart router): `internal/app/combo.go`, `internal/app/combo_test.go`, `internal/app/router_policy.go`, `internal/app/router_policy_test.go`.
+- Agent 4 (verification only): `scripts/verify.sh`, `internal/app/zz_acceptance_test.go`, `docs/VERIFY.md`. No production edits.

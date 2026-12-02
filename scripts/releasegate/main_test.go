@@ -110,6 +110,57 @@ func TestRunRequiresCitedEvidence(t *testing.T) {
 	}
 }
 
+func TestCheckEvidenceRejectsStaleTranscript(t *testing.T) {
+	staleTree := func(t *testing.T, root string) {
+		t.Helper()
+		dir := filepath.Join(root, "internal", "app")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		src := "package app\n\nfunc TestOne(t *testing.T) {}\n\nfunc TestTwo(t *testing.T) {}\n"
+		if err := os.WriteFile(filepath.Join(dir, "x_test.go"), []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	k12 := func(t *testing.T, root, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(evidenceFiles[1])), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("test count drift", func(t *testing.T) {
+		root := t.TempDir()
+		writeEvidence(t, root)
+		staleTree(t, root)
+		k12(t, root, "app test functions: 1\nrelease gate: PASS\n")
+		if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "evidence stale") {
+			t.Fatalf("checkEvidence(stale count) = %v, want evidence stale", err)
+		}
+		k12(t, root, "app test functions: 2\nrelease gate: PASS\n")
+		if err := checkEvidence(root); err != nil {
+			t.Fatalf("checkEvidence(current count) = %v", err)
+		}
+	})
+
+	t.Run("digest drift", func(t *testing.T) {
+		root := t.TempDir()
+		writeEvidence(t, root)
+		manifest := `{"target":{"file_sha256":"` + strings.Repeat("a", 64) + `"}}`
+		if err := os.WriteFile(filepath.Join(root, "walsy-system1.digest.json"), []byte(manifest), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		k12(t, root, "lrecon digest: "+strings.Repeat("b", 64)+"\n")
+		if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "evidence stale") {
+			t.Fatalf("checkEvidence(stale digest) = %v, want evidence stale", err)
+		}
+		k12(t, root, "lrecon digest: "+strings.Repeat("a", 64)+"\n")
+		if err := checkEvidence(root); err != nil {
+			t.Fatalf("checkEvidence(current digest) = %v", err)
+		}
+	})
+}
+
 func writeConfig(t *testing.T, home, owner string) {
 	t.Helper()
 	dir := filepath.Join(home, ".walsy-system1")

@@ -265,9 +265,10 @@ func writeRegistryLines(lines []provider) error {
 	if err := os.Rename(tmp, path); err != nil {
 		return fmt.Errorf("registry replace failed")
 	}
-	if err := syncDir(dir); err != nil {
-		return fmt.Errorf("registry dir sync failed")
-	}
+	// The rename already committed the new registry. A failed directory sync is
+	// a durability nit, not a failed write, so it must not be reported as one:
+	// the caller would retry a save that already landed.
+	_ = syncDir(dir)
 	return nil
 }
 

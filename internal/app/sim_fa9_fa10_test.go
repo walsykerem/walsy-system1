@@ -184,7 +184,10 @@ func TestW29_FA9DeadlineAndEndpoint(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			atomic.AddInt32(&hits, 1)
 			postedAt <- time.Now()
-			time.Sleep(250 * time.Millisecond)
+			// The answer must arrive far later than the shipped deadline, so the
+			// budget below stays a real "did it give up" check even when the race
+			// detector adds tens of milliseconds (a 250ms answer left only 30ms).
+			time.Sleep(time.Second)
 			_, _ = io.WriteString(w, w29_validSO)
 		}))
 		defer srv.Close()
@@ -203,8 +206,8 @@ func TestW29_FA9DeadlineAndEndpoint(t *testing.T) {
 		}
 		// Measure from the POST, not from process start: the deadline is about
 		// how long the binary waits for SO once it has actually asked.
-		if waited := time.Since(<-postedAt); waited > 220*time.Millisecond {
-			t.Errorf("FA9 BROKEN: binary waited %v after SO POST for a 250ms answer; want <=220ms (~150ms deadline)", waited)
+		if waited := time.Since(<-postedAt); waited > 400*time.Millisecond {
+			t.Errorf("FA9 BROKEN: binary waited %v after SO POST for a 1s answer; want <=400ms (~150ms deadline)", waited)
 		}
 	})
 }

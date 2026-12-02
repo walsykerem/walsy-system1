@@ -73,15 +73,15 @@ real-browser agent (F, Chrome on an isolated :8794 instance), then re-checked by
 
 ## F — Logs and prompts (shipped; source-checked, not live-verified in round 9)
 
-- F1 `POST /api/logs/clear` — shipped (`dashboard.go:641`): same-origin POST
+- F1 `POST /api/logs/clear` — shipped (`case "/api/logs/clear"` in `NewDashboardHandler`, `dashboard.go`): same-origin POST
   clears the in-memory ring and `audit.jsonl`, returns `{"ok":true}`; the LOGS
   sheet's `CLEAR LOGS` button confirms first.
-- F2 `POST /api/prompts/add` — shipped (`dashboard.go:711`): same-origin JSON
+- F2 `POST /api/prompts/add` — shipped (`case "/api/prompts/add"` in `NewDashboardHandler`, `dashboard.go`): same-origin JSON
   `{name,text}` with both fields capped, returns `{"ok":true}`; `ADD PROMPT` in
   the PROMPTS sheet keeps its plain POST fallback.
-- F3 LOGS sheet tail read (`logs.go:240,332`) — at most `logRingSize` newest
+- F3 LOGS sheet tail read (`uiLogsSheet`, `auditLogRowsTail`, `auditLogEntries` in `logs.go`) — at most `logRingSize` newest
   persisted rows from the last 1 MiB; a fresh load falls back to audit rows.
-- F4 Sheet toast forwarding (`logs.go:329-335`) — the redirect's `msg`/`MsgMs`
+- F4 Sheet toast forwarding (`uiLogsSheet` reading `msg` via `uiMsgMs` in `logs.go`) — the redirect's `msg`/`MsgMs`
   render as a timed toast inside the LOGS iframe; `LOGS CLEARED` is `toast-ok`.
 
 ## Fixes applied after the audits

@@ -432,7 +432,7 @@ func TestUxsServeUnixDeadlineArmedAfterSlot(t *testing.T) {
 	held = held[1:]
 
 	// After being served, the parked conn must have a deadline roughly
-	// httpReadTimeout in the future — not one burned while queued.
+	// httpReadTimeout in the future, not one burned while queued.
 	deadline = time.Now().Add(5 * time.Second)
 	for {
 		dl.mu.Lock()
@@ -598,7 +598,7 @@ func TestUxsScannerMatchesEncodingJSON(t *testing.T) {
 		`{"a":"line\nbreak\ttab"}`,
 		`{"a":[[[[]]]],"b":{"c":{}}}`,
 		`{"a"   :   [ 1 , 2 ] , "b":3}`,
-		`{"é":"π","ｂ":2}`,
+		`{"\u00e9":"\u03c0","\uff42":2}`,
 	}
 	for _, obj := range corpus {
 		var want map[string]json.RawMessage

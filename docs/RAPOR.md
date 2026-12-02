@@ -11,8 +11,8 @@ No live SO call was made while producing this report.
 | ID | Area | Static finding |
 | --- | --- | --- |
 | 20 | Supervising process | KeepAlive+RunAtLoad, -dashboard -listen 8787 |
-| 21 | Config parsing | empty so_mode fails open to advisory |
-| 22 | Mach-O constants | aes_sbox at 0x8ad480 lives in __DATA,__noptrdata |
+| 21 | Config parsing | `so_mode` must be set (`WALSY_SO_MODE` or config); unset or invalid is a startup refusal (exit 2), not a silent advisory default |
+| 22 | Mach-O constants | aes_sbox at 0x8b54a0 lives in __DATA,__noptrdata |
 | 23 | Procedures | procedures are pclntab names only; Go names recovered from __gopclntab |
 
 ## Decision path (single surviving diagram)
@@ -28,11 +28,13 @@ No live SO call was made while producing this report.
         └─ ENFORCING ─ SO endpoint ─ upstream or -32001
 ```
 
-Default mode is advisory: a denied or unreachable oracle never blocks the client.
-Enforcing is explicit opt-in only.
+Default mode, once chosen, is advisory: a denied, low-confidence or unreachable
+oracle never blocks the client (the frame is relayed). Enforcing is explicit
+opt-in only, and there an SO outage does block `tools/call` with JSON-RPC
+`-32001 blocked: so-degraded`.
 
 ## Release status
 
-`release.tag` is `0.1.0-fix-7` only. M1 approval is pending: no approval record
+`release.tag` is `0.1.0-fix-9` only. M1 approval is pending: no approval record
 exists and the release gate still requires `RELEASE_APPROVAL`. No approval is
 claimed by this report.

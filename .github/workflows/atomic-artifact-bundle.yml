@@ -2,7 +2,7 @@ name: atomic-artifact-bundle
 
 on:
   push:
-    branches: [0.1.0-fix-9]
+    branches: [main]
 
 permissions:
   contents: read
@@ -24,7 +24,10 @@ jobs:
         run: |
           set -euo pipefail
           CGO_ENABLED=0 go build -trimpath -buildvcs=false -o walsy-system1 ./cmd/walsy-system1
-          sha256sum walsy-system1
+          # This runner builds linux/amd64, so the checked-in darwin digest does
+          # not describe this file. Record the hash of the artifact actually
+          # bundled instead of shipping a digest that belongs to another binary.
+          sha256sum walsy-system1 | tee walsy-system1.sha256
           sha256sum -c decision_items.json.sha256.sig
       - name: Upload one atomic bundle
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0

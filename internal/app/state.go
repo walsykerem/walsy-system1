@@ -13,7 +13,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -372,8 +374,15 @@ func saveCombo(steps []stateStep) error {
 		if len(s.Provider) > maxProviderNameLen {
 			return fmt.Errorf("combo provider name too long")
 		}
-		if s.Provider == "" || isDemoName(s.Provider) || (s.Model != "" && !validModel(s.Model)) {
-			continue
+		// A continue here would write a combo the reader disagrees with: the step
+		// vanishes on the next load with no error. Refuse and name the reason.
+		switch {
+		case s.Provider == "":
+			return fmt.Errorf("combo step has no provider")
+		case isDemoName(s.Provider):
+			return fmt.Errorf("combo step names a demo provider")
+		case s.Model != "" && !validModel(s.Model):
+			return fmt.Errorf("combo model rejected")
 		}
 		b.WriteString(s.Provider)
 		b.WriteByte('\t')
@@ -639,6 +648,13 @@ func soModeStartupError() error {
 	return nil
 }
 
+// soModeAuditLast is the last enforcing state audited by soMode, so a page
+// render does not append a duplicate approver row per request.
+var (
+	soModeAuditMu   sync.Mutex
+	soModeAuditLast string
+)
+
 // soMode resolves the active mode. Env overrides the file; unknown values are
 // ignored at both layers. Rejected security config fails closed to enforcing
 // and is audited; config is reread on every call so a flip needs no restart.
@@ -660,11 +676,22 @@ func soMode() string {
 		if name == "" {
 			name = strings.TrimSpace(cfg["approver"])
 		}
-		if name == "" {
-			routerAudit("so_mode", "mode", "enforcing", "outcome", "denied")
-		} else {
-			routerAudit("so_mode", "mode", "enforcing", "approver", name)
+		// soMode runs on every page render; audit the enforcing state once per
+		// change instead of appending the same row per request.
+		soModeAuditMu.Lock()
+		if name != soModeAuditLast {
+			soModeAuditLast = name
+			if name == "" {
+				routerAudit("so_mode", "mode", "enforcing", "outcome", "denied")
+			} else {
+				routerAudit("so_mode", "mode", "enforcing", "approver", name)
+			}
 		}
+		soModeAuditMu.Unlock()
+	} else {
+		soModeAuditMu.Lock()
+		soModeAuditLast = ""
+		soModeAuditMu.Unlock()
 	}
 	if v == "" {
 		return soModeAdvisory
@@ -807,6 +834,18 @@ func savePrompts(ps []Prompt) error {
 	if err != nil {
 		return err
 	}
+	// loadPrompts reads a corrupt prompts.json as "no prompts", so writing here
+	// would destroy the operator's text without a word. Keep the bytes first.
+	if old, rerr := readStateFile(path); rerr == nil && len(old) > 0 {
+		var probe []Prompt
+		if json.Unmarshal(old, &probe) != nil {
+			bak := path + ".corrupt-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+			if err := os.Rename(path, bak); err != nil {
+				return fmt.Errorf("prompts unreadable and backup failed")
+			}
+			routerAudit("prompts", "status", "backed-up", "reason", "unreadable")
+		}
+	}
 	return writeStateFile(path, b)
 }
 
@@ -878,6 +917,7 @@ type capabilityConfig struct {
 	Phase      string
 }
 
-// soCapability is the explicit opt-in surface. Defaults stay off; a client
-// must send every capability flag with a model-before phase to enter SO.
+// soCapability is a constant zero set: no config file turns SO capabilities
+// on. The per-frame client opt-ins (need_label, no_scratch, safe, reversible,
+// phase "before-model") are what the enforcing gate checks.
 func soCapability() capabilityConfig { return capabilityConfig{} }

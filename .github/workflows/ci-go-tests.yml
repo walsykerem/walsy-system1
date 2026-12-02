@@ -3,8 +3,7 @@ name: Go tests
 on:
   push:
     branches:
-      - 0.1.0-fix-9
-      - to-fix6/**
+      - main
   pull_request:
   workflow_dispatch:
 
@@ -47,4 +46,15 @@ jobs:
       - name: Test
         env:
           CGO_ENABLED: "0"
-        run: go test -count=1 ./...
+        # The app package needs minutes on a loaded runner; the default 10m
+        # timeout would panic the suite instead of reporting a failure.
+        run: go test -count=1 -timeout 20m ./...
+
+      # The race detector needs cgo, so it runs on its own step rather than
+      # inheriting the static CGO_ENABLED=0 above. A race that only shows in CI
+      # is still a race.
+      - name: Test with race detector
+        env:
+          CGO_ENABLED: "1"
+        # The race detector inflates the app package to well over ten minutes.
+        run: go test -race -count=1 -timeout 60m ./...

@@ -3,23 +3,23 @@
 == 3/10 go build ==
 == 4/10 go test -race ==
 ?   	walsy-system1/cmd/walsy-system1	[no test files]
-ok  	walsy-system1/internal/app	61.839s
-ok  	walsy-system1/scripts	22.147s
-ok  	walsy-system1/scripts/asciiscan	3.736s
-ok  	walsy-system1/scripts/finalgate	1.375s
-ok  	walsy-system1/scripts/recondigest	4.466s
-ok  	walsy-system1/scripts/relay56	8.535s
-ok  	walsy-system1/scripts/releasegate	2.401s
-app test functions: 571
+ok  	walsy-system1/internal/app	414.229s
+ok  	walsy-system1/scripts	79.516s
+ok  	walsy-system1/scripts/asciiscan	2.455s
+ok  	walsy-system1/scripts/finalgate	6.114s
+ok  	walsy-system1/scripts/recondigest	4.214s
+ok  	walsy-system1/scripts/relay56	9.297s
+ok  	walsy-system1/scripts/releasegate	5.524s
+app test functions: 758
 == 5/10 lrecon digest ==
-lrecon digest: d6227e789e9fd57a8ab62419a6103501478b9a0fbc16b9d5d0eaf06af89ada67
+lrecon digest: 7a31aacfec22e376a8a8bfdf0d6b282a3ac4836444a0a91078e2367cda0a43be
 lrecon kind: macho
 == 6/10 non-ascii scan ==
-ascii clean: 151 files
+ascii clean: 249 files
 == 7/10 subpackage vet ==
 == 8/10 decision_items signature ==
 internal/app/decision_items.json: OK
 == 9/10 release gate ==
-release gate: PASS
-== 10/10 verdict ==
-PASS
+release gate failed: approval requires both RELEASE_APPROVAL and m1_approval_owner
+exit status 1
+EXIT=1

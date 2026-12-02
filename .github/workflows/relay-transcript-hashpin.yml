@@ -2,7 +2,7 @@ name: relay-transcript-hashpin
 
 on:
   push:
-    branches: [0.1.0-fix-9]
+    branches: [main]
   pull_request:
 
 permissions:

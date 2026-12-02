@@ -35,16 +35,16 @@ var soConfigMu sync.RWMutex
 // poisoning the cache. Never log raw payload, secret, conf, token or cost.
 
 type decisionBridge struct {
-	mu               sync.Mutex
+	mu               sync.RWMutex
 	cache            *shardedCache
 	pin              *pin
 	keySet           bool
+	sessionID        string // Streamable HTTP session the pin belongs to
 	marker           sync.Once
 	guard            *writeGuard
 	preflight        *preflightCalibration
-	chainMu          sync.Mutex // guards chain and chainBad
+	chainMu          sync.Mutex // guards chain
 	chain            *receiptChain
-	chainBad         bool // loadReceiptChain failed closed: never append to a broken ledger
 	flight           *soFlightGroup
 	oraclePin        []byte // RAM-only sha256(endpoint||x00||key), set at session start
 	endpointSnapshot string // async receipts never read the mutable soEndpoint global
@@ -62,11 +62,53 @@ func newDecisionBridge() *decisionBridge {
 	if err != nil {
 		list = bakedRegistry()
 	}
-	chain := loadReceiptChain()
-	chainBad := chain == nil // never substitute a fresh ledger for a broken one
 	return &decisionBridge{cache: newShardedCache(), pin: newPin(list), keySet: keySet,
-		guard: newWriteGuard(), preflight: newPreflightCalibration(), chain: chain, chainBad: chainBad,
+		guard: newWriteGuard(), preflight: newPreflightCalibration(), chain: loadReceiptChain(),
 		flight: newSOFlightGroup(), oraclePin: oraclePin, endpointSnapshot: soEndpoint}
+}
+
+// refreshIdentityForSession re-reads the oracle pin and key presence from live
+// config at the start of a session. A request that names no session is its own
+// session and re-reads every time; a request that keeps its session id keeps
+// the pin it started with, so a key or endpoint rotated mid-session is caught
+// by the so-unpinned-oracle guard instead of silently changing identity.
+// shortcut: one pin per server, not one per session id; a client that
+// interleaves two sessions resets the pin between them. Upgrade to a session
+// map when a real multi-session client shows up.
+func (d *decisionBridge) refreshIdentityForSession(sid string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if sid != "" && sid == d.sessionID {
+		return
+	}
+	d.sessionID = sid
+	d.keySet = soAPIKey() != ""
+	d.oraclePin = soOracleIdentity()
+	d.endpointSnapshot = soEndpoint
+}
+
+// identityEndpoint and identityPin read the session identity under the same
+// lock refreshIdentityForSession writes it with: an in-flight advisory request
+// must never read a half-rotated pin.
+func (d *decisionBridge) identityEndpoint() string {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.endpointSnapshot
+}
+
+func (d *decisionBridge) identityPin() []byte {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.oraclePin
+}
+
+// pinIdentity returns the endpoint/key identity pinned at session start under
+// the same lock refreshIdentityForSession writes it, so a receipt emitted from
+// an advisory goroutine never reads a pin mid-rotation.
+func (d *decisionBridge) pinIdentity() (pin []byte, endpoint string) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.oraclePin, d.endpointSnapshot
 }
 
 // receiptChainWriteMu serialises the reload-and-append check so two bridges in
@@ -80,15 +122,15 @@ func (d *decisionBridge) appendChainReceipt(rec receipt) (string, error) {
 	defer receiptChainWriteMu.Unlock()
 	d.chainMu.Lock()
 	defer d.chainMu.Unlock()
-	if d.chainBad || d.chain == nil {
-		return "", errReceiptUnsafeFile
+	// Re-probe instead of latching: the ledger is a file an operator can fix,
+	// and a process-lifetime "bad" flag turned one unreadable read into an
+	// audit trail that never resumed. The reload happens inside appendReceipt
+	// under the same flock that guards the write, so the tail is verified once
+	// per append instead of twice (the second parse was pure O(n) waste on a
+	// chain that only grows).
+	if d.chain == nil {
+		d.chain = &receiptChain{}
 	}
-	disk := loadReceiptChain()
-	if disk == nil {
-		d.chainBad = true
-		return "", errReceiptUnsafeFile
-	}
-	d.chain = disk
 	return d.chain.appendReceipt(rec)
 }
 
@@ -428,11 +470,14 @@ func (d *decisionBridge) cacheKey(request []byte, cap capabilityConfig, gen uint
 
 // cacheKeyFromBase binds an already-computed gate key to engine identity.
 func (d *decisionBridge) cacheKeyFromBase(base [32]byte, gen uint64) [32]byte {
+	d.mu.Lock()
+	pin, endpoint := d.oraclePin, d.endpointSnapshot
+	d.mu.Unlock()
 	h := sha256.New()
 	_, _ = h.Write(base[:])
 	_ = binary.Write(h, binary.BigEndian, gen)
-	_, _ = h.Write(d.oraclePin)
-	_, _ = h.Write([]byte(d.endpointSnapshot)) // a shared cache must not mix endpoints
+	_, _ = h.Write(pin)
+	_, _ = h.Write([]byte(endpoint)) // a shared cache must not mix endpoints
 	var out [32]byte
 	copy(out[:], h.Sum(nil))
 	return out
@@ -523,8 +568,13 @@ func (d *decisionBridge) decideWithKey(request []byte, base *[32]byte) routeResu
 	// reversible so conf 0.79 on a new state abstains (FA4). Upgrade: per-item
 	// hysteresis thresholds from the registry.
 	if r.Reason == "so-low-conf" && r.LastDecision.Conf >= 0.75 && d.holdStrongFor(gen) {
+		// Carry the label and steer route() just derived: an admitted decision
+		// that cannot say what it admitted is downstream noise. The bucket stays
+		// honest too: confBucket(0.79) is "" because a sub-cut answer carries no
+		// verdict, and fabricating "0.8" here made the receipt claim a
+		// confidence the model never gave (metric.go:35-37).
 		r = routeResult{Decision: decPin, Reason: "so-admit-hysteresis", Covered: true,
-			ConfBucket: confBucket(0.8), LastDecision: r.LastDecision}
+			ConfBucket: r.ConfBucket, Label: r.Label, Steer: r.Steer, LastDecision: r.LastDecision}
 	}
 	// FA11: reason-coded ranking trace only; no raw confidence or probabilities.
 	if r.LastDecision.Choice != "" {
@@ -636,7 +686,13 @@ func safeDecideFrameDetailed(d *decisionBridge, raw []byte) (r routeResult, dec 
 				r = passResult("so-flight-panic", true)
 			}
 			dec = soDecision{}
-			routerAudit("gate", "reason", "so-flight-panic", "status", "fail-closed")
+			// The status must name what actually happened: enforcing refuses,
+			// every other mode passes through.
+			if soMode() == soModeEnforcing {
+				routerAudit("gate", "reason", "so-flight-panic", "status", "fail-closed")
+			} else {
+				routerAudit("gate", "reason", "so-flight-panic", "status", "fail-open")
+			}
 		}
 	}()
 	r, dec = d.decideFrameDetailed(raw)
@@ -737,10 +793,7 @@ func (d *decisionBridge) emitReceipt(r routeResult, method, tool string) {
 }
 
 func (d *decisionBridge) emitReceiptDetailed(r routeResult, method, tool string, det receiptDetails) {
-	d.chainMu.Lock()
-	chainBad, chainNil := d.chainBad, d.chain == nil
-	d.chainMu.Unlock()
-	if chainBad || chainNil || (!det.Force && !receiptWorthy(r)) {
+	if !det.Force && !receiptWorthy(r) {
 		return
 	}
 	if strings.EqualFold(strings.TrimSpace(readSOConfig()["skip_receipts"]), "true") {
@@ -763,16 +816,20 @@ func (d *decisionBridge) emitReceiptDetailed(r routeResult, method, tool string,
 		rec.ExpiresAt = time.Now().Add(30 * time.Minute).Unix()
 		rec.Signature = d.receiptSignature(rec)
 	}
-	if fp := healthFingerprintWithEndpoint(d.endpointSnapshot); fp != nil {
+	if fp := healthFingerprintWithEndpoint(d.identityEndpoint()); fp != nil {
 		rec.ItemsSHA256, _ = fp["items_sha256"].(string)
 		rec.ReceiptSHA256, _ = fp["receipt_sha256"].(string)
 		rec.BuildSHA, _ = fp["build_sha"].(string)
 	}
-	_, _ = d.appendChainReceipt(rec)
+	// A dropped receipt is a silent hole in the audit trail, so it gets a row
+	// of its own instead of vanishing.
+	if _, err := d.appendChainReceipt(rec); err != nil {
+		routerAudit("receipt", "status", "dropped", "reason", "chain-unreadable")
+	}
 }
 
 func (d *decisionBridge) receiptSignature(rec receipt) string {
-	m := hmac.New(sha256.New, d.oraclePin)
+	m := hmac.New(sha256.New, d.identityPin())
 	for _, part := range []string{rec.Event, rec.Decision, rec.Reason, rec.Method, rec.Tool,
 		rec.Bucket, rec.FrameID, rec.TS, strconv.FormatInt(rec.ExpiresAt, 10)} {
 		_, _ = m.Write([]byte(part))
@@ -864,7 +921,10 @@ func (d *decisionBridge) enforcingGate(request []byte) ([]byte, bool) {
 	// that prevents a second, earlier guard here.
 	// Endpoint/key identity pinned at session start; drift fails closed only
 	// in enforcing mode. Advisory mode never consults the pin.
-	if soMode() == soModeEnforcing && (d.keySet != (soAPIKey() != "") || string(soOracleIdentity()) != string(d.oraclePin)) {
+	d.mu.Lock()
+	keySet, pin := d.keySet, d.oraclePin
+	d.mu.Unlock()
+	if soMode() == soModeEnforcing && (keySet != (soAPIKey() != "") || string(soOracleIdentity()) != string(pin)) {
 		routerAudit("gate", "reason", "so-unpinned-oracle", "method", f.Method)
 		return block("blocked: decision unavailable (so-unpinned-oracle)")
 	}
@@ -896,7 +956,8 @@ func (d *decisionBridge) enforcingGate(request []byte) ([]byte, bool) {
 	if soMode() == "enforcing" && !allowed {
 		return block("blocked: tool denied by router policy")
 	}
-	// Single latency charge lives in gate.go:336 routerBudgetSpendLatency.
+	// No SO latency charge: askSOQ keeps its own attempt counter, and charging
+	// the tool-call retry budget for oracle slowness refused the next call.
 	beforeCalls, _ := logsView()
 	r, _, panicked := safeDecideFrameDetailed(d, request)
 	routerAudit("decision", "method", f.Method, "decision", r.Decision, "reason", r.Reason)
@@ -1060,6 +1121,10 @@ func mirrorCanary(mirrorURL string, request []byte) {
 // maxStdioFrame bounds one stdio frame so an unterminated or oversized frame
 // cannot buffer without bound. It matches the HTTP body bound.
 const maxStdioFrame = maxHTTPFrame
+
+// errFrameTooLarge marks a frame that passed the byte cap. The frame is
+// dropped; nothing is buffered and no reply is produced.
+var errFrameTooLarge = errors.New("frame too large")
 
 // readFrame reads one newline-terminated frame, capped at maxStdioFrame bytes.
 // A frame past the cap is dropped with errFrameTooLarge rather than buffered.

@@ -333,7 +333,9 @@ func handleUIBuild(w http.ResponseWriter, r *http.Request, sourceDir string) {
 	// installBuild rotates .prev only after a successful build.
 	version := releaseVersion(sourceDir)
 	installed := installedBuildVersion()
-	if installed != "" && installed != version {
+	// An unreadable release.tag proves nothing about the live binary, so it is
+	// not grounds to delete it: the refusal below would then leave nothing.
+	if version != "" && installed != "" && installed != version {
 		_ = os.Remove(filepath.Join(sourceDir, rel))
 	} else if installed == version && version != "" {
 		if _, err := os.Stat(filepath.Join(sourceDir, rel)); err == nil {

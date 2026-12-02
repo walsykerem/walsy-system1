@@ -176,20 +176,20 @@ func dropKey(k string) bool { return droppedKeys[normKey(foldKey(k))] }
 // credential key names to their ASCII letter. Only key tokens are folded, so
 // ordinary non-ASCII prose is never rewritten.
 var homoglyphs = map[rune]rune{
-	'а': 'a', 'в': 'b', 'е': 'e', 'ё': 'e', 'к': 'k', 'м': 'm', 'н': 'h',
-	'о': 'o', 'р': 'p', 'с': 'c', 'т': 't', 'у': 'y', 'х': 'x', 'ѕ': 's',
-	'і': 'i', 'ј': 'j', 'ԁ': 'd', 'ɡ': 'g', 'ӏ': 'l', 'п': 'n', 'г': 'r',
-	'ѵ': 'v', 'ѡ': 'w',
-	'А': 'a', 'В': 'b', 'Е': 'e', 'Ё': 'e', 'К': 'k', 'М': 'm', 'Н': 'h',
-	'О': 'o', 'Р': 'p', 'С': 'c', 'Т': 't', 'У': 'y', 'Х': 'x', 'Ѕ': 's',
-	'І': 'i', 'Ј': 'j', 'Ӏ': 'l',
-	'α': 'a', 'β': 'b', 'ε': 'e', 'η': 'n', 'ι': 'i', 'κ': 'k', 'ν': 'v',
-	'ο': 'o', 'ρ': 'p', 'σ': 'o', 'τ': 't', 'υ': 'u', 'χ': 'x', 'γ': 'y',
-	'ω': 'w', 'ς': 's', 'θ': 'o',
-	'Α': 'a', 'Β': 'b', 'Ε': 'e', 'Η': 'n', 'Ι': 'i', 'Κ': 'k', 'Ν': 'v',
-	'Ο': 'o', 'Ρ': 'p', 'Σ': 'o', 'Τ': 't', 'Υ': 'u', 'Χ': 'x', 'Γ': 'y',
-	'Ω': 'w',
-	'ı': 'i', 'ⅼ': 'l', 'ǀ': 'l', 'ǃ': 'i',
+	'\u0430': 'a', '\u0432': 'b', '\u0435': 'e', '\u0451': 'e', '\u043a': 'k', '\u043c': 'm', '\u043d': 'h',
+	'\u043e': 'o', '\u0440': 'p', '\u0441': 'c', '\u0442': 't', '\u0443': 'y', '\u0445': 'x', '\u0455': 's',
+	'\u0456': 'i', '\u0458': 'j', '\u0501': 'd', '\u0261': 'g', '\u04cf': 'l', '\u043f': 'n', '\u0433': 'r',
+	'\u0475': 'v', '\u0461': 'w',
+	'\u0410': 'a', '\u0412': 'b', '\u0415': 'e', '\u0401': 'e', '\u041a': 'k', '\u041c': 'm', '\u041d': 'h',
+	'\u041e': 'o', '\u0420': 'p', '\u0421': 'c', '\u0422': 't', '\u0423': 'y', '\u0425': 'x', '\u0405': 's',
+	'\u0406': 'i', '\u0408': 'j', '\u04c0': 'l',
+	'\u03b1': 'a', '\u03b2': 'b', '\u03b5': 'e', '\u03b7': 'n', '\u03b9': 'i', '\u03ba': 'k', '\u03bd': 'v',
+	'\u03bf': 'o', '\u03c1': 'p', '\u03c3': 'o', '\u03c4': 't', '\u03c5': 'u', '\u03c7': 'x', '\u03b3': 'y',
+	'\u03c9': 'w', '\u03c2': 's', '\u03b8': 'o',
+	'\u0391': 'a', '\u0392': 'b', '\u0395': 'e', '\u0397': 'n', '\u0399': 'i', '\u039a': 'k', '\u039d': 'v',
+	'\u039f': 'o', '\u03a1': 'p', '\u03a3': 'o', '\u03a4': 't', '\u03a5': 'u', '\u03a7': 'x', '\u0393': 'y',
+	'\u03a9': 'w',
+	'\u0131': 'i', '\u217c': 'l', '\u01c0': 'l', '\u01c3': 'i',
 }
 
 // forbiddenRune marks runes that must not survive the scrub boundary: C0/C1
@@ -543,10 +543,6 @@ func isLabelShaped(text string) bool {
 	return false
 }
 
-// route runs Layer 0 -> Layer 1 -> Layer 2. Every failure is a transparent
-// passthrough; no 503, no fail-closed, no raw conf/secret in the result.
-// A non-admit answer always carries the one concrete next step, so a
-// below-0.8 verdict steers instead of sending the caller back to rediscover it.
 // ledgerMetadataMissing names the owner/round fields a done claim must carry.
 // Who/When are shape-agnostic; a missing or empty value is not an owner.
 func ledgerMetadataMissing(state string) []string {
@@ -586,6 +582,10 @@ func ledgerValueEmpty(raw json.RawMessage) bool {
 	return false
 }
 
+// route runs Layer 0 -> Layer 1 -> Layer 2. Every failure is a transparent
+// passthrough; no 503, no fail-closed, no raw conf/secret in the result.
+// A non-admit answer always carries the one concrete next step, so a
+// below-0.8 verdict steers instead of sending the caller back to rediscover it.
 func route(state string, p *pin) routeResult {
 	r := routeInner(state, p)
 	if r.Steer == "" && r.Decision != decPin {
