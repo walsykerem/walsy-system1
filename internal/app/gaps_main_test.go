@@ -161,24 +161,28 @@ func gapMainSocketPath(t *testing.T, name string) string {
 	return filepath.Join(dir, name)
 }
 
-// runUnix blocks by design: prove the socket serves once, then leave it.
+// runUnix blocks by design: prove the socket serves once, then stop the
+// listener and wait for serveUnix to join its handlers, so no goroutine reading
+// the SO globals outlives this test.
 func TestGapMainRunUnixServes(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	path := gapMainSocketPath(t, "s.sock")
 	t.Cleanup(func() { _ = os.Remove(path) })
 
-	go runUnix(path, "")
-
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if _, err := os.Stat(path); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("unix socket never appeared")
-		}
-		time.Sleep(10 * time.Millisecond)
+	l, err := listenUnix(path)
+	if err != nil {
+		t.Fatalf("listen unix socket: %v", err)
 	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		serveUnix(l, nil)
+	}()
+	t.Cleanup(func() {
+		_ = l.Close()
+		<-done
+	})
+
 	c, err := net.Dial("unix", path)
 	if err != nil {
 		t.Fatalf("dial unix socket: %v", err)

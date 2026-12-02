@@ -585,6 +585,8 @@ func runComboSteps(view providersResponse, steps []stateStep) ComboOutcome {
 // soReleaseComplete asks the same SO endpoint the decision hub uses for a
 // typed "complete" verdict. A client-supplied verdict is never trusted.
 func soReleaseComplete() bool {
+	soConfigMu.RLock()
+	defer soConfigMu.RUnlock()
 	if soEndpoint == "" || baseRejectReason(soEndpoint) != "" {
 		return false
 	}

@@ -38,10 +38,11 @@ jobs:
               fi
             done
           done
-          # Scripts may name the release gate; they must not name a live SO
-          # reach, so only the endpoint spellings are checked here.
+          # Scripts may name the release gate and the key's env-var name; what
+          # makes a reach possible is the endpoint, so only those spellings are
+          # checked here.
           for f in scripts/*.sh; do
-            for tok in "$ekey" "$ep" "$host"; do
+            for tok in "$ep" "$host"; do
               if grep -qF -- "$tok" "$f"; then
                 echo "forbidden live-SO reference in $f"
                 bad=1

@@ -312,6 +312,10 @@ func TestSimFA15FrameEquivalenceTransports(t *testing.T) {
 // no real build overwrites the repository binary.
 func TestSimFA15VerifyScriptHarness(t *testing.T) {
 	home := faW32Env(t)
+	// The opt-in stages need a real artifact and approval; an ambient 1 would
+	// make this harness depend on the caller's shell.
+	t.Setenv("WALSY_VERIFY_LRECON", "0")
+	t.Setenv("WALSY_VERIFY_RELEASE", "0")
 	root, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -337,6 +341,11 @@ func TestSimFA15VerifyScriptHarness(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(fakeRoot, "internal", "app", "sample.go"), []byte("package app\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Stage 4 greps the test files for the count it records, so the tree needs
+	// one; verify.sh is still stubbed here and never compiles it.
+	if err := os.WriteFile(filepath.Join(fakeRoot, "internal", "app", "sample_test.go"), []byte("package app\n\nfunc TestSample() {}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	// Stage 8 verifies a real detached signature. Copy the signed artifact so

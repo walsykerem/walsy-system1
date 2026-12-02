@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"sync"
 	"time"
 )
 
@@ -50,6 +51,9 @@ const unixMaxConns = 64
 // no-op (drain + EOF), never a 503 or a synthetic error frame.
 func serveUnix(l net.Listener, dial func() (net.Conn, error)) {
 	sem := make(chan struct{}, unixMaxConns)
+	// Handlers are joined on listener close: a caller that stops the listener
+	// must not leave a goroutine reading the SO globals behind it.
+	var handlers sync.WaitGroup
 	for {
 		// Take the slot before accepting: while the cap is full the kernel
 		// backlog is the queue, so a waiting client's own read deadline starts
@@ -58,12 +62,15 @@ func serveUnix(l net.Listener, dial func() (net.Conn, error)) {
 		c, err := l.Accept()
 		if err != nil {
 			<-sem
+			handlers.Wait()
 			return
 		}
 		// Bound a silent client so a stalled frame cannot pin a slot forever.
 		// Same 30s budget as the HTTP path; each connection gets its own clock.
 		_ = c.SetDeadline(time.Now().Add(httpReadTimeout))
+		handlers.Add(1)
 		go func() {
+			defer handlers.Done()
 			defer func() { <-sem }()
 			defer c.Close()
 			if dial == nil {

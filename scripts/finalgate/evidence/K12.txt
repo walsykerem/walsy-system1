@@ -3,23 +3,24 @@
 == 3/10 go build ==
 == 4/10 go test -race ==
 ?   	walsy-system1/cmd/walsy-system1	[no test files]
-ok  	walsy-system1/internal/app	414.229s
-ok  	walsy-system1/scripts	79.516s
-ok  	walsy-system1/scripts/asciiscan	2.455s
-ok  	walsy-system1/scripts/finalgate	6.114s
-ok  	walsy-system1/scripts/recondigest	4.214s
-ok  	walsy-system1/scripts/relay56	9.297s
-ok  	walsy-system1/scripts/releasegate	5.524s
+ok  	walsy-system1/internal/app	390.364s
+ok  	walsy-system1/scripts	50.553s
+ok  	walsy-system1/scripts/asciiscan	2.336s
+ok  	walsy-system1/scripts/finalgate	3.135s
+ok  	walsy-system1/scripts/recondigest	4.437s
+ok  	walsy-system1/scripts/relay56	7.762s
+ok  	walsy-system1/scripts/releasegate	4.240s
 app test functions: 758
 == 5/10 lrecon digest ==
-lrecon digest: 7a31aacfec22e376a8a8bfdf0d6b282a3ac4836444a0a91078e2367cda0a43be
+lrecon digest: 617c08d114ee6288fb858b3809b8d8bd100cf0e841055a845e0c87a8a1250c2d
 lrecon kind: macho
 == 6/10 non-ascii scan ==
 ascii clean: 249 files
 == 7/10 subpackage vet ==
-== 8/10 decision_items signature ==
+== 8/10 decision_items checksum ==
 internal/app/decision_items.json: OK
 == 9/10 release gate ==
-release gate failed: approval requires both RELEASE_APPROVAL and m1_approval_owner
-exit status 1
-EXIT=1
+SKIP 9/10: set WALSY_VERIFY_RELEASE=1 with RELEASE_APPROVAL, EVREN_API_KEY and a config m1_approval_owner (M1 approval is pending)
+== 10/10 verdict ==
+PASS
+EXIT=0

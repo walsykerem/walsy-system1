@@ -56,15 +56,21 @@ type decisionBridge struct {
 }
 
 func newDecisionBridge() *decisionBridge {
+	// The mutable SO globals are read under the config lock: a rotation, or a
+	// test writing them, must not race a bridge construction on a server
+	// goroutine that outlives the test that started it.
+	soConfigMu.RLock()
 	keySet := soAPIKey() != "" // presence only, never logged or forwarded to client
 	oraclePin := soOracleIdentity()
+	endpointSnapshot := soEndpoint
+	soConfigMu.RUnlock()
 	list, err := loadRegistry()
 	if err != nil {
 		list = bakedRegistry()
 	}
 	return &decisionBridge{cache: newShardedCache(), pin: newPin(list), keySet: keySet,
 		guard: newWriteGuard(), preflight: newPreflightCalibration(), chain: loadReceiptChain(),
-		flight: newSOFlightGroup(), oraclePin: oraclePin, endpointSnapshot: soEndpoint}
+		flight: newSOFlightGroup(), oraclePin: oraclePin, endpointSnapshot: endpointSnapshot}
 }
 
 // refreshIdentityForSession re-reads the oracle pin and key presence from live
@@ -82,9 +88,11 @@ func (d *decisionBridge) refreshIdentityForSession(sid string) {
 		return
 	}
 	d.sessionID = sid
+	soConfigMu.RLock()
 	d.keySet = soAPIKey() != ""
 	d.oraclePin = soOracleIdentity()
 	d.endpointSnapshot = soEndpoint
+	soConfigMu.RUnlock()
 }
 
 // identityEndpoint and identityPin read the session identity under the same
@@ -1162,9 +1170,7 @@ func idleReadDeadline(r io.Reader) (time.Time, bool) {
 // forwarded byte-for-byte before any decision work; enforcing frames are
 // gated first. Initialize results get the MCP marker added.
 func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, upstreamOut io.Reader) {
-	soConfigMu.RLock()
 	d := newDecisionBridge()
-	soConfigMu.RUnlock()
 	// clientOut has two writers: the enforcing block reply (client-reader
 	// goroutine) and the forwarded upstream frame (main goroutine). Interleaved
 	// writes larger than PIPE_BUF would corrupt the JSON-RPC framing, so both

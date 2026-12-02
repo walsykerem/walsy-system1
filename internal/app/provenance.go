@@ -57,7 +57,10 @@ var healthBuildSHA = buildInfoValue("vcs.revision")
 // healthFingerprint is the reproducible provenance surface. It never carries
 // a key, raw prompt text, raw confidence or full endpoint credentials.
 func healthFingerprint() map[string]any {
-	return healthFingerprintWithEndpoint(soEndpoint)
+	soConfigMu.RLock()
+	endpoint := soEndpoint
+	soConfigMu.RUnlock()
+	return healthFingerprintWithEndpoint(endpoint)
 }
 
 // healthFingerprintWithEndpoint lets async receipt writers use an endpoint
