@@ -82,10 +82,14 @@ jobs:
       # is only correct for the runner's own build. Publishing the built
       # binary is therefore the only way to re-pin the fixture when the source
       # or the toolchain changes.
+      # Runs even when the compare above fails: without it a drifted fixture
+      # could never be re-pinned, because the only correct bytes are produced
+      # by this runner and published here.
       - name: Publish runner build for digest pinning
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
+          if-no-files-found: warn
           name: ci-linux-build
           path: ${{ runner.temp }}/walsy-system1
-          if-no-files-found: error
           retention-days: 7
