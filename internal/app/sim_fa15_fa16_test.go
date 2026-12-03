@@ -579,4 +579,47 @@ func TestSimFA16StableReleaseGate(t *testing.T) {
 			t.Fatal("HF4b BROKEN: slow-but-healthy SO read as incomplete under the enforcing budget")
 		}
 	})
+
+	// HF4c: /api/release writes no state, so the router's global write lock
+	// must not be held across its outbound SO call.
+	t.Run("handler holds no write lock", func(t *testing.T) {
+		t.Setenv("WALSY_SO_MODE", "enforcing")
+		entered := make(chan struct{}, 1)
+		unblock := make(chan struct{})
+		slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			entered <- struct{}{}
+			<-unblock
+			_, _ = w.Write([]byte(faW32SOComplete))
+		}))
+		defer slow.Close()
+		oldEndpoint, oldClient := soEndpoint, soClient
+		soEndpoint, soClient = slow.URL, slow.Client()
+		t.Cleanup(func() { soEndpoint, soClient = oldEndpoint, oldClient })
+		done := make(chan int, 1)
+		go func() {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/api/release", strings.NewReader(all))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Origin", "http://127.0.0.1:8080")
+			req.Host = "127.0.0.1:8080"
+			h.ServeHTTP(rec, req)
+			done <- rec.Code
+		}()
+		select {
+		case <-entered:
+		case <-time.After(2 * time.Second):
+			close(unblock)
+			t.Fatal("HF4c: /api/release never called SO")
+		}
+		if !stateMu.TryLock() {
+			close(unblock)
+			<-done
+			t.Fatal("HF4c BROKEN: stateMu held across the /api/release SO call")
+		}
+		stateMu.Unlock()
+		close(unblock)
+		if code := <-done; code != http.StatusOK {
+			t.Fatalf("HF4c /api/release status %d", code)
+		}
+	})
 }

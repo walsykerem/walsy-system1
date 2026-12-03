@@ -285,6 +285,8 @@ var mcpDashboardAddr atomic.Value
 // unlockedPost lists POST routes the router leaves unlocked. The probe/run
 // routes never write state; /ui/providers/keys takes stateMu itself for its
 // add/remove/clear actions so a 2s key TEST cannot stall every other save.
+// /api/release writes no state either and makes an outbound SO call, so the
+// write lock must not be held across it.
 // retryAfterSeconds reads RFC 7231 delay-seconds or an HTTP-date. The caller
 // clamps the result so a key test never blocks for minutes.
 func retryAfterSeconds(v string, now time.Time) int {
@@ -327,6 +329,7 @@ var unlockedPost = map[string]bool{
 	"/ui/combo/run":      true,
 	"/ui/build":          true,
 	"/ui/providers/keys": true,
+	"/api/release":       true,
 }
 
 // unlockedGet lists the only routes readable from another origin; every other
