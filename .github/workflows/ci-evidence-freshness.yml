@@ -75,6 +75,15 @@ jobs:
           want_gitoid="$(sed -n 's/.*"gitoid":"\([^"]*\)".*/\1/p' "$fixture")"
           got_gitoid="gitoid:blob:sha1:$(git hash-object --no-filters "$RUNNER_TEMP/walsy-system1")"
           [ "$got_gitoid" = "$want_gitoid" ] || { echo "linux fixture gitoid drift: build $got_gitoid vs pinned $want_gitoid"; exit 1; }
+          # Three files describe this one artifact: the fixture, its evidence
+          # copy and the map. A re-pin that updates only one leaves the others
+          # stale, so all three are held in lockstep here.
+          copy='testdata/ci-linux/evidence/build/walsy-system1.digest.json'
+          rapor='testdata/ci-linux/RAPOR.md'
+          copy_sha="$(sed -n 's/.*"file_sha256":"\([0-9a-f]*\)".*/\1/p' "$copy")"
+          copy_size="$(sed -n 's/.*"size":\([0-9]*\).*/\1/p' "$copy")"
+          [ "$copy_sha" = "$want" ] && [ "$copy_size" = "$want_size" ] || { echo "evidence copy $copy_sha/$copy_size != pinned fixture $want/$want_size"; exit 1; }
+          grep -qF -- "$want" "$rapor" && grep -qF -- "($want_size bytes)" "$rapor" || { echo "RAPOR.md does not cite pinned fixture $want ($want_size bytes)"; exit 1; }
           # Scope: darwin/arm64 identity (walsy-system1.digest.json) is only
           # citation-checked above; no CI job rebuilds it. This runner's
           # linux/amd64 fixture is the only byte claim proven here.
