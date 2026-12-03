@@ -66,8 +66,10 @@ and exits 2, so a missing mode is a startup error, never a silent default.
 
 - `advisory`: fail-open. In-scope JSON-RPC requests (`initialize`,
   `tools/call`) with explicit decision capability may ask SO; out-of-scope
-  frames pass through without an SO call. All frames are relayed byte-for-byte
-  to the upstream with no added client-visible delay. No client change required.
+  frames pass through without an SO call. Every frame is relayed unchanged to
+  the upstream; an in-scope advisory frame consults SO first and waits up to the
+  150 ms advisory deadline (`soTimeout` in `gate.go`), so it can add up to 150 ms
+  of client-visible delay before the relay. No client change required.
 - `enforcing`: explicit opt-in only, via `WALSY_SO_MODE=enforcing` or
   `so_mode=enforcing` in `~/.walsy-system1/config.txt` (env wins). On an SO deny,
   `tools/call` is stopped before the upstream and answered with a JSON-RPC error
@@ -94,8 +96,10 @@ unknown phase such as `UserPromptSubmit` remains in scope, but a non-label-shape
 body takes the `layer0-shape` pass (`TestRouteLayers`). Missing capability is
 advisory-only warning, enforcing-mode JSON-RPC error `-32001`. There is no
 dashboard SO CONFIG panel. Nothing is inferred from raw content. User prompts are
-untrusted data and never enter SO state. No key values or secrets are ever
-rendered.
+untrusted data and never enter SO state as bodies. SO state and the audit/receipt
+trail carry only allowlisted tool names, counts, status labels and latency;
+provider key values, prompts, response bodies and raw SO answers are never
+persisted or rendered.
 
 ## Dashboard API
 

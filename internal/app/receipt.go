@@ -230,8 +230,9 @@ func loadReceiptChainLocked() *receiptChain {
 			return nil
 		}
 		// O_NOFOLLOW: a symlink planted at the store path must not turn a torn
-		// tail repair into a truncate of some other same-uid file.
-		f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NOFOLLOW, 0600)
+		// tail repair into a truncate of some other same-uid file. O_NONBLOCK:
+		// a FIFO swapped in here must fail the open, never hang it.
+		f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
 		if err != nil {
 			return nil
 		}
@@ -250,7 +251,9 @@ func loadReceiptChainLocked() *receiptChain {
 // readReceiptStore opens the store without following a symlink and proves the
 // opened inode is a regular file before reading it.
 func readReceiptStore(path string) ([]byte, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	// O_NONBLOCK keeps a FIFO planted at the store path from blocking startup;
+	// the fstat below then rejects the non-regular inode.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}

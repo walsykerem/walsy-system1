@@ -7,7 +7,9 @@ binary (`CGO_ENABLED=0`, standard library only) that a client spawns as its
 `type: local` MCP server. It relays JSON-RPC frames byte-for-byte to a real
 upstream MCP server, and can ask a System One decision model whether an in-scope
 frame should proceed. All listeners are loopback-only (`stdio`, unix socket,
-`127.0.0.1` HTTP/dashboard); no port is exposed to a network.
+`127.0.0.1` HTTP/dashboard). Every listener binds loopback only: the HTTP
+listener rejects a non-loopback host (`errNonLoopback`) and the dashboard
+binds `127.0.0.1` explicitly.
 
 `release.tag` names `0.1.0-fix-9` as repo metadata: `internal/app/build.go:94` stamps it into the binary and `scripts/releasegate/main.go:374` requires it to appear in `CHANGELOG.md`; no workflow reads it. No release approval is implied and M1 approval is pending.
 
@@ -26,8 +28,9 @@ frame should proceed. All listeners are loopback-only (`stdio`, unix socket,
   never key values. Relay state lives under `~/.walsy-system1/` (dir
   `0700`, files `0600`; state, key and registry reads reject symlinks, non-regular
   files and any other mode), and receipts and
-  audit rows are redacted so key values, prompts and raw SO answers are never
-  persisted or rendered.
+  audit rows are allowlisted: tool names, counts, status labels and latency
+  only. Key values, prompts, response bodies and raw SO answers are never
+  written to receipts or audit rows and never rendered.
 - Supply chain of the checked-in artifact: the digest recorded in
   `walsy-system1.digest.json` and the `decision_items.json` sha256 checksum
   (`decision_items.json.sha256.sig`, checked with `sha256sum -c` (or `shasum -a 256 -c`); the `.sig`

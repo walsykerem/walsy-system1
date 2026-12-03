@@ -63,6 +63,26 @@ func TestRouterAllowDeny(t *testing.T) {
 		t.Fatal("config deny list ignored")
 	}
 
+	// A deny name that fails routerSafeField is dropped, so init must report it
+	// in one warning line instead of failing open silently.
+	if err := os.Remove(filepath.Join(home, routerDir, "config.txt")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WALSY_ROUTER_DENY", "read_file,bad tool")
+	routerReset()
+	// Policy init is lazy on the first allow/record call; capture that call so
+	// the dropped-name warning is observed exactly where production emits it.
+	_, errOut := gapMainCapture(t, func() { routerAllow("read_file") })
+	if !strings.Contains(errOut, "router deny entries dropped") || !strings.Contains(errOut, "bad tool") {
+		t.Fatalf("dropped deny entry not reported: %q", errOut)
+	}
+	if routerAllow("read_file") {
+		t.Fatal("safe deny entry lost after a dropped name")
+	}
+	if !routerAllow("bad tool") {
+		t.Fatal("dropped deny entry must not match raw")
+	}
+
 	// An unsafe-looking name is still matched raw against the operator deny
 	// list; returning allow there would silently skip an explicit denial.
 	routerMu.Lock()

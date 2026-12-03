@@ -1,12 +1,14 @@
 # Dashboard surfaces — audit checklist
 
 Every clickable spot, sheet and feature in the local dashboard, numbered so each
-one can be approved or failed on its own. Live server: `http://127.0.0.1:8787/`.
+one can be approved or failed on its own. Reference instance:
+`http://127.0.0.1:8787/`.
 
 Status key: PASS (works, verified) · GAP (wrong, fix needed) · UNVERIFIED.
 Verified by four read-only agents (A · B+C · D+E · G, source + httptest) and one
-real-browser agent (F, Chrome on an isolated :8794 instance), then re-checked by
-`go test ./...` and curl against the live server.
+real-browser agent (F, Chrome on an isolated :8794 instance). Round 9 evidence is
+source-checked and `go test ./...` only; no live-server curl was run, so rows
+touched in round 9 are marked `UNVERIFIED (source-checked)`, not live-verified.
 
 ## A — Providers (home rows + add form + provider sheet)
 
@@ -73,17 +75,17 @@ real-browser agent (F, Chrome on an isolated :8794 instance), then re-checked by
 - E9 hash navigation — PASS (back button restores closed state; combo POSTs return to `/` without the hash, accepted)
 - E10 MCP `-transport tools` — PASS (`system1_status`, `system1_audit`, `system1_decide`)
 
-## F — Logs and prompts (shipped; source-checked, not live-verified in round 9)
+## F — Logs and prompts (UNVERIFIED (source-checked) in round 9; not live-verified)
 
-- F1 `POST /api/logs/clear` — shipped (`case "/api/logs/clear"` in `NewDashboardHandler`, `dashboard.go`): same-origin POST
+- F1 `POST /api/logs/clear` — UNVERIFIED (source-checked) (`case "/api/logs/clear"` in `NewDashboardHandler`, `dashboard.go`): same-origin POST
   clears the in-memory ring and `audit.jsonl`, returns `{"ok":true}`; the LOGS
   sheet's `CLEAR LOGS` button confirms first.
-- F2 `POST /api/prompts/add` — shipped (`case "/api/prompts/add"` in `NewDashboardHandler`, `dashboard.go`): same-origin JSON
+- F2 `POST /api/prompts/add` — UNVERIFIED (source-checked) (`case "/api/prompts/add"` in `NewDashboardHandler`, `dashboard.go`): same-origin JSON
   `{name,text}` with both fields capped, returns `{"ok":true}`; `ADD PROMPT` in
   the PROMPTS sheet keeps its plain POST fallback.
-- F3 LOGS sheet tail read (`uiLogsSheet`, `auditLogRowsTail`, `auditLogEntries` in `logs.go`) — at most `logRingSize` newest
+- F3 LOGS sheet tail read — UNVERIFIED (source-checked) (`uiLogsSheet`, `auditLogRowsTail`, `auditLogEntries` in `logs.go`) — at most `logRingSize` newest
   persisted rows from the last 1 MiB; a fresh load falls back to audit rows.
-- F4 Sheet toast forwarding (`uiLogsSheet` reading `msg` via `uiMsgMs` in `ui.go`) — the redirect's `msg`/`MsgMs`
+- F4 Sheet toast forwarding — UNVERIFIED (source-checked) (`uiLogsSheet` reading `msg` via `uiMsgMs` in `ui.go`) — the redirect's `msg`/`MsgMs`
   render as a timed toast inside the LOGS iframe; `LOGS CLEARED` is `toast-ok`.
 
 ## Fixes applied after the audits

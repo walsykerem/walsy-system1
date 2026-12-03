@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // A populated chain truncated in place must fail closed, not restart at seq 1.
@@ -125,6 +127,32 @@ func TestLoadReceiptChainAcceptsInitialEmptyStore(t *testing.T) {
 	}
 	if string(after) != string(before) {
 		t.Fatalf("unverifiable populated store was truncated: %q", after)
+	}
+
+	// A FIFO planted at the store path must not hang startup: open is
+	// non-blocking and the fstat rejects the non-regular inode.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(path, 0600); err != nil {
+		t.Skipf("mkfifo unsupported here: %v", err)
+	}
+	done := make(chan *receiptChain, 1)
+	go func() { done <- loadReceiptChain() }()
+	select {
+	case got := <-done:
+		if got != nil {
+			t.Fatal("FIFO store must not load as a receipt chain")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("loadReceiptChain blocked on a FIFO store")
+	}
+	st, err := os.Lstat(path)
+	if err != nil {
+		t.Fatalf("FIFO store removed: %v", err)
+	}
+	if st.Mode()&os.ModeNamedPipe == 0 {
+		t.Fatalf("FIFO store was replaced, mode=%v", st.Mode())
 	}
 }
 

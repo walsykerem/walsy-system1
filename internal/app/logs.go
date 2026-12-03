@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -220,18 +221,10 @@ func auditLogRows() ([]auditRow, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Lstat, not f.Stat: os.Open follows a symlink, so a swapped audit file
-	// would let the dashboard read whatever it points at.
-	if st, err := os.Lstat(path); err == nil {
-		if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
-			return nil, fmt.Errorf("audit file rejected")
-		}
-	} else if os.IsNotExist(err) {
-		return []auditRow{}, nil
-	} else {
-		return nil, err
-	}
-	f, err := os.Open(path)
+	// O_NOFOLLOW closes the swap window a Lstat-then-open pair leaves open: a
+	// symlink planted at the path is refused by the open itself, and fstat then
+	// proves the opened inode is a regular file (a FIFO would otherwise block).
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return []auditRow{}, nil
@@ -239,6 +232,11 @@ func auditLogRows() ([]auditRow, error) {
 		return nil, err
 	}
 	defer f.Close()
+	if st, err := f.Stat(); err != nil {
+		return nil, err
+	} else if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("audit file rejected")
+	}
 	rows := make([]auditRow, 0)
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 4096), 1<<20)
@@ -283,7 +281,7 @@ func auditLogRowsTail(limit int) ([]auditRow, error) {
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return []auditRow{}, nil
@@ -291,13 +289,13 @@ func auditLogRowsTail(limit int) ([]auditRow, error) {
 		return nil, err
 	}
 	defer f.Close()
-	// Lstat, not f.Stat: os.Open follows a symlink, so a stat of the handle can
-	// never report ModeSymlink and the rejection below would be dead code.
-	st, err := os.Lstat(path)
+	// fstat the opened handle: a Lstat of the path races a swap between stat
+	// and open, and a symlink is already refused by O_NOFOLLOW.
+	st, err := f.Stat()
 	if err != nil {
 		return nil, err
 	}
-	if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+	if !st.Mode().IsRegular() {
 		return nil, fmt.Errorf("audit file rejected")
 	}
 	const tailBytes = 1 << 20
