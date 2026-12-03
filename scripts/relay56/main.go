@@ -467,7 +467,7 @@ func main() {
 	c = spawn(ep)
 	handshake(c, 1)
 	checkForward("wipe-read", c.send(call(2, "read_file", map[string]any{"path": wipe})), wipe)
-	check("diff-wipe", msg(c.send(call(3, "write_file", map[string]any{"path": wipe, "content": ""}))), "blocked")
+	check("diff-wipe", msg(c.send(call(3, "write_file", map[string]any{"path": wipe, "content": ""}))), "this write empties", "blocked")
 	if b, err := os.ReadFile(wipe); err != nil || string(b) != "keep this line\n" {
 		fmt.Printf("FAIL wipe-kept     file changed: %q %v\n", b, err)
 		fail++
@@ -490,7 +490,7 @@ func main() {
 	c = spawn(ep)
 	handshake(c, 1)
 	checkForward("del-read", c.send(call(2, "read_file", map[string]any{"path": del})), del)
-	check("diff-destructive", msg(c.send(call(3, "write_file", map[string]any{"path": del, "content": "line 0\n"}))), "blocked")
+	check("diff-destructive", msg(c.send(call(3, "write_file", map[string]any{"path": del, "content": "line 0\n"}))), "only removes lines", "blocked")
 	if b, err := os.ReadFile(del); err != nil || string(b) != body {
 		fmt.Printf("FAIL del-kept       file changed: %d B %v\n", len(b), err)
 		fail++
