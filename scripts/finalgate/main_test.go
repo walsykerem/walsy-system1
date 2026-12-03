@@ -80,6 +80,24 @@ func TestResolveFailsClosed(t *testing.T) {
 	}
 }
 
+// A citation that lands on a comment above the code, or one that only matches
+// because a neighbouring line says it, does not cite the proof it claims.
+func TestResolveRejectsCommentOnlyCitation(t *testing.T) {
+	t.Chdir("../..")
+	c := citation{path: "internal/app/final_audit.go", from: 96, to: 96}
+	text, err := span(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !commentOnly(text) {
+		t.Fatalf("fixture line is not a comment: %q", text)
+	}
+	err = resolve(claim{"K", "riskCovered is not coverage from a done entry naming the risk; see internal/app/final_audit.go:96"})
+	if err == nil || !strings.Contains(err.Error(), "only a comment") {
+		t.Fatalf("comment-only citation error = %v, want only-a-comment failure", err)
+	}
+}
+
 // The digest fixture is the SHA source for shipped claim evidence. Checking its
 // shape here keeps a malformed target.file_sha256 from passing a claim in
 // main.go; this test does not edit or re-score the claims themselves.

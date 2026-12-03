@@ -79,6 +79,10 @@ var (
 	mu    sync.Mutex
 	queue []answer
 	fail  int
+	pass  int
+	// wantChecks is the number of PASS lines this harness prints. A run that
+	// silently drops a check still exits 0, so main() compares the count too.
+	wantChecks = 28
 )
 
 type answer struct {
@@ -312,6 +316,7 @@ func check(name, got string, want ...string) {
 			return
 		}
 	}
+	pass++
 	fmt.Printf("PASS %-14s %.110s\n", name, got)
 }
 
@@ -345,6 +350,7 @@ func checkForward(name string, m map[string]any, wantArg string) {
 		fail++
 		return
 	}
+	pass++
 	fmt.Printf("PASS %-14s forwarded unchanged (%s)\n", name, wantArg)
 }
 
@@ -361,6 +367,7 @@ func checkDisk(name, path, forbidden string) {
 		// A refusal must not create the file, so absence is the success
 		// condition these calls assert; a wrong path looks the same, so each
 		// call site removes the file first to make the state deterministic.
+		pass++
 		fmt.Printf("PASS %-14s on disk: absent (%v)\n", name, err)
 		return
 	}
@@ -369,6 +376,7 @@ func checkDisk(name, path, forbidden string) {
 		fail++
 		return
 	}
+	pass++
 	fmt.Printf("PASS %-14s on disk: present without %q (%d B)\n", name, forbidden, len(b))
 }
 
@@ -388,6 +396,7 @@ func checkReason(name, home, reason string) {
 			continue
 		}
 		if m["reason"] == reason {
+			pass++
 			fmt.Printf("PASS %-18s audited reason=%s\n", name, reason)
 			return
 		}
@@ -463,6 +472,7 @@ func main() {
 		fmt.Printf("FAIL wipe-kept     file changed: %q %v\n", b, err)
 		fail++
 	} else {
+		pass++
 		fmt.Println("PASS wipe-kept     content still on disk")
 	}
 	c.close()
@@ -485,6 +495,7 @@ func main() {
 		fmt.Printf("FAIL del-kept       file changed: %d B %v\n", len(b), err)
 		fail++
 	} else {
+		pass++
 		fmt.Println("PASS del-kept       content still on disk")
 	}
 	c.close()
@@ -555,8 +566,8 @@ func main() {
 	checkReason("layer0-static-audit", c.home, "layer0-static")
 	c.close()
 
-	if fail > 0 {
-		fmt.Printf("FAILED %d checks\n", fail)
+	if fail > 0 || pass != wantChecks {
+		fmt.Printf("FAILED %d checks failed, %d passed (want %d)\n", fail, pass, wantChecks)
 		os.Exit(1)
 	}
 	fmt.Println("RELAY-OK")

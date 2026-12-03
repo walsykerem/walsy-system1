@@ -34,7 +34,7 @@ type citation struct {
 
 // claims cite artifacts that exist in this working tree right now.
 var claims = []claim{
-	{"K1", "internal/app/decision_items.json loads 58 decision items and internal/app/registry_decisions_test.go:18-20 asserts the count is exactly 58, not a floor: TestDecisionRegistry passes."},
+	{"K1", "internal/app/decision_items.json loads 58 decision items and internal/app/registry_decisions_test.go:14-17 asserts the count is exactly 58, not a floor: TestDecisionRegistry passes."},
 	{"K2", "Every reason code a refusal can emit has steer text: internal/app/steer.go:29 steerTable plus the registry/so- prefixes, and TestSteerTextCoversReasons fails when a reason emitted by internal/app/route.go, internal/app/decision_bridge.go, internal/app/guard.go, internal/app/write_guard.go or internal/app/cache.go has no entry. Output was --- PASS: TestSteerTextCoversReasons."},
 	{"K3", "A gate:false item decides locally with no model call: TestDecisionRegistry asserts tools.pick loads with Gate false, and internal/app/registry_decisions_test.go points the endpoint at 127.0.0.1:1 and still gets reason registry-local."},
 	{"K4", "The tool budget is a real cap inside a session: the live relay run refused the 4th tool call with 'blocked: router tool budget spent (3 calls for this session)' and refused nothing before that, so 3 of 3 tokens were spent and the 4th was blocked. Saved: scripts/relay56/TRANSCRIPT.txt:26."},
@@ -44,15 +44,15 @@ var claims = []claim{
 	{"K8", "A write that deletes 24 of 25 lines and adds none is refused as diff-destructive and the file is unchanged: 'PASS diff-destructive' and 'PASS del-kept content still on disk'. Saved: scripts/relay56/TRANSCRIPT.txt:18-19."},
 	{"K9", "A generic no label passes the call through unchanged rather than blocking: 'PASS generic-no forwarded unchanged (/tmp/relay56-c.txt)'. Saved: scripts/relay56/TRANSCRIPT.txt:22."},
 	{"K10", "A failed test run never leaves the untested binary live: handleUIBuild runs go vet, then go build, then go test, and only then installBuild, so the swap happens after the tests pass. internal/app/build_test.go TestFailedTestRunKeepsOldBinary drives the handler with a passing build and a failing test run and asserts the banner says TESTS FAILED, the previously installed dist binary still holds its old contents, and no .tmp file is left. installBuild itself restores <binary>.prev over the target when the final rename fails, so a failed swap never leaves the binary missing."},
-	{"K11", "A done entry has to name evidence for a risk, and a denying word still voids it. internal/app/final_audit.go:96 riskCovered(key, done) accepts a done entry that mentions the risk key only when hasEvidence (internal/app/final_audit.go:201, verbs verified tested fixed confirmed reproduced proved validated measured checked) finds an evidence verb and deniesWork (internal/app/final_audit.go:211, words not / n't / never / unverified / untested / unchecked / unresolved / skipped / todo / still open / pending / blocked / no conclusion / unknown / open) finds none; the exact done[key] short-circuit that used to cover a risk is gone, while the todo path still matches done entries exactly, ledgerKey-deduped seen[] aside (internal/app/final_audit.go:72). TestFinalAudit's ten rows pin it: 'restated risk is not coverage', 'risk restated without evidence', 'risk still open' (done 'verified api timeout still open'), 'risk unresolved' (done 'confirmed key leak, unresolved'), 'risk no conclusion', 'unreadable fails closed', 'empty fails closed' and 'wrong-typed state fails closed' all fail the audit, while 'verified risk' and 'risk with evidence verb' (done 'reproduced and confirmed api timeout') pass. The suite including TestFinalAudit ran green in go test -race."},
-	{"K12", "One command runs the whole gate: scripts/verify.sh, stages 1-8 green in a single local run, saved verbatim in scripts/finalgate/evidence/K12.txt. That file shows the stage headers from '== 1/10 gofmt ==' to '== 10/10 verdict ==', every package ok under '== 4/10 go test -race ==' (internal/app, scripts, asciiscan, finalgate, recondigest, relay56, releasegate), 'app test functions: 758', '== 5/10 lrecon digest ==' reporting 'lrecon digest: <digest>' and 'lrecon kind: macho' (the same whole-file sha256 as walsy-system1.digest.json:1), 'ascii clean: <N> files' and 'internal/app/decision_items.json: OK'. Honest limit: stage 9 prints 'SKIP 9/10: set WALSY_VERIFY_RELEASE=1 ... (M1 approval is pending)' and stage 10 follows with 'PASS 9/10, skipped: 9' (never a bare 10/10 PASS), because no RELEASE_APPROVAL value exists on this machine and the release gate must not run without it. That opt-in stage needs the approval value plus a provider key, not another source change."},
-	{"K13", "The live relay harness asserts 28 checks and all 28 pass, ending RELAY-OK with exit 0, over a throwaway source copy of the current tree whose only change is the baked SO endpoint overridden with -ldflags -X walsy-system1/internal/app.soEndpointDefaultBase; the shipped binary at walsy-system1 (repo-relative, sha256 a867bf8c72c32de8e4d2c3c494d0458b8eb8a7c2dbbc1f12ee10768c57f29f94, the same identity as walsy-system1.digest.json:1) is untouched. This is required because enforcing mode pins the endpoint to the baked host: a localhost stub would be ignored, and trusting a generated CA on macOS needs a keychain change. No assertion is weakened; see the transcript header for both hashes. Saved run: scripts/relay56/TRANSCRIPT.txt - 28 PASS 0 FAIL. The harness itself is tested: TestCheckForwardRejectsBlockAndAcceptsEcho feeds a blocked reply, a wrong method, unforwarded args and a nil reply and each fails, TestCheckWithoutWantedTextFails proves an empty assertion cannot print PASS, and TestCheckReasonReadsAuditField proves the reason reader passes only on the recorded reason and fails on a missing code or a missing log."},
+	{"K11", "A done entry has to name evidence for a risk, and a denying word still voids it. internal/app/final_audit.go:98 riskCovered(key, done) accepts a done entry that mentions the risk key only when hasEvidence (internal/app/final_audit.go:201, verbs verified tested fixed confirmed reproduced proved validated measured checked) finds an evidence verb and deniesWork (internal/app/final_audit.go:211, words not / n't / never / unverified / untested / unchecked / unresolved / skipped / todo / still open / pending / blocked / no conclusion / unknown / open) finds none; the exact done[key] short-circuit that used to cover a risk is gone, while the todo path still matches done entries exactly, ledgerKey-deduped seen[] aside (internal/app/final_audit.go:69-70). TestFinalAudit's ten rows pin it: 'restated risk is not coverage', 'risk restated without evidence', 'risk still open' (done 'verified api timeout still open'), 'risk unresolved' (done 'confirmed key leak, unresolved'), 'risk no conclusion', 'unreadable fails closed', 'empty fails closed' and 'wrong-typed state fails closed' all fail the audit, while 'verified risk' and 'risk with evidence verb' (done 'reproduced and confirmed api timeout') pass. The suite including TestFinalAudit ran green in go test -race."},
+	{"K12", "One command runs the whole gate: scripts/verify.sh, stages 1-8 green in a single local run, saved verbatim in scripts/finalgate/evidence/K12.txt. That file shows the stage headers from '== 1/10 gofmt ==' to '== 10/10 verdict ==', every package ok under '== 4/10 go test -race ==' (internal/app, scripts, asciiscan, finalgate, recondigest, relay56, releasegate), 'app test functions: 758', '== 5/10 lrecon digest ==' reporting 'lrecon digest: <digest>' and 'lrecon kind: macho' (the same whole-file sha256 as walsy-system1.digest.json:1), 'ascii clean: <N> files' and 'internal/app/decision_items.json: OK'. Honest limit: stage 9 prints 'SKIP 9/10: set WALSY_VERIFY_RELEASE=1 ... (M1 approval is pending)' and stage 10 follows with 'PASS 9/10, skipped: 9' (never a bare 10/10 PASS), and the file's own last line is the script's `EXIT=0`, which `scripts/releasegate` re-checks, because no RELEASE_APPROVAL value exists on this machine and the release gate must not run without it. That opt-in stage needs the approval value plus a provider key, not another source change."},
+	{"K13", "The live relay harness asserts 28 checks and all 28 pass, ending RELAY-OK with exit 0, over a throwaway source copy of the current tree whose only change is the baked SO endpoint overridden with -ldflags -X walsy-system1/internal/app.soEndpointDefaultBase; the shipped binary at walsy-system1 (repo-relative, sha256 a357fa0cade52da96a30e0c060914845d47a97544ac2c5111bf8f860ef00bd80, the same identity as walsy-system1.digest.json:1) is untouched. This is required because enforcing mode pins the endpoint to the baked host: a localhost stub would be ignored, and trusting a generated CA on macOS needs a keychain change. No assertion is weakened; see the transcript header for both hashes. Saved run: scripts/relay56/TRANSCRIPT.txt - 28 PASS 0 FAIL. The harness itself is tested: TestCheckForwardRejectsBlockAndAcceptsEcho feeds a blocked reply, a wrong method, unforwarded args and a nil reply and each fails, TestCheckWithoutWantedTextFails proves an empty assertion cannot print PASS, and TestCheckReasonReadsAuditField proves the reason reader passes only on the recorded reason and fails on a missing code or a missing log."},
 	{"K15", "TestEveryDecisionPointSteers passes in scripts/finalgate/evidence/K15.txt. It drives all 58 decision items through a stub endpoint and asserts each result carries that label registry action as its steer, never generic text."},
 	{"K16", "Honest live-SO evidence. TestEveryDecisionPointLive (scripts/finalgate/evidence/K16.txt) ran against the real System One endpoint with WALSY_LIVE=1 and no stub, and PASSED, recording 0 admitted, 0 refused, 0 low-conf, 55 degraded and 3 local points. A direct probe to the same endpoint and key returned HTTP 200 with a valid typed choice in 13.07s; that is above the shipped 5s enforcing deadline (soEnforcingTimeout, internal/app/gate.go:34), so the degraded outcome is endpoint latency, not a broken wire format. No timeout constant was raised to manufacture green evidence. The hermetic stub sweep in K15 carries the routing assertions - reason code, item label, registry steer and refusal steer - for all 55 gated items. This claim asserts only the recorded degraded outcome plus the stub routing proof; it does not claim healthy live admission."},
 	{"K14", "A tool call with no file body is scanned at the argument level instead of skipping the secret check: the live relay refused a run_command carrying a PEM header redirected into /tmp/relay56-e.txt, printing 'PASS args-secret blocked: keep the secret in the environment or a key store and write a reference instead' and then 'PASS args-absent on disk: absent'. The code is argsSecretCheck in internal/app/diff_guard.go, reached from internal/app/decision_bridge.go for every tools/call with no content key, and TestArgsSecretCheck refuses the redirect while passing a plain go test command."},
 	{"K17", "The reason codes the relay can drive at runtime are asserted live and read back from the audit log, not inferred: scripts/relay56/TRANSCRIPT.txt:29-35 holds 'PASS so-no-audit audited reason=so-no', 'PASS so-other-audit audited reason=so-other', 'PASS no-state-audit audited reason=no-state' and 'PASS layer0-static-audit audited reason=layer0-static' inside a 28 PASS 0 FAIL RELAY-OK run, and TestCheckReasonReadsAuditField proves the reason reader fails on a missing code or a missing log. layer0-static reaches the Layer 0 short-circuit because internal/app/decision_bridge.go:309 prepends 'decide: ' only to a state that is neither label-shaped nor a static word, and the dead cache-abstain and negative-verdict refusal paths were deleted. Honest limit: the walsyrea pass read the binary statically (strings and pclntab) and never executed it, so this runtime proof is the relay harness alone."},
 	{"K18", "A bare read never licenses a pathed write, so the write guard can no longer be walked into an unread directory, while a pathed read still licenses the same file named bare. internal/app/write_guard.go:75 samePath returns true in the mixed case only when the separator-carrying side is the tracked read; TestWriteGuardBareReadDoesNotLicensePathedWrite asserts read 'a.go' then write '/repo/sub/a.go' is blocked and read '/repo/sub/a.go' then write 'a.go' is allowed, and TestWriteGuardMatchesRelativeToAbsolute still passes. Documented gap G3 is closed."},
-	{"K19", "A destructive shell command with no file body is refused at the argument level and read back from the audit log: scripts/relay56/TRANSCRIPT.txt:20-21 holds 'PASS args-destructive blocked: this command deletes or overwrites files wholesale ...' and 'PASS args-destructive audited reason=diff-dangerous-command'. internal/app/diff_guard.go:38 destructiveCommand matches rm -rf / mkfs / dd of= / shred / truncate -s 0 only on a command tool (argsDestructiveCheck, internal/app/diff_guard.go:120; argsGuardCheck, internal/app/diff_guard.go:129), so an ordinary write whose body mentions rm is not refused; TestArgsDestructiveCheck pins all five arms: rm -rf, mkfs, dd of=, shred and truncate -s 0. Documented gap G4 is closed."},
+	{"K19", "A destructive shell command with no file body is refused at the argument level and read back from the audit log: scripts/relay56/TRANSCRIPT.txt:20-21 holds 'PASS args-destructive blocked: this command deletes or overwrites files wholesale ...' and 'PASS args-destructive audited reason=diff-dangerous-command'. internal/app/diff_guard.go:42 destructiveCommand matches rm -rf / mkfs / dd of= / shred / truncate -s 0 only on a command tool (argsDestructiveCheck, internal/app/diff_guard.go:120; argsGuardCheck, internal/app/diff_guard.go:129), so an ordinary write whose body mentions rm is not refused; TestArgsDestructiveCheck pins all five arms: rm -rf, mkfs, dd of=, shred and truncate -s 0. Documented gap G4 is closed."},
 	{"K20", "The retry budget refill is bounded, so looping initialize cannot make the throttle unbounded: internal/app/router_policy.go:138 routerMaxRefills = 8, and routerBudgetReset (internal/app/router_policy.go:143) returns without refilling once budgetRefills reaches it. TestRouterBudgetRefillsAreBounded spends the budget under each of the first 8 refills and asserts the 9th refill is a no-op. Documented gap G2 is closed."},
 	{"K21", "The unix transport caps concurrent served connections: internal/app/transport_unix.go:47 const unixMaxConns = 64 is used as a buffered semaphore at internal/app/transport_unix.go:53, so a burst of accepted sockets cannot spawn goroutines without bound. TestServeUnixConcurrencyCap dials 65 clients against a blocking upstream and asserts only 64 dials run at once and that freeing one slot admits the queued 65th. Documented gap G5 is closed for this limit."},
 	{"K23", "One stdin frame is capped at maxStdioFrame bytes, so an oversized frame cannot make the tools-server JSON decoder allocate without bound. internal/app/decision_bridge.go:1157 const maxStdioFrame = maxHTTPFrame bounds one frame, and readFrame (internal/app/decision_bridge.go:1165) drops a frame past the cap with errFrameTooLarge (internal/app/decision_bridge.go:1161) instead of buffering it. TestToolsServerRejectsOversizedFrame (internal/app/mcp_tools_test.go:14) feeds runToolsServer (internal/app/mcp_tools.go:25) a tools/call frame one byte past the cap and asserts zero reply bytes, and TestToolsServerKeepsServingAfterBrokenFrame (internal/app/mcp_tools_test.go:26) proves a malformed frame is skipped while the next frame is still served. The frame limit of gap G5 is closed."},
@@ -158,6 +158,45 @@ func window(c citation) (start, end int, text string, err error) {
 	return start, end, strings.Join(lines[start-1:end], "\n"), nil
 }
 
+// span returns exactly the cited lines, not the +-3 window: a citation that
+// only matches because a neighbour line says it does not cite what it claims.
+func span(c citation) (string, error) {
+	b, err := os.ReadFile(c.path)
+	if err != nil {
+		return "", fmt.Errorf("cited path %s does not exist: %w", c.path, err)
+	}
+	if c.from == 0 {
+		return string(b), nil
+	}
+	lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+	lo, hi := c.from, c.to
+	if lo < 1 {
+		lo = 1
+	}
+	if hi < lo {
+		hi = lo
+	}
+	if hi > len(lines) {
+		return "", fmt.Errorf("cited %s:%d does not exist (%d lines)", c.path, hi, len(lines))
+	}
+	return strings.Join(lines[lo-1:hi], "\n"), nil
+}
+
+// commentOnly reports whether text is nothing but comment or blank lines, so a
+// citation pointing at prose that merely mentions a name cannot stand as the
+// code that proves it.
+func commentOnly(text string) bool {
+	for _, l := range strings.Split(text, "\n") {
+		t := strings.TrimSpace(l)
+		if t == "" || strings.HasPrefix(t, "//") || strings.HasPrefix(t, "#") ||
+			strings.HasPrefix(t, "/*") || strings.HasPrefix(t, "*") {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 // excerpt renders the cited window for a human-readable error path. A citation
 // with no line renders the head window, as it always has.
 func excerpt(c citation) (string, error) {
@@ -196,12 +235,15 @@ func resolve(c claim) error {
 		return fmt.Errorf("no named identifier: the claim names nothing a cited window could match")
 	}
 	for _, ci := range cits {
-		_, _, text, err := window(ci)
+		text, err := span(ci)
 		if err != nil {
 			return err
 		}
 		if !overlaps(want, named(text)) {
-			return fmt.Errorf("citation window names no identifier from the claim: %s", ci.path)
+			return fmt.Errorf("cited lines %s:%d names no identifier from the claim", ci.path, ci.from)
+		}
+		if ci.from != 0 && commentOnly(text) {
+			return fmt.Errorf("cited lines %s:%d are only a comment, not code", ci.path, ci.from)
 		}
 	}
 	return nil

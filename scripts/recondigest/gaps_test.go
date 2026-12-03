@@ -12,10 +12,10 @@ func TestGapScriptDigestFallbacksAndOutput(t *testing.T) {
 	cases := []struct {
 		name, body, want string
 	}{
-		{"digest wins", `{"digest":"sha-main","target":{"file_sha256":"sha-file"},"uuid":"u","kind":"macho"}`,
-			"lrecon digest: sha-main\nlrecon kind: macho\n"},
-		{"file sha fallback", `{"digest":"","target":{"file_sha256":"sha-file"},"uuid":"u","kind":"elf"}`,
-			"lrecon digest: sha-file\nlrecon kind: elf\n"},
+		{"file sha wins over metadata digest", `{"digest":"sha-main","target":{"file_sha256":"sha-file"},"uuid":"u","kind":"macho"}`,
+			"lrecon digest: sha-file\nlrecon kind: macho\n"},
+		{"digest fallback", `{"digest":"sha-main","target":{"file_sha256":""},"uuid":"u","kind":"elf"}`,
+			"lrecon digest: sha-main\nlrecon kind: elf\n"},
 		{"uuid fallback", `{"digest":"","target":{"file_sha256":""},"uuid":"u","kind":"wasm"}`,
 			"lrecon digest: u\nlrecon kind: wasm\n"},
 		{"empty kind still printed", `{"uuid":"u"}`,

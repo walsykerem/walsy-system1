@@ -3,6 +3,10 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+# The verdict line is printed by this script, not by the caller: the release
+# gate refuses a transcript whose EXIT line it cannot check.
+trap 'echo "EXIT=$?"' EXIT
+
 skipped=""
 
 echo "== 1/10 gofmt =="
@@ -41,9 +45,26 @@ else
     echo "lrecon not found: install walsyrea lrecon or set LRECON" >&2
     exit 1
   fi
+  # Any lrecon binary could print a made-up digest, so require the caller to pin
+  # the exact tool it trusts.
+  if [ -z "${LRECON_SHA256:-}" ]; then
+    echo "LRECON_SHA256 must pin the lrecon binary (any lrecon can print a fake digest)" >&2
+    exit 1
+  fi
+  if command -v sha256sum >/dev/null 2>&1; then
+    lrecon_sum="$(sha256sum "$LRECON" | cut -d' ' -f1)"
+  else
+    lrecon_sum="$(shasum -a 256 "$LRECON" | cut -d' ' -f1)"
+  fi
+  if [ "$lrecon_sum" != "$LRECON_SHA256" ]; then
+    echo "lrecon binary sha256 $lrecon_sum != pinned LRECON_SHA256 $LRECON_SHA256" >&2
+    exit 1
+  fi
   RECON="${TMPDIR:-/tmp}/walsy_verify_lrecon.json"
   "$LRECON" --json ./walsy-system1 > "$RECON"
-  got="$(go run ./scripts/recondigest "$RECON" | sed -n 's/^lrecon digest: //p' | head -1)"
+  report="$(go run ./scripts/recondigest "$RECON")"
+  got="$(printf '%s\n' "$report" | sed -n 's/^lrecon digest: //p' | head -1)"
+  kind="$(printf '%s\n' "$report" | sed -n 's/^lrecon kind: //p' | head -1)"
   want="$(tr -d ' \n' < walsy-system1.digest.json | sed -n 's/.*"file_sha256":"\([0-9a-f]\{64\}\)".*/\1/p')"
   if [ -z "$want" ]; then
     echo "no file_sha256 in walsy-system1.digest.json" >&2
@@ -54,13 +75,14 @@ else
     exit 1
   fi
   echo "lrecon digest: $got"
+  echo "lrecon kind: $kind"
   echo "lrecon digest matches manifest"
 fi
 
 echo "== 6/10 non-ascii scan =="
 files=()
 for f in internal/app/*.go internal/app/web/* cmd/*/*.go scripts/*.go scripts/*/*.go; do
-  [ -e "$f" ] || continue
+  [ -e "$f" ] || { echo "scan source missing: $f" >&2; exit 1; }
   files+=("$f")
 done
 go run ./scripts/asciiscan "${files[@]}"

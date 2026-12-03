@@ -39,9 +39,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	digest := r.Digest
+	// target.file_sha256 is the hash lrecon computed over the whole file; a
+	// top-level digest is only reported metadata and can be anything.
+	digest := r.Target.FileSHA256
 	if digest == "" {
-		digest = r.Target.FileSHA256
+		digest = r.Digest
 	}
 	if digest == "" {
 		digest = r.UUID

@@ -45,7 +45,7 @@ func TestEveryDecisionPointSteers(t *testing.T) {
 	defer func() { soEndpoint, soClient = origEndpoint, origClient }()
 
 	index := loadDecisionItems()
-	assertRegistryCount56(t, index)
+	assertRegistryCount58(t, index)
 	ids := make([]string, 0, len(index))
 	for id := range index {
 		ids = append(ids, id)
@@ -250,7 +250,7 @@ func TestEveryDecisionPointLive(t *testing.T) {
 	soEndpoint, soClient = soEndpointDefault(), &http.Client{Timeout: 25 * time.Second}
 	defer func() { soEndpoint, soClient = origEndpoint, origClient }()
 	index := loadDecisionItems()
-	assertRegistryCount56(t, index)
+	assertRegistryCount58(t, index)
 	var admitted, refused, low, degraded, local int
 	labels := map[string]int{}
 	for _, id := range sorted(itemIDs(index)) {

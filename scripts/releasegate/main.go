@@ -55,7 +55,14 @@ func main() {
 
 // State quotes recorded local evidence verbatim; it never re-runs or asserts a
 // check this process did not perform.
-const finalStateFmt = "verify.sh stage 9 gate for %s; local evidence files recorded below (if any) (recorded outputs, NOT re-run by this gate):\n%s\nM1 approval owner: %s; approval PENDING - this call checks local verification evidence only, NOT a release decision; advisory fail-open"
+const finalStateFmt = "verify.sh stage 9 gate for %s; local evidence files recorded below (if any) (recorded outputs, NOT re-run by this gate):\n%s\nM1 approval owner: %s; approval status: %s (PENDING means no tag/digest-bound approval was recorded); this call checks local verification evidence only, NOT a release decision; advisory fail-open"
+
+// approvalConfigAsserted names exactly what was established: the same owner
+// appears in env and config and that config names this build. It is an
+// assertion, not a signature.
+func approvalConfigAsserted(tag, digest string) string {
+	return fmt.Sprintf("approval config-asserted for tag %s and binary %s, NOT signature-verified", tag, digest)
+}
 
 var evidenceFiles = []string{
 	"scripts/finalgate/evidence/FINALGATE-R9.txt",
@@ -117,7 +124,56 @@ var evidenceAnchors = map[string][]string{
 var (
 	recordedTests  = regexp.MustCompile(`(?m)^app test functions: ([0-9]+)$`)
 	recordedDigest = regexp.MustCompile(`(?m)^lrecon digest: ([0-9a-f]{64})$`)
+	recordedExit   = regexp.MustCompile(`(?m)^EXIT=[0-9]+$`)
+	recordedPass   = regexp.MustCompile(`(?m)^PASS (?:10|([0-9]))/10(?:, skipped: ([0-9 ]+))?$`)
+	recordedSkip   = regexp.MustCompile(`(?m)^SKIP ([0-9]+)/10:`)
 )
+
+// transcriptVerdict checks the lines verify.sh prints about itself: the last
+// line is the EXIT status it exited with, it is the only EXIT line, and the
+// PASS verdict counts exactly the stages the transcript recorded as skipped.
+// A verdict the script never printed, or one that claims stages it also
+// recorded as skipped, is not evidence of a pass.
+func transcriptVerdict(body string) error {
+	lines := strings.Split(strings.TrimRight(body, "\n"), "\n")
+	if n := len(lines); n < 2 || lines[n-1] != "EXIT=0" || !recordedPass.MatchString(lines[n-2]) {
+		tail := ""
+		if n >= 2 {
+			tail = strings.Join(lines[n-2:], "\n")
+		}
+		return fmt.Errorf("last lines are %q, want a PASS n/10 verdict then EXIT=0", tail)
+	}
+	if len(recordedExit.FindAllString(body, -1)) != 1 {
+		return errors.New("want exactly one EXIT line")
+	}
+	p := recordedPass.FindAllStringSubmatch(body, -1)
+	if len(p) != 1 {
+		return errors.New("want exactly one PASS n/10 verdict line")
+	}
+	passed := 10
+	if p[0][1] != "" {
+		passed, _ = strconv.Atoi(p[0][1])
+	}
+	listed := strings.Fields(p[0][2])
+	skips := recordedSkip.FindAllStringSubmatch(body, -1)
+	skipped := map[string]bool{}
+	for _, s := range skips {
+		skipped[s[1]] = true
+	}
+	for _, n := range listed {
+		if !skipped[n] {
+			return fmt.Errorf("verdict lists skipped stage %s but no SKIP %s/10 line recorded it", n, n)
+		}
+		delete(skipped, n)
+	}
+	if len(skips) != len(listed) || passed+len(skips) != 10 {
+		return fmt.Errorf("PASS %d/10 with %d skip lines and %d skipped stages does not add up", passed, len(skips), len(listed))
+	}
+	for n := range skipped {
+		return fmt.Errorf("SKIP %s/10 recorded but the verdict does not list it", n)
+	}
+	return nil
+}
 
 // freshEvidence fails a recorded transcript that no longer matches this
 // checkout. The digest alone cannot catch staleness (a transcript copied before
@@ -129,6 +185,14 @@ func freshEvidence(root, rel, body string) error {
 	// matter how current its counts and digest are.
 	if strings.Contains(body, "EXIT=1") || strings.Contains(body, "release gate failed") {
 		return fmt.Errorf("evidence records a failed run: %s", rel)
+	}
+	// A transcript that carries verify.sh's own EXIT line must be
+	// self-consistent: the script prints that line, so a PASS it would not have
+	// printed, or a skip it did not record, is not evidence of a pass.
+	if strings.Contains(body, "EXIT=") {
+		if err := transcriptVerdict(body); err != nil {
+			return fmt.Errorf("evidence transcript %s: %w", rel, err)
+		}
 	}
 	if m := recordedTests.FindStringSubmatch(body); m != nil {
 		live, err := countAppTests(filepath.Join(root, "internal", "app"))
@@ -197,6 +261,10 @@ func run(thr float64) error {
 		// An empty tag would make the Contains check below vacuously true.
 		return errors.New("release.tag is empty")
 	}
+	if manifestDigest(root) == "" {
+		// Without a recorded build hash an approval cannot bind to a binary.
+		return errors.New("no target.file_sha256 in walsy-system1.digest.json to bind approval")
+	}
 	changelog, err := os.ReadFile(filepath.Join(root, "CHANGELOG.md"))
 	if err != nil {
 		return err
@@ -205,7 +273,7 @@ func run(thr float64) error {
 		return fmt.Errorf("release.tag %q absent from CHANGELOG.md", version)
 	}
 
-	owner, err := approvalOwner()
+	owner, err := approvalOwner(version, manifestDigest(root))
 	if err != nil {
 		return err
 	}
@@ -223,7 +291,7 @@ func run(thr float64) error {
 	}
 	body := map[string]any{
 		"model": "clef",
-		"state": fmt.Sprintf(finalStateFmt, version, localEvidence(root), owner),
+		"state": fmt.Sprintf(finalStateFmt, version, localEvidence(root), owner, approvalConfigAsserted(version, manifestDigest(root))),
 		"questions": map[string]any{
 			"final": map[string]any{
 				"type":         "choice",
@@ -271,8 +339,12 @@ func run(thr float64) error {
 }
 
 // approvalOwner requires the same named owner from env and config: a mismatch
-// means the release is not approved, not a fallback to either side.
-func approvalOwner() (string, error) {
+// means the release is not approved, not a fallback to either side. The config
+// record must also name this exact tag and binary, so an approval for another
+// build cannot release this one.
+// shortcut: M1 approval config-asserted owner, not signature; upgrade when a
+// release signing key exists.
+func approvalOwner(tag, digest string) (string, error) {
 	envOwner := strings.TrimSpace(os.Getenv("RELEASE_APPROVAL"))
 	cfgOwner := strings.TrimSpace(configValue("m1_approval_owner"))
 	if envOwner == "" || cfgOwner == "" {
@@ -281,10 +353,20 @@ func approvalOwner() (string, error) {
 	if envOwner != cfgOwner {
 		return "", errors.New("approval mismatch: RELEASE_APPROVAL and m1_approval_owner differ")
 	}
+	if got := strings.TrimSpace(configValue("m1_approval_tag")); got != tag {
+		return "", fmt.Errorf("approval is for tag %q, release is %q", got, tag)
+	}
+	if got := strings.TrimSpace(configValue("m1_approval_digest")); digest == "" || got != digest {
+		return "", fmt.Errorf("approval is for binary %q, release build is %q", got, digest)
+	}
 	return envOwner, nil
 }
 
 func checkModel(out soResponse) error {
+	if out.Model == "" && out.RoutedModel == "" {
+		// An absent model lets any stub pass for clef; a real reply names it.
+		return errors.New("System One response names no model, cannot confirm clef")
+	}
 	for _, got := range []string{out.Model, out.RoutedModel} {
 		if got == "" {
 			continue

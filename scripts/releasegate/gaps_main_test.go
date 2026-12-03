@@ -50,7 +50,7 @@ func TestGapScriptMain(t *testing.T) {
 	t.Chdir(root)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"answers":{"final":{"type":"choice","choice":"complete","confidence":0.9}}}`)
+		io.WriteString(w, `{"model":"clef","answers":{"final":{"type":"choice","choice":"complete","confidence":0.9}}}`)
 	}))
 	defer srv.Close()
 	t.Setenv("WALSY_SO_ENDPOINT", srv.URL)

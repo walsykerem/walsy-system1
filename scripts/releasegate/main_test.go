@@ -61,9 +61,9 @@ func TestCheckModel(t *testing.T) {
 		out  soResponse
 		pass bool
 	}{
-		{"empty", soResponse{}, true},
+		{"empty", soResponse{}, false},
 		{"clef", soResponse{Model: "clef"}, true},
-		{"cloudflare", soResponse{RoutedModel: "Cloudflare/clef"}, true},
+		{"routed clef only", soResponse{RoutedModel: "Cloudflare/clef"}, true},
 		{"bad model", soResponse{Model: "gpt-4"}, false},
 		{"bad routed", soResponse{Model: "clef", RoutedModel: "other/model"}, false},
 	} {
@@ -76,17 +76,28 @@ func TestCheckModel(t *testing.T) {
 	}
 }
 
+// fixtureTag and fixtureDigest are what the fixture manifest pins; approval
+// config must name both for the gate to accept the release.
+const (
+	fixtureTag    = "0.1.0"
+	fixtureDigest = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+)
+
 func writeEvidence(t *testing.T, root string) {
 	t.Helper()
 	dir := filepath.Join(root, "scripts", "finalgate", "evidence")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	manifest := `{"target":{"file_sha256":"` + fixtureDigest + `"}}`
+	if err := os.WriteFile(filepath.Join(root, "walsy-system1.digest.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	// Every cited file carries the anchors checkEvidence requires, so a
 	// fixture is a plausible transcript rather than a stub that only exists.
 	bodies := []string{
 		"K1 done 0.9\nAGGREGATE 0.9 mean over 1 claims\nVERDICT COMPLETE 1/1\n",
-		"== 1/10 gofmt ==\napp test functions: 0\nlrecon digest: nil\nrelease gate: PASS\nEXIT=0\n",
+		"== 1/10 gofmt ==\napp test functions: 0\nlrecon digest: nil\nPASS 10/10\nEXIT=0\n",
 		"=== RUN   TestEveryDecisionPointSteers\n--- PASS: TestEveryDecisionPointSteers (0.12s)\n",
 		"=== RUN   TestEveryDecisionPointLive\n--- PASS: TestEveryDecisionPointLive (10.02s)\n",
 	}
@@ -115,6 +126,11 @@ func TestRunRequiresCitedEvidence(t *testing.T) {
 	}
 }
 
+// k12Body renders the transcript lines verify.sh prints after a real run.
+func k12Body(head string) string {
+	return head + "\nPASS 10/10\nEXIT=0\n"
+}
+
 func TestCheckEvidenceRejectsStaleTranscript(t *testing.T) {
 	staleTree := func(t *testing.T, root string) {
 		t.Helper()
@@ -138,11 +154,11 @@ func TestCheckEvidenceRejectsStaleTranscript(t *testing.T) {
 		root := t.TempDir()
 		writeEvidence(t, root)
 		staleTree(t, root)
-		k12(t, root, "app test functions: 1\nlrecon digest: nil\nEXIT=0\n")
+		k12(t, root, k12Body("app test functions: 1\nlrecon digest: nil"))
 		if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "evidence stale") {
 			t.Fatalf("checkEvidence(stale count) = %v, want evidence stale", err)
 		}
-		k12(t, root, "app test functions: 2\nlrecon digest: nil\nEXIT=0\n")
+		k12(t, root, k12Body("app test functions: 2\nlrecon digest: nil"))
 		if err := checkEvidence(root); err != nil {
 			t.Fatalf("checkEvidence(current count) = %v", err)
 		}
@@ -151,7 +167,7 @@ func TestCheckEvidenceRejectsStaleTranscript(t *testing.T) {
 	t.Run("failed run recorded", func(t *testing.T) {
 		root := t.TempDir()
 		writeEvidence(t, root)
-		k12(t, root, "app test functions: 0\nlrecon digest: nil\nEXIT=1\n")
+		k12(t, root, "app test functions: 0\nlrecon digest: nil\nPASS 10/10\nEXIT=1\n")
 		if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "evidence records a failed run") {
 			t.Fatalf("checkEvidence(failed run) = %v, want failed run", err)
 		}
@@ -164,13 +180,48 @@ func TestCheckEvidenceRejectsStaleTranscript(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(root, "walsy-system1.digest.json"), []byte(manifest), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		k12(t, root, "app test functions: 0\nlrecon digest: "+strings.Repeat("b", 64)+"\nEXIT=0\n")
+		k12(t, root, k12Body("app test functions: 0\nlrecon digest: "+strings.Repeat("b", 64)))
 		if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "evidence stale") {
 			t.Fatalf("checkEvidence(stale digest) = %v, want evidence stale", err)
 		}
-		k12(t, root, "app test functions: 0\nlrecon digest: "+strings.Repeat("a", 64)+"\nEXIT=0\n")
+		k12(t, root, k12Body("app test functions: 0\nlrecon digest: "+strings.Repeat("a", 64)))
 		if err := checkEvidence(root); err != nil {
 			t.Fatalf("checkEvidence(current digest) = %v", err)
+		}
+	})
+	t.Run("hand-written exit line", func(t *testing.T) {
+		root := t.TempDir()
+		writeEvidence(t, root)
+		k12(t, root, "app test functions: 0\nlrecon digest: nil\nEXIT=0\n")
+		if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "want a PASS n/10 verdict then EXIT=0") {
+			t.Fatalf("checkEvidence(no verdict) = %v, want refusal of a bare EXIT line", err)
+		}
+	})
+
+	t.Run("verdict claims a stage it skipped", func(t *testing.T) {
+		root := t.TempDir()
+		writeEvidence(t, root)
+		k12(t, root, "app test functions: 0\nlrecon digest: nil\nSKIP 9/10: M1 approval pending\nPASS 10/10\nEXIT=0\n")
+		if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "does not add up") {
+			t.Fatalf("checkEvidence(skip hidden in verdict) = %v, want does not add up", err)
+		}
+	})
+
+	t.Run("verdict hides one of two skips", func(t *testing.T) {
+		root := t.TempDir()
+		writeEvidence(t, root)
+		k12(t, root, "app test functions: 0\nlrecon digest: nil\nSKIP 5/10: lrecon opt-in\nSKIP 9/10: M1 approval pending\nPASS 9/10, skipped: 9\nEXIT=0\n")
+		if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "does not add up") {
+			t.Fatalf("checkEvidence(short skip list) = %v, want does not add up", err)
+		}
+	})
+
+	t.Run("verdict lists a stage with no skip line", func(t *testing.T) {
+		root := t.TempDir()
+		writeEvidence(t, root)
+		k12(t, root, "app test functions: 0\nlrecon digest: nil\nPASS 9/10, skipped: 9\nEXIT=0\n")
+		if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "no SKIP 9/10 line") {
+			t.Fatalf("checkEvidence(unrecorded skip) = %v, want no SKIP line refusal", err)
 		}
 	})
 }
@@ -181,7 +232,12 @@ func writeConfig(t *testing.T, home, owner string) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "config.txt"), []byte("m1_approval_owner="+owner+"\n"), 0o600); err != nil {
+	body := "m1_approval_owner=" + owner + "\n"
+	if owner != "" {
+		// The gate binds approval to this tag and binary digest.
+		body += "m1_approval_tag=" + fixtureTag + "\nm1_approval_digest=" + fixtureDigest + "\n"
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.txt"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -201,9 +257,24 @@ func TestApprovalOwnerBinding(t *testing.T) {
 			t.Setenv("HOME", home)
 			writeConfig(t, home, tc.cfg)
 			t.Setenv("RELEASE_APPROVAL", tc.env)
-			got, err := approvalOwner()
+			got, err := approvalOwner(fixtureTag, fixtureDigest)
 			if got != tc.want || (err == nil) != (tc.want != "") {
 				t.Fatalf("approvalOwner() = %q, %v, want %q", got, err, tc.want)
+			}
+		})
+	}
+	// An approval recorded for another build must not authorise this one.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	writeConfig(t, home, "alice")
+	t.Setenv("RELEASE_APPROVAL", "alice")
+	for _, tc := range []struct{ name, tag, digest, want string }{
+		{"other tag", "0.2.0", fixtureDigest, "approval is for tag"},
+		{"other binary", fixtureTag, strings.Repeat("d", 64), "approval is for binary"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := approvalOwner(tc.tag, tc.digest); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("approvalOwner(%q, %q) = %v, want %q", tc.tag, tc.digest, err, tc.want)
 			}
 		})
 	}
@@ -246,7 +317,7 @@ func TestLocalEvidenceAndRunState(t *testing.T) {
 	if err := run(0.8); err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	for _, want := range []string{"0.1.0", "scripts/finalgate/evidence/K12.txt", "== 1/10 gofmt ==", "M1 approval owner: alice"} {
+	for _, want := range []string{"0.1.0", "scripts/finalgate/evidence/K12.txt", "== 1/10 gofmt ==", "M1 approval owner: alice", "approval config-asserted", "NOT signature-verified"} {
 		if !strings.Contains(gotState, want) {
 			t.Fatalf("state %q omits %q", gotState, want)
 		}
@@ -311,8 +382,8 @@ func TestRunRejectsBadVerdictSchemaAndModel(t *testing.T) {
 	for _, tc := range []struct {
 		name, reply, want string
 	}{
-		{"missing type", `{"answers":{"final":{"choice":"complete","confidence":0.9}}}`, "not choice"},
-		{"wrong type", `{"answers":{"final":{"type":"score","choice":"complete","confidence":0.9}}}`, "not choice"},
+		{"missing type", `{"model":"clef","answers":{"final":{"choice":"complete","confidence":0.9}}}`, "not choice"},
+		{"wrong type", `{"model":"clef","answers":{"final":{"type":"score","choice":"complete","confidence":0.9}}}`, "not choice"},
 		{"wrong model", `{"model":"gpt-4","answers":{"final":{"type":"choice","choice":"complete","confidence":0.9}}}`, "not clef"},
 		{"correct", `{"model":"clef","routed_model":"Cloudflare/clef","answers":{"final":{"type":"choice","choice":"complete","confidence":0.9}}}`, ""},
 	} {

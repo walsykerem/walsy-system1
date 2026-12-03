@@ -345,6 +345,21 @@ func TestSimFA15VerifyScriptHarness(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(fakeRoot, "internal", "app", "sample.go"), []byte("package app\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	// verify.sh fails rather than skips a source tree it cannot find, so the
+	// fake repo carries one file in every tree the scan globs name.
+	for _, tree := range []struct{ dir, file, body string }{
+		{filepath.Join("internal", "app", "web"), "sample.js", "var x = 1;\n"},
+		{filepath.Join("cmd", "walsy-system1"), "main.go", "package main\n"},
+		{filepath.Join("scripts", "asciiscan"), "main.go", "package main\n"},
+		{"scripts", "sample_test.go", "package scripts\n"},
+	} {
+		if err := os.MkdirAll(filepath.Join(fakeRoot, tree.dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(fakeRoot, tree.dir, tree.file), []byte(tree.body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// Stage 4 greps the test files for the count it records, so the tree needs
 	// one; verify.sh is still stubbed here and never compiles it.
 	if err := os.WriteFile(filepath.Join(fakeRoot, "internal", "app", "sample_test.go"), []byte("package app\n\nfunc TestSample() {}\n"), 0600); err != nil {

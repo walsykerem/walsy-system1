@@ -3,16 +3,17 @@
 == 3/10 go build ==
 == 4/10 go test -race ==
 ?   	walsy-system1/cmd/walsy-system1	[no test files]
-ok  	walsy-system1/internal/app	340.727s
-ok  	walsy-system1/scripts	52.385s
-ok  	walsy-system1/scripts/asciiscan	2.694s
-ok  	walsy-system1/scripts/finalgate	5.988s
-ok  	walsy-system1/scripts/recondigest	3.004s
-ok  	walsy-system1/scripts/relay56	8.875s
-ok  	walsy-system1/scripts/releasegate	3.464s
+ok  	walsy-system1/internal/app	439.438s
+ok  	walsy-system1/scripts	61.959s
+ok  	walsy-system1/scripts/asciiscan	3.757s
+ok  	walsy-system1/scripts/finalgate	3.232s
+ok  	walsy-system1/scripts/recondigest	3.065s
+ok  	walsy-system1/scripts/relay56	7.948s
+ok  	walsy-system1/scripts/releasegate	4.986s
 app test functions: 758
 == 5/10 lrecon digest ==
-lrecon digest: a867bf8c72c32de8e4d2c3c494d0458b8eb8a7c2dbbc1f12ee10768c57f29f94
+lrecon digest: a357fa0cade52da96a30e0c060914845d47a97544ac2c5111bf8f860ef00bd80
+lrecon kind: macho
 lrecon digest matches manifest
 == 6/10 non-ascii scan ==
 ascii clean: 249 files
