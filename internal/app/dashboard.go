@@ -595,14 +595,25 @@ func runComboSteps(view providersResponse, steps []stateStep) ComboOutcome {
 // soReleaseComplete asks the same SO endpoint the decision hub uses for a
 // typed "complete" verdict. A client-supplied verdict is never trusted.
 func soReleaseComplete() bool {
+	// Snapshot endpoint/key under the read lock, then release it: the SO call
+	// is bounded by seconds and must not stall config rotation.
 	soConfigMu.RLock()
-	defer soConfigMu.RUnlock()
-	if soEndpoint == "" || baseRejectReason(soEndpoint) != "" {
+	endpoint, client := soEndpoint, soClient
+	key := soAPIKey()
+	soConfigMu.RUnlock()
+	if endpoint == "" || baseRejectReason(endpoint) != "" {
 		return false
 	}
-	key := soAPIKey()
 	if key == "" {
 		return false
+	}
+	if client == nil {
+		client = &http.Client{}
+	}
+	// Refuse redirects: a 30x would replay x-api-key to whatever host it names.
+	probe := *client
+	probe.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
 	}
 	body, err := json.Marshal(map[string]any{
 		"model": "clef",
@@ -617,15 +628,21 @@ func soReleaseComplete() bool {
 	if err != nil {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), soTimeout)
+	deadline := soTimeout
+	if soMode() == soModeEnforcing {
+		// An enforcing release gate must not call a slow-but-healthy SO
+		// incomplete at the advisory 150ms cap.
+		deadline = soEnforcingTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), deadline)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, soEndpoint, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return false
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("x-api-key", key)
-	resp, err := soClient.Do(req)
+	resp, err := probe.Do(req)
 	if err != nil {
 		return false
 	}

@@ -8,6 +8,10 @@ import (
 	"strings"
 )
 
+// Unwired today: nothing outside this file calls upgradePackage, and release.tag
+// (0.1.0-fix-9) is the single version source, so the floor below makes the step
+// a no-op. Keep as the seam for a future release-driven upgrade.
+//
 // Repo tags are major.minor.patch[-fix-N] (0.0.1, 0.1.0-fix-9). The requested
 // 1.1e has no such format: its trailing letter maps to patch 0 (1.1e = 1.1.0).
 // shortcut: letter suffixes are not real prereleases; adopt semver prerelease

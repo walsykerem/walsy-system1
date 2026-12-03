@@ -20,7 +20,9 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const (
@@ -500,4 +502,66 @@ func TestSimFA16StableReleaseGate(t *testing.T) {
 	if got["stable_release"] != false {
 		t.Fatalf("FA16 missing M1 approval still released stable: %s", body)
 	}
+
+	// HF14b: a 30x from SO must not replay x-api-key to whatever host it names.
+	t.Run("redirect does not leak key", func(t *testing.T) {
+		var leaks atomic.Int32
+		evil := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("x-api-key") != "" {
+				leaks.Add(1)
+			}
+			_, _ = w.Write([]byte(faW32SOComplete))
+		}))
+		defer evil.Close()
+		gate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, evil.URL, http.StatusFound)
+		}))
+		defer gate.Close()
+		oldEndpoint, oldClient := soEndpoint, soClient
+		soEndpoint, soClient = gate.URL, gate.Client()
+		t.Cleanup(func() { soEndpoint, soClient = oldEndpoint, oldClient })
+		if soReleaseComplete() {
+			t.Fatal("HF14b BROKEN: SO redirect was followed instead of refused")
+		}
+		if n := leaks.Load(); n != 0 {
+			t.Fatalf("HF14b BROKEN: x-api-key replayed to the redirect target %d time(s)", n)
+		}
+	})
+
+	// HF4b: enforcing mode must give a slow-but-healthy SO the 5s budget, and
+	// the config lock must not be held across the network call.
+	t.Run("enforcing budget holds no lock", func(t *testing.T) {
+		t.Setenv("WALSY_SO_MODE", "enforcing")
+		entered := make(chan struct{}, 1)
+		release := make(chan struct{})
+		slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			entered <- struct{}{}
+			<-release
+			_, _ = w.Write([]byte(faW32SOComplete))
+		}))
+		defer slow.Close()
+		oldEndpoint := soEndpoint
+		soEndpoint = slow.URL
+		t.Cleanup(func() { soEndpoint = oldEndpoint })
+		done := make(chan bool, 1)
+		go func() { done <- soReleaseComplete() }()
+		select {
+		case <-entered:
+		case <-time.After(2 * time.Second):
+			close(release)
+			t.Fatal("HF4b: soReleaseComplete never called SO")
+		}
+		if !soConfigMu.TryLock() {
+			close(release)
+			<-done
+			t.Fatal("HF4b BROKEN: soConfigMu held across the SO network call")
+		}
+		soConfigMu.Unlock()
+		// Past the advisory 150ms cap, well inside the 5s enforcing budget.
+		time.Sleep(400 * time.Millisecond)
+		close(release)
+		if !<-done {
+			t.Fatal("HF4b BROKEN: slow-but-healthy SO read as incomplete under the enforcing budget")
+		}
+	})
 }

@@ -72,8 +72,14 @@ and exits 2, so a missing mode is a startup error, never a silent default.
   `so_mode=enforcing` in `~/.walsy-system1/config.txt` (env wins). On an SO deny,
   `tools/call` is stopped before the upstream and answered with a JSON-RPC error
   (never HTTP 503). A real SO outage (HTTP error) or a logged `so-degraded`
-  refusal also blocks that way (`-32001 blocked: so-degraded`); low confidence,
-  bad JSON, timeouts and frames without the capability stay fail-open.
+  refusal also blocks that way (`-32001 blocked: so-degraded`). A frame without
+  explicit decision capability never reaches SO and is refused up front
+  (`-32001 blocked: explicit decision capability required`, pinned by
+  `TestSimFF1FailOpenPreflight`), because the opt-in gate may only judge
+  capability-carrying frames; an explicit no-answer abstain (`noul`) is refused
+  with its own `so-noul` steer instead of being read as an admission (pinned by
+  `TestEnforcingBadJSONFailsOpen`). Low confidence, bad JSON and timeouts stay
+  fail-open: a slow or unparseable answer is not an outage.
 
 System One decision capabilities require explicit opt-in: a client frame must
 carry `need_label`, `no_scratch`, `safe`, `reversible`, `authority`, `calibrated`,
