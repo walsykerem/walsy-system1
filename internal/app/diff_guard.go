@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -100,7 +101,9 @@ func argsSecretCheck(args json.RawMessage) diffVerdict {
 // pieces beyond that (e.g. two concatenated fields) is out of scan scope.
 func argText(args json.RawMessage) string {
 	raw := string(args)
-	if !strings.Contains(raw, `\u`) {
+	// An array-shaped command also needs the decoded pass: it carries no
+	// whitespace between its words, so "rm -rf" never appears in the raw bytes.
+	if !strings.Contains(raw, `\u`) && !strings.Contains(raw, `[`) {
 		return raw
 	}
 	var v any
@@ -111,7 +114,38 @@ func argText(args json.RawMessage) string {
 	if err != nil {
 		return raw
 	}
-	return raw + "\n" + string(dec)
+	return raw + "\n" + string(dec) + "\n" + flattenArgStrings(v)
+}
+
+// flattenArgStrings joins the string values of decoded arguments so an
+// array-shaped command ("rm","-rf","/") reaches the shape scans as one command
+// line. Array words join with a space, which is what a shell would see. Map
+// entries join with a newline and keys are sorted, so the text is deterministic
+// and two unrelated fields cannot fuse into one command: the destructive
+// argument tail stops at a newline.
+func flattenArgStrings(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case []any:
+		parts := make([]string, 0, len(x))
+		for _, e := range x {
+			parts = append(parts, flattenArgStrings(e))
+		}
+		return strings.Join(parts, " ")
+	case map[string]any:
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		parts := make([]string, 0, len(keys))
+		for _, k := range keys {
+			parts = append(parts, k+" "+flattenArgStrings(x[k]))
+		}
+		return strings.Join(parts, "\n")
+	}
+	return ""
 }
 
 // argsDestructiveCheck refuses a shell command that deletes or overwrites data

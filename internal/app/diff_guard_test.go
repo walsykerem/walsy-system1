@@ -100,6 +100,12 @@ func TestArgsDestructiveCheck(t *testing.T) {
 		`{"command":"dd if=/dev/zero of=/dev/sda"}`,
 		`{"command":"shred -u secrets.txt"}`,
 		`{"command":"truncate -s 0 data.db"}`,
+		// Array-shaped argv: the words carry no shell whitespace between them,
+		// so the raw bytes never contain "rm -rf" and the decoded pass must
+		// join them before the shape scan runs.
+		`{"command":["rm","-rf","/"]}`,
+		`{"command":["rm","-rf","/tmp/x"]}`,
+		`{"argv":["rm","-r","-f","/tmp/x"]}`,
 	}
 	for _, args := range destructive {
 		v := argsDestructiveCheck("bash", []byte(args))
@@ -108,8 +114,10 @@ func TestArgsDestructiveCheck(t *testing.T) {
 		}
 	}
 	for _, c := range []struct{ tool, args string }{
-		{"write_file", `{"command":"rm -rf /tmp/x"}`}, // body mentions rm, not a command tool
+		{"write_file", `{"command":"rm -rf /tmp/x"}`},  // body mentions rm, not a command tool
+		{"write_file", `{"content":["rm","-rf","/"]}`}, // same shape, not a command tool
 		{"bash", `{"command":"go test ./..."}`},
+		{"bash", `{"command":["go","test","./..."]}`},
 		{"bash", `{"command":"grep -rn rm ./internal"}`},
 	} {
 		if v := argsDestructiveCheck(c.tool, []byte(c.args)); v.Refuse {
