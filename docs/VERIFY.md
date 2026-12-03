@@ -55,8 +55,9 @@ Placeholders stay unfilled until the parent runs the suite.
   changed the target base; `POST /ui/providers/reset` 303 `ENDPOINT RESET` and
   restored the built-in default. Test registry state was restored to its
   original single line, mode `0600`, after the checks.
-- Rendered home page: 11 provider sheets with SYSTEM ONE CONFIG / GET API KEY /
-  SAVE ENDPOINT; zero `<script>` tags. CSS locks page scroll via
+- Rendered home page: 10 provider sheets with WALSY-SYSTEM1 CONFIG / SAVE
+  ENDPOINT; one inline `<script>` (sheet-close helper), no external scripts.
+  CSS locks page scroll via
   `body:has(.sheet-backdrop:target){overflow:hidden}` and scrolls only
   `.sheet-body` (`overscroll-behavior:contain`).
 - browse MCP still `paired-offline` at verification time; live DOM click-through
@@ -64,13 +65,15 @@ Placeholders stay unfilled until the parent runs the suite.
 - Real-browser visual check via headless Google Chrome (`--headless=new`,
   `--screenshot`, 1440x1100 / 1440x900): home page shows ORDERED COMBO with
   BUILD TARGET immediately below it in the right column; Evren sheet shows
-  SYSTEM ONE CONFIG (DEFAULT ENDPOINT, GET API KEY, notice, BASE URL,
-  SAVE ENDPOINT, RESET) and no key value. A worst-case sheet with the maximum
-  `maxKeysPerProvider = 8` keys stayed inside the viewport with internal
-  overflow; the page behind did not move. All 9 form actions map to real routes
-  (23 submit buttons). The screenshots were local artifacts of that pass and are
-  not kept in the repo. Temporary probe provider/keys were
-  removed and the registry restored to its original single `0600` line.
+  WALSY-SYSTEM1 CONFIG (DEFAULT ENDPOINT, notice, BASE URL, SAVE ENDPOINT; a
+  RESET button renders only for an overridden endpoint, so a built-in sheet
+  shows the "no default to reset to" note) and no key value. A worst-case sheet
+  with the maximum `maxKeysPerProvider = 8` keys stayed inside the viewport
+  with internal overflow; the page behind did not move. All 13 `/ui` form
+  actions map to real routes (27 submit buttons in the template; 9 on the
+  rendered home page). The screenshots were local artifacts of that pass and
+  are not kept in the repo. Temporary probe provider/keys were removed and the
+  registry restored to its original single `0600` line.
 
 ## Sheet iframes + combo POST probe (m04822/m04838)
 
@@ -82,8 +85,9 @@ Placeholders stay unfilled until the parent runs the suite.
 - Live dashboard (`127.0.0.1:8787`, new binary): `GET /` 200 with provider and
   combo iframe `src` values and zero `/ui/combo/run` occurrences in the home
   document. `GET /ui/providers/sheet?name=Evren+System+One` has SAVE ENDPOINT and
-  ADD API KEY, no topbar, no `<script>`, and no RESET/CLEAR ALL KEYS with an
-  empty key store. `GET /ui/combo/sheet` contains `action="/ui/combo/run"` only.
+  ADD API KEY, no topbar, one inline `<script>` (sheet-close helper), and no
+  RESET/CLEAR ALL KEYS with an empty key store. `GET /ui/combo/sheet` contains
+  `action="/ui/combo/run"` only.
   `POST /ui/combo/run` (same origin) returned 200 with
   `WINNER: Evren System One/cloudflare/clef`, proving a 405 response now counts
   as reachable; the result document has no BACK link and no topbar.

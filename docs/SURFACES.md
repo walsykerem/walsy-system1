@@ -46,7 +46,7 @@ touched in round 9 are marked `UNVERIFIED (source-checked)`, not live-verified.
 
 ## C — Combo
 
-- C1 `RUN COMBO` → `POST /ui/combo/run` — PASS (`WINNER ON ROUND n`, `NO WINNER AFTER n ROUNDS`; only a 2xx wins, 401/403 with a key → `key rejected`, 400/404/422/429/5xx → `non-2xx response` fail-over, no key → `endpoint reachable`; the probe sends the System One wire body with the step's full model id)
+- C1 `RUN COMBO` → `POST /ui/combo/run` — PASS (`WINNER ON ROUND n`, `NO WINNER AFTER n ROUNDS`; with a stored key only a 2xx wins, 401/403 → `key rejected`, 400/404/422/429/5xx → `non-2xx response` fail-over; with no key any non-5xx status except 404 → `endpoint reachable` (`internal/app/combo.go:164`); the probe sends the System One wire body with the step's full model id)
 - C2 `+ ADD TO COMBO` → `GET /ui/combo/add` — PASS
 - C3 combo add sheet model buttons — PASS
 - C4 `SEARCH` button — PASS (server-side, works without JS)

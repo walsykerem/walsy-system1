@@ -96,10 +96,11 @@ unknown phase such as `UserPromptSubmit` remains in scope, but a non-label-shape
 body takes the `layer0-shape` pass (`TestRouteLayers`). Missing capability is
 advisory-only warning, enforcing-mode JSON-RPC error `-32001`. There is no
 dashboard SO CONFIG panel. Nothing is inferred from raw content. User prompts are
-untrusted data and never enter SO state as bodies. SO state and the audit/receipt
-trail carry only allowlisted tool names, counts, status labels and latency;
-provider key values, prompts, response bodies and raw SO answers are never
-persisted or rendered.
+untrusted data and never enter SO state as bodies. The audit/receipt trail carries
+only allowlisted metadata: method/tool names, status/reason/decision labels,
+counts, latency, provider and receipt hashes/ids; key values, saved prompt
+bodies, response bodies and raw SO answers never enter that trail, and are never
+rendered.
 
 ## Dashboard API
 
@@ -122,15 +123,14 @@ persisted or rendered.
 - `GET /ui/combo/sheet` — minimal iframe document with the RUN COMBO form.
   `POST /ui/combo/run` renders the ordered probe result inside that iframe; the
   home page never navigates and there is no standalone result page.
-All ten built-in providers ship a documented default endpoint (`internal/app/provider.go:29-38`):
+All ten built-in providers ship a documented default endpoint (`internal/app/provider.go:30-40`):
 OpenRouter, Ollama Cloud, v1m System One, Evren System One, Command Code,
 Nace Drex, Ollama Local, Flide Local, Cloudflare Clef and OpenCode Zen. Cloudflare Clef is the Workers AI model `@cf/cloudflare/clef`
 (https://developers.cloudflare.com/workers-ai/models/clef/): it takes the same
 `state`/`questions` body, has no dedicated SDK (Workers AI binding `env.AI.run`
 or plain REST), and its template contains `YOUR_ACCOUNT_ID`; replace it in
-the sheet. Every non-demo sheet has a WALSY-SYSTEM1 CONFIG block: default
-endpoint, GET API KEY link, editable BASE URL with SAVE ENDPOINT and a
-conditional RESET.
+the sheet. Every provider sheet has a WALSY-SYSTEM1 CONFIG block: default
+endpoint, editable BASE URL with SAVE ENDPOINT and a conditional RESET.
 
 `Flide Local` defaults to `http://127.0.0.1:8788/v1/systemone`. Point it at
 your own Flide by saving that sheet's BASE URL with your loopback port, adding
@@ -145,12 +145,13 @@ locks and only the sheet body scrolls. No key values are rendered.
 - `POST /ui/build` — builds the selected target into `dist/`; the result is
   rendered in the BUILD TARGET panel.
 - `POST /api/combo/run` with `{"names":[...]}` — probes the named providers in
-  order; first reachable endpoint wins. Only a 2xx counts as reachable. The
-  dashboard hands the step the provider's first stored key when one exists, and
-  any other status then fails over as `key rejected` (401/403) or `non-2xx
-  response` (400/404/422/429/5xx). With no stored key a non-404 4xx (including
-  405 Method Not Allowed) counts as reachable, while 5xx and 404 fail through
-  to the next provider. No 503 is returned. The dashboard's combo sheet runs the same probe
+  order; first reachable endpoint wins. With a stored key only a 2xx counts as
+  reachable: the dashboard hands the step the provider's first stored key, and
+  any other status fails over as `key rejected` (401/403) or `non-2xx
+  response` (400/404/422/429/5xx). With no stored key any non-5xx status except
+  404 (`internal/app/combo.go:164`) counts as reachable, including 405 Method
+  Not Allowed, while 5xx and 404 fail through to the next provider. No 503 is
+  returned. The dashboard's combo sheet runs the same probe
   inside the home page; the parent page never navigates.
 
 The `DEMO/OK`, `DEMO/DOWN`, `DEMO/SLOW` chips were removed with the demo provider

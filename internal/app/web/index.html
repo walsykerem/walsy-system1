@@ -200,7 +200,7 @@
 
     <section class="panel panel-combo">
       <h1 class="panel-title">Ordered Combo</h1>
-      <p class="hint">First reachable endpoint wins. 2xx and non-404 4xx count as live; 5xx and 404 fail. Order is persisted exactly as shown.</p>
+      <p class="hint">First reachable endpoint wins. With a stored key only 2xx counts; 401/403 reject the key, other non-2xx and 404 fail. Without a key, non-404 4xx proves reachability. Order is persisted exactly as shown.</p>
       <ol id="combo-list">
         {{range .Combo}}
         <li class="combo-item">

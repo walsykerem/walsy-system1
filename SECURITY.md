@@ -11,7 +11,7 @@ frame should proceed. All listeners are loopback-only (`stdio`, unix socket,
 listener rejects a non-loopback host (`errNonLoopback`) and the dashboard
 binds `127.0.0.1` explicitly.
 
-`release.tag` names `0.1.0-fix-9` as repo metadata: `internal/app/build.go:94` stamps it into the binary and `scripts/releasegate/main.go:374` requires it to appear in `CHANGELOG.md`; no workflow reads it. No release approval is implied and M1 approval is pending.
+`release.tag` names `0.1.0-fix-9` as repo metadata: `internal/app/build.go:93-94` reads it as the installed build version, recorded in `build-version.txt` rather than compiled into the binary, and `scripts/releasegate/main.go:379-397` requires it to appear in `CHANGELOG.md`; no workflow reads it. No release approval is implied and M1 approval is pending.
 
 ## In scope
 
@@ -28,9 +28,10 @@ binds `127.0.0.1` explicitly.
   never key values. Relay state lives under `~/.walsy-system1/` (dir
   `0700`, files `0600`; state, key and registry reads reject symlinks, non-regular
   files and any other mode), and receipts and
-  audit rows are allowlisted: tool names, counts, status labels and latency
-  only. Key values, prompts, response bodies and raw SO answers are never
-  written to receipts or audit rows and never rendered.
+  audit rows are allowlisted: method and tool names, status/reason/decision
+  labels, counts, latency, provider, receipt hashes and ids only. Key values,
+  prompts, response bodies and raw SO answers are never written to receipts or
+  audit rows and never rendered.
 - Supply chain of the checked-in artifact: the digest recorded in
   `walsy-system1.digest.json` and the `decision_items.json` sha256 checksum
   (`decision_items.json.sha256.sig`, checked with `sha256sum -c` (or `shasum -a 256 -c`); the `.sig`
