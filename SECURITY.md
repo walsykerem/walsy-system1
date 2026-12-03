@@ -9,7 +9,7 @@ upstream MCP server, and can ask a System One decision model whether an in-scope
 frame should proceed. All listeners are loopback-only (`stdio`, unix socket,
 `127.0.0.1` HTTP/dashboard); no port is exposed to a network.
 
-`release.tag` names `0.1.0-fix-9` solely for the workflow's branch-binding check; no release approval is implied and M1 approval is pending.
+`release.tag` names `0.1.0-fix-9` as repo metadata: `internal/app/build.go:94` stamps it into the binary and `scripts/releasegate/main.go:374` requires it to appear in `CHANGELOG.md`; no workflow reads it. No release approval is implied and M1 approval is pending.
 
 ## In scope
 

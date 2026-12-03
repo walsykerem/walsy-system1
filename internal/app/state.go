@@ -522,7 +522,9 @@ func writeKeyList(name string, keys []string) error {
 }
 
 // --- System One configuration -------------------------------------------
-// config.txt holds explicit opt-ins only. It never holds secrets.
+// config.txt holds explicit opt-ins only. It may also hold the release gate's
+// `evren_api_key`, which scripts/releasegate reads plainly, so do not treat
+// this file as secret-free.
 
 const (
 	soModeAdvisory  = "advisory"

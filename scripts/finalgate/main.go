@@ -392,7 +392,7 @@ func main() {
 }
 
 // finalgateMain returns the process exit code so hermetic tests can exercise
-// the INCOMPLETE path without a subprocess.
+// the INCOMPLETE path without a subprocess (scripts/finalgate/gaps_main_test.go).
 func finalgateMain(thr float64) int {
 	// A threshold outside (0,1] would accept a 0.0-confidence answer as done;
 	// NaN fails the comparison too, so the range check is the guard.
