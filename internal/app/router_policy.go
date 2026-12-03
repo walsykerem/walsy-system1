@@ -410,7 +410,9 @@ func routerAudit(event string, kv ...string) {
 	}
 	defer f.Close()
 	_ = os.Chmod(path, 0600)
-	_, _ = f.Write(append(line, '\n'))
+	if _, err := f.Write(append(line, '\n')); err != nil {
+		warnAuditUnavailable(err)
+	}
 }
 
 // routerSafeField accepts short names and bucket labels only, never free text.

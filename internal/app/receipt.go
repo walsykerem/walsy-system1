@@ -312,7 +312,7 @@ func validReceiptDigest(s string) bool {
 // terminateReceiptLine appends the newline a crash may have dropped so the next
 // append cannot splice two JSON objects onto one line.
 func terminateReceiptLine(path string) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0600)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
 		return err
 	}
@@ -384,7 +384,7 @@ func (c *receiptChain) appendReceipt(r receipt) (string, error) {
 		} else {
 			return err
 		}
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW, 0600)
 		if err != nil {
 			return err
 		}

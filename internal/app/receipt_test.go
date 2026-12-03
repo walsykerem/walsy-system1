@@ -50,6 +50,26 @@ func TestLoadReceiptChainAcceptsInitialEmptyStore(t *testing.T) {
 	if loadReceiptChain() == nil {
 		t.Fatal("initial empty store should load as a fresh chain")
 	}
+	// A symlink planted at the store path must not redirect the receipt chain.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(filepath.Dir(path), "symlink-target")
+	if err := os.WriteFile(target, []byte("foreign"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := terminateReceiptLine(path); err == nil {
+		t.Fatal("terminate must refuse a symlinked store, not follow it")
+	}
+	if raw, err := os.ReadFile(target); err != nil || string(raw) != "foreign" {
+		t.Fatalf("terminate followed the symlink: %q err=%v", raw, err)
+	}
+	if _, err := (&receiptChain{}).appendReceipt(receipt{Event: "test"}); err == nil {
+		t.Fatal("append must refuse a symlinked store, not follow it")
+	}
 }
 
 // A tail dropped or rewritten at a line boundary still parses as a shorter,
