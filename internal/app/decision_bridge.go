@@ -926,7 +926,20 @@ func rpcError(id json.RawMessage, code int, msg string) []byte {
 // session budget block; a missing router policy still fails open.
 func (d *decisionBridge) enforcingGate(request []byte) ([]byte, bool) {
 	f, err := decodeFrame(request)
-	if err != nil || (f.Method != "initialize" && f.Method != "tools/call") {
+	if err != nil {
+		// A frame the relay cannot decode cannot be gated. decodeFrame rejects
+		// duplicate keys case-insensitively and trailing data, while upstream
+		// JSON parsers keep the last value, so a crafted duplicate
+		// "method":"tools/call" (or one hidden inside arguments) would have been
+		// forwarded unjudged and bypassed every guard below. Advisory mode stays
+		// byte-for-byte relay; the HTTP transport already answers this body 400.
+		if soMode() == soModeEnforcing {
+			routerAudit("gate", "reason", "frame-undecodable", "status", "denied")
+			return rpcError(nil, -32700, "parse error: frame not gated in enforcing mode"), true
+		}
+		return nil, false
+	}
+	if f.Method != "initialize" && f.Method != "tools/call" {
 		return nil, false
 	}
 	tool := toolName(f.Params)

@@ -106,6 +106,10 @@ func TestArgsDestructiveCheck(t *testing.T) {
 		`{"command":["rm","-rf","/"]}`,
 		`{"command":["rm","-rf","/tmp/x"]}`,
 		`{"argv":["rm","-r","-f","/tmp/x"]}`,
+		// Tab/form-feed escapes decode to shell whitespace upstream while the
+		// raw bytes spell "\t" (inert to \s), so the escaped form must be scanned.
+		`{"command":"rm\t-rf /tmp/x"}`,
+		`{"command":"rm\f-rf /tmp/x"}`,
 	}
 	for _, args := range destructive {
 		v := argsDestructiveCheck("bash", []byte(args))

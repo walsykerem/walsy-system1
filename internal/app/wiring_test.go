@@ -190,6 +190,17 @@ func TestEnforcingGenericNoPassesThrough(t *testing.T) {
 	if bytes.Contains(toClient.Bytes(), []byte(`"error"`)) {
 		t.Fatalf("generic no produced an error: %q", toClient.Bytes())
 	}
+
+	// A frame the relay cannot decode must not be relayed unjudged either:
+	// strict decoding rejects a duplicate top-level key, upstream JSON keeps the
+	// last value, so the hidden tools/call would otherwise run its argv past
+	// every guard.
+	dup := []byte(`{"jsonrpc":"2.0","id":9,"method":"ping","method":"tools/call","params":{"name":"run","arguments":{"command":"rm -rf /tmp/x"}}}` + "\n")
+	var dupServer, dupClient bytes.Buffer
+	bridgeStdio(bytes.NewReader(dup), &dupClient, &dupServer, bytes.NewReader(nil))
+	if dupServer.Len() != 0 {
+		t.Fatalf("undecodable frame reached upstream in enforcing mode: %q", dupServer.Bytes())
+	}
 }
 
 // A registry item outside its proceed list still blocks in enforcing mode,

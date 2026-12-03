@@ -94,16 +94,19 @@ func argsSecretCheck(args json.RawMessage) diffVerdict {
 
 // argText is the argument text the shape scans read. The raw bytes come first
 // and are always scanned. A client may also send the same credential (or "rm")
-// \u-escaped, so the raw JSON holds no literal shape while the tool receives
-// the decoded value: that form is scanned too, only when an escape is present,
+// escaped, so the raw JSON holds no literal shape while the tool receives the
+// decoded value: that form is scanned too, only when an escape is present,
 // so the common call stays one scan.
-// shortcut: only \u escapes are re-decoded; a credential assembled from JSON
-// pieces beyond that (e.g. two concatenated fields) is out of scan scope.
+// shortcut: only whole-string escapes/arrays are re-decoded; a credential
+// assembled from JSON pieces beyond that (e.g. two concatenated fields) is out
+// of scan scope.
 func argText(args json.RawMessage) string {
 	raw := string(args)
 	// An array-shaped command also needs the decoded pass: it carries no
 	// whitespace between its words, so "rm -rf" never appears in the raw bytes.
-	if !strings.Contains(raw, `\u`) && !strings.Contains(raw, `[`) {
+	// Any backslash re-decodes: "\t" and "\f" are shell whitespace that the raw
+	// bytes spell as two inert characters, which hid a destructive argv.
+	if !strings.Contains(raw, `\`) && !strings.Contains(raw, `[`) {
 		return raw
 	}
 	var v any
