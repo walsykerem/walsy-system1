@@ -1,10 +1,13 @@
 package app
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // A destructive shell command is refused on a command tool even without a
@@ -88,6 +91,32 @@ func TestOldContentOnDisk(t *testing.T) {
 	if v := diffSecurityCheck(p, oldContentOnDisk(p), ""); v.Code != "diff-wipe" {
 		t.Fatalf("emptying write on real file = %+v want diff-wipe", v)
 	}
+	// The path comes from tool arguments, so it can name a FIFO or a huge file.
+	// Neither may stall the gate or read past the cap into memory.
+	t.Run("bounds", func(t *testing.T) {
+		dir := t.TempDir()
+		fifo := filepath.Join(dir, "pipe")
+		if err := syscall.Mkfifo(fifo, 0600); err != nil {
+			t.Skipf("mkfifo unsupported: %v", err)
+		}
+		done := make(chan string, 1)
+		go func() { done <- oldContentOnDisk(fifo) }()
+		select {
+		case got := <-done:
+			if got != "" {
+				t.Fatalf("fifo = %q want empty", got)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("oldContentOnDisk blocked on FIFO")
+		}
+		big := filepath.Join(dir, "big")
+		if err := os.WriteFile(big, bytes.Repeat([]byte("x"), 4<<20+2), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if got := oldContentOnDisk(big); got != "" {
+			t.Fatalf("oversized = %d bytes want empty", len(got))
+		}
+	})
 }
 
 // A command tool is refused on every destructive arm the regex claims to cover

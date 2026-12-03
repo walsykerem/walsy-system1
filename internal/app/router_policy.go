@@ -23,6 +23,9 @@ const (
 	routerDefaultCooldown = 30 * time.Second
 	routerMaxConfigBytes  = 64 << 10
 	routerMaxFieldLen     = 64
+	// routerMaxBreakers bounds the per-tool breaker table; the key is a
+	// caller-supplied tool name, so the table needs a ceiling.
+	routerMaxBreakers = 512
 )
 
 // routerBreaker tracks recent failures for one tool or provider.
@@ -220,7 +223,26 @@ func routerRecord(tool string, ok bool, observed ...time.Duration) {
 	if !safe {
 		return
 	}
-	b := routerState.breakers[name]
+	b, tracked := routerState.breakers[name]
+	// Bounded breaker table: tool names come from client frames, so a flood of
+	// distinct names must not grow the map (and the ring behind each entry)
+	// without limit. Past the cap the least recently touched entry is evicted,
+	// so a flood cannot permanently freeze the breaker for later tools.
+	if !tracked && len(routerState.breakers) >= routerMaxBreakers {
+		oldest, oldestAt := "", time.Time{}
+		for k, v := range routerState.breakers {
+			if v.halfOpen {
+				continue // an outstanding probe keeps its lease
+			}
+			if oldest == "" || v.last.Before(oldestAt) {
+				oldest, oldestAt = k, v.last
+			}
+		}
+		if oldest == "" {
+			return
+		}
+		delete(routerState.breakers, oldest)
+	}
 	now := time.Now()
 	if len(observed) > 0 && observed[0] > 0 {
 		// A fast answer supersedes stale slow samples before they can reopen
@@ -406,13 +428,20 @@ func routerAudit(event string, kv ...string) {
 		return
 	}
 	path := filepath.Join(dir, routerAuditName)
+	truncate := false
 	if st, err := os.Lstat(path); err == nil {
 		if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
 			warnAuditUnavailable(fmt.Errorf("audit path is not a regular file"))
 			return
 		}
 		if st.Size() > routerAuditMaxBytes {
-			_ = os.Rename(path, path+".1")
+			if err := os.Rename(path, path+".1"); err != nil {
+				// ".1" cannot be replaced (for example it is a directory).
+				// Truncating in place keeps the live audit bounded and still
+				// lands new rows: unbounded growth on the relay hot path is the
+				// worse failure, and a dropped row is an audit gap.
+				truncate = true
+			}
 		}
 	} else if !os.IsNotExist(err) {
 		warnAuditUnavailable(err)
@@ -420,7 +449,9 @@ func routerAudit(event string, kv ...string) {
 	}
 	// O_NOFOLLOW: a symlink swapped in after the Lstat check must not receive
 	// the append, and fstat proves the opened inode is still a regular file.
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW, 0600)
+	// O_NONBLOCK: a FIFO swapped in after the Lstat check must not stall the
+	// append open (the writer is on the relay hot path) before fstat rejects it.
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
 	if err != nil {
 		warnAuditUnavailable(err)
 		return
@@ -434,6 +465,12 @@ func routerAudit(event string, kv ...string) {
 		return
 	}
 	_ = f.Chmod(0600)
+	if truncate {
+		if err := f.Truncate(0); err != nil {
+			warnAuditUnavailable(err)
+			return
+		}
+	}
 	if _, err := f.Write(append(line, '\n')); err != nil {
 		warnAuditUnavailable(err)
 	}

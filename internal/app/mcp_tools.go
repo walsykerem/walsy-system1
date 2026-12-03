@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // releaseAliases are the operator-facing release names exposed on MCP surfaces.
@@ -380,20 +381,32 @@ func toolsAudit(limit int, errorsOnly bool) (string, error) {
 	if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
 		return "", fmt.Errorf("audit path %s is not a regular file", path)
 	}
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
-	tail := st.Size() > int64(maxHTTPFrame)
+	// fstat the opened handle, not the earlier Lstat: the tail decision and the
+	// read bound must describe the inode actually opened.
+	fst, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !fst.Mode().IsRegular() {
+		return "", fmt.Errorf("audit path %s is not a regular file", path)
+	}
+	tail := fst.Size() > int64(maxHTTPFrame)
 	if tail {
 		if _, err := f.Seek(-int64(maxHTTPFrame), io.SeekEnd); err != nil {
 			return "", err
 		}
 	}
-	data, err := io.ReadAll(f)
+	data, err := io.ReadAll(io.LimitReader(f, int64(maxHTTPFrame)+1))
 	if err != nil {
 		return "", err
+	}
+	if len(data) > maxHTTPFrame {
+		return "", fmt.Errorf("audit file grew during read: %s", path)
 	}
 	if tail {
 		// Seek starts mid-line; only lines after the first newline are whole.

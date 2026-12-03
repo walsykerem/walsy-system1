@@ -2,10 +2,12 @@ package app
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 )
 
 // diffVerdict is the local precheck over a proposed write. Refuse is final for
@@ -72,8 +74,21 @@ func oldContentOnDisk(path string) string {
 	if path == "" {
 		return ""
 	}
-	b, err := os.ReadFile(path)
-	if err != nil || len(b) > 4<<20 {
+	// The path comes from tool arguments and can be a FIFO or a device. O_NONBLOCK
+	// keeps a FIFO from stalling the gate, the fstat rejects every non-regular
+	// target, and the limit bounds the read before any large allocation.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		return ""
+	}
+	const max = 4 << 20
+	b, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err != nil || len(b) > max {
 		return ""
 	}
 	return string(b)

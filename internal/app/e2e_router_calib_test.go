@@ -291,6 +291,36 @@ func TestRtrBreakerRace(t *testing.T) {
 	if bad != 0 {
 		t.Fatalf("%d breaker/budget invariant violations", bad)
 	}
+
+	// Tool names come from client frames. A flood of distinct names must not
+	// grow the breaker table without bound, and a later tool must still be
+	// tracked: an ignored name would let a flood permanently disable the
+	// breaker for every tool that arrives after it.
+	t.Run("bounded table", func(t *testing.T) {
+		rtr_setup(t)
+		for i := 0; i < routerMaxBreakers*3; i++ {
+			routerRecord(fmt.Sprintf("flood-tool-%d", i), false)
+		}
+		routerMu.Lock()
+		n := len(routerState.breakers)
+		routerMu.Unlock()
+		if n > routerMaxBreakers {
+			t.Fatalf("breakers = %d want <= %d", n, routerMaxBreakers)
+		}
+		for i := 0; i < routerDefaultFailures; i++ {
+			routerRecord("later-tool", false)
+		}
+		routerMu.Lock()
+		tracked := routerState.breakers["later-tool"]
+		size := len(routerState.breakers)
+		routerMu.Unlock()
+		if tracked.failures == 0 {
+			t.Fatal("later tool not tracked after flood")
+		}
+		if size > routerMaxBreakers {
+			t.Fatalf("breakers after later tool = %d want <= %d", size, routerMaxBreakers)
+		}
+	})
 }
 
 // Mixed-health ordering: dead candidates are demoted, live ones rank by score.

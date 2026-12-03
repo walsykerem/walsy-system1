@@ -119,9 +119,10 @@ func stateDir() (string, error) {
 }
 
 // openStateRead opens a private state file without following a symlink a
-// same-uid writer could swap in after the Lstat check.
+// same-uid writer could swap in after the Lstat check, and without parking on
+// a FIFO swapped in the same window: fstat rejects the non-regular inode.
 func openStateRead(path string) (*os.File, error) {
-	return os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 }
 
 // readStateFile applies the same trust boundary as loadRegistryFrom.
