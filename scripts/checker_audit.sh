@@ -25,6 +25,14 @@ if ! out="$(go test -count=1 -v -run '^(TestRelayLogRecordsOutcomeWithoutPayload
 fi
 printf '%s\n' "$out"
 passes="$(printf '%s\n' "$out" | grep -c '^--- PASS: Test' || true)"
+# `grep -c` prints nothing when grep is missing or fails; `[ "" -lt 5 ]` errors
+# inside `if`, so the script would fall through to AUDIT-OK with zero passes.
+case "$passes" in
+'' | *[!0-9]*)
+	echo "checker-audit: could not count passing tests" >&2
+	exit 1
+	;;
+esac
 if [ "$passes" -lt 5 ]; then
 	echo "checker-audit: expected 5 named tests to pass, saw $passes" >&2
 	exit 1

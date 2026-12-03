@@ -95,6 +95,53 @@ func gate_scriptBody(t *testing.T, name string) []byte {
 	return b
 }
 
+// gate_runBlock extracts the bash body of the first `run: |` step in a
+// workflow, so a workflow assertion is executed rather than pattern-matched.
+func gate_runBlock(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(b), "\n")
+	for i, line := range lines {
+		if strings.TrimSpace(line) != "run: |" {
+			continue
+		}
+		indent := len(line) - len(strings.TrimLeft(line, " "))
+		var out strings.Builder
+		for _, sub := range lines[i+1:] {
+			if strings.TrimSpace(sub) == "" {
+				out.WriteString("\n")
+				continue
+			}
+			if len(sub)-len(strings.TrimLeft(sub, " ")) <= indent {
+				break
+			}
+			out.WriteString(sub[indent+2:] + "\n")
+		}
+		return out.String()
+	}
+	t.Fatalf("%s has no run: | block", path)
+	return ""
+}
+
+// gate_workflowDir writes one hostile workflow into a throwaway tree.
+func gate_workflowDir(t *testing.T, body string) string {
+	t.Helper()
+	dir := t.TempDir()
+	wf := filepath.Join(dir, ".github", "workflows")
+	if err := os.MkdirAll(wf, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if body != "" {
+		if err := os.WriteFile(filepath.Join(wf, "hostile.yml"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
 // gate_simTest is a module body with 1+n `func Test` lines plus a sub-benchmark,
 // so checker_sim's floor, cache test and bench check can all pass.
 func gate_simTest(n int) string {
@@ -237,6 +284,77 @@ func TestGateCheckerAuditFailsOnVanishedName(t *testing.T) {
 	}
 	if !strings.Contains(errOut, "checker-audit: expected 5 named tests to pass, saw 4") {
 		t.Fatalf("gate miscounted a lookalike name: stderr:\n%s\nstdout:\n%s", errOut, out)
+	}
+
+	// grep can print nothing (missing binary, or a failing pipe); an empty
+	// count made `[ "" -lt 5 ]` error inside `if` and the script fell through
+	// to AUDIT-OK with zero tests counted.
+	emptyCount := strings.Replace(string(body), `| grep -c '^--- PASS: Test'`, "| true", 1)
+	if emptyCount == string(body) {
+		t.Fatal("checker_audit.sh no longer counts PASS lines with grep -c")
+	}
+	emptyCountScript := gate_replica(t, "checker_audit.sh", []byte(emptyCount), gate_auditTest(names))
+	out, errOut, code = gate_exec(t, filepath.Dir(filepath.Dir(emptyCountScript)), "bash", emptyCountScript)
+	if code == 0 {
+		t.Fatalf("gate accepted an unparseable pass count:\n%s", out)
+	}
+	if strings.Contains(out, "AUDIT-OK") {
+		t.Fatalf("gate printed AUDIT-OK with no pass count:\n%s", out)
+	}
+	if !strings.Contains(errOut, "could not count passing tests") {
+		t.Fatalf("gate did not name the unparseable count: stderr:\n%s", errOut)
+	}
+
+	// The workflow guards are bash run blocks; a hostile `- uses:` line and
+	// an empty workflows directory must both fail instead of printing "all
+	// actions pinned", and an empty `git ls-files` must not scan nothing.
+	shaBlock := gate_runBlock(t, filepath.Join(gate_repo(t), ".github", "workflows", "sha-pinned-actions.yml"))
+	hostile := gate_workflowDir(t, "name: hostile\non: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: attacker/evil-action@main\n")
+	out, errOut, code = gate_exec(t, hostile, "bash", "-c", shaBlock)
+	if code == 0 {
+		t.Fatalf("sha-pin scan accepted a dash-form unpinned action:\n%s", out)
+	}
+	if !strings.Contains(out, "unpinned action") {
+		t.Fatalf("sha-pin scan did not name the unpinned action: stdout:\n%s\nstderr:\n%s", out, errOut)
+	}
+
+	emptyWF := gate_workflowDir(t, "")
+	out, _, code = gate_exec(t, emptyWF, "bash", "-c", shaBlock)
+	if code == 0 {
+		t.Fatalf("sha-pin scan passed with zero workflow files:\n%s", out)
+	}
+	if !strings.Contains(out, "no workflow files inspected") {
+		t.Fatalf("sha-pin scan did not demand a file floor: stdout:\n%s", out)
+	}
+
+	pinned := gate_workflowDir(t, "name: pinned\non: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6\n")
+	out, errOut, code = gate_exec(t, pinned, "bash", "-c", shaBlock)
+	if code != 0 {
+		t.Fatalf("sha-pin scan rejected a pinned dash-form action: stdout:\n%s\nstderr:\n%s", out, errOut)
+	}
+	if !strings.Contains(out, "all actions pinned") {
+		t.Fatalf("sha-pin scan lost its success line:\n%s", out)
+	}
+
+	secBlock := gate_runBlock(t, filepath.Join(gate_repo(t), ".github", "workflows", "secret-scanning-push-protection.yml"))
+	out, errOut, code = gate_exec(t, t.TempDir(), "bash", "-c", secBlock)
+	if code == 0 {
+		t.Fatalf("secret scan passed with no tracked files:\n%s", out)
+	}
+	if !strings.Contains(out, "no tracked files scanned") {
+		t.Fatalf("secret scan did not demand a file floor: stdout:\n%s\nstderr:\n%s", out, errOut)
+	}
+
+	// verify.sh must refuse to run when a tool it counts with is absent.
+	out, errOut, code = gate_execEnv(t, gate_repo(t), []string{"PATH=" + t.TempDir()}, "bash", filepath.Join(gate_repo(t), "scripts", "verify.sh"))
+	if code == 0 {
+		t.Fatalf("verify.sh ran without go/gofmt/grep on PATH:\n%s", out)
+	}
+	if !strings.Contains(errOut, "verify: missing required tool: go") {
+		t.Fatalf("verify.sh did not name the missing tool: stderr:\n%s", errOut)
+	}
+	if !strings.Contains(out, "EXIT=1") {
+		t.Fatalf("verify.sh lost its EXIT verdict line: stdout:\n%s", out)
 	}
 }
 

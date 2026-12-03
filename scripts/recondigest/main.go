@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 )
 
 type recon struct {
@@ -47,7 +48,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "recondigest: report has no target.file_sha256")
 		return 1
 	}
+	// An empty kind would print a metadata line that states nothing.
+	kind := strings.TrimSpace(r.Kind)
+	if kind == "" {
+		fmt.Fprintln(stderr, "recondigest: report has no kind")
+		return 1
+	}
 	fmt.Fprintln(stdout, "lrecon digest:", digest)
-	fmt.Fprintln(stdout, "lrecon kind:", r.Kind)
+	fmt.Fprintln(stdout, "lrecon kind:", kind)
 	return 0
 }

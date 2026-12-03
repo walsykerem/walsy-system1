@@ -170,16 +170,17 @@ func TestGapScriptRunRejections(t *testing.T) {
 		wantErr                               string
 	}{
 		{"tag absent from changelog", "# 2.0.0", "a", "k", good, 200, 0.8, "absent from CHANGELOG"},
-		{"no approver", "0.1.0", "", "k", good, 200, 0.8, "approval requires both"},
-		{"no key", "0.1.0", "a", "", good, 200, 0.8, "no System One key"},
-		{"http error", "0.1.0", "a", "k", "", 503, 0.8, "System One status 503"},
-		{"no final answer", "0.1.0", "a", "k", `{"answers":{}}`, 200, 0.8, "no final answer"},
-		{"bad label", "0.1.0", "a", "k", `{"model":"clef","answers":{"final":{"type":"choice","choice":"hold","confidence":0.99}}}`, 200, 0.8, "not complete"},
-		{"low confidence", "0.1.0", "a", "k", `{"model":"clef","answers":{"final":{"type":"choice","choice":"complete","confidence":0.5}}}`, 200, 0.8, "not complete"},
-		{"boundary passes", "0.1.0", "a", "k", `{"model":"clef","answers":{"final":{"type":"choice","choice":"complete","confidence":0.8}}}`, 200, 0.8, ""},
+		{"tag only in changelog body", "# Changelog\n\n0.1.0 mentioned in prose\n", "a", "k", good, 200, 0.8, "absent from CHANGELOG"},
+		{"no approver", "## 0.1.0", "", "k", good, 200, 0.8, "approval requires both"},
+		{"no key", "## 0.1.0", "a", "", good, 200, 0.8, "no System One key"},
+		{"http error", "## 0.1.0", "a", "k", "", 503, 0.8, "System One status 503"},
+		{"no final answer", "## 0.1.0", "a", "k", `{"answers":{}}`, 200, 0.8, "no final answer"},
+		{"bad label", "## 0.1.0", "a", "k", `{"model":"clef","answers":{"final":{"type":"choice","choice":"hold","confidence":0.99}}}`, 200, 0.8, "not complete"},
+		{"low confidence", "## 0.1.0", "a", "k", `{"model":"clef","answers":{"final":{"type":"choice","choice":"complete","confidence":0.5}}}`, 200, 0.8, "not complete"},
+		{"boundary passes", "## 0.1.0", "a", "k", `{"model":"clef","answers":{"final":{"type":"choice","choice":"complete","confidence":0.8}}}`, 200, 0.8, ""},
 		// A threshold below the range would accept 0.0-confidence as complete.
-		{"threshold below zero", "0.1.0", "a", "k", good, 200, -1, "threshold"},
-		{"threshold above one", "0.1.0", "a", "k", good, 200, 1.5, "threshold"},
+		{"threshold below zero", "## 0.1.0", "a", "k", good, 200, -1, "threshold"},
+		{"threshold above one", "## 0.1.0", "a", "k", good, 200, 1.5, "threshold"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

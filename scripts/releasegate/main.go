@@ -257,6 +257,13 @@ func transcriptVerdict(body string) error {
 	for _, s := range skips {
 		skipped[s[1]] = true
 	}
+	for _, s := range skips {
+		// verify.sh prints a SKIP line only for its two opt-in stages; a
+		// transcript claiming any other stage was skipped is fabricated.
+		if s[1] != "5" && s[1] != "9" {
+			return fmt.Errorf("SKIP %s/10: verify.sh only skips stages 5 and 9", s[1])
+		}
+	}
 	for _, n := range listed {
 		if !skipped[n] {
 			return fmt.Errorf("verdict lists skipped stage %s but no SKIP %s/10 line recorded it", n, n)
@@ -341,6 +348,21 @@ func manifestDigest(root string) string {
 	return file.Target.FileSHA256
 }
 
+// changelogHasHeading requires the tag to start a Markdown heading line, so a
+// release tag merely mentioned in prose cannot satisfy the gate.
+func changelogHasHeading(changelog, version string) bool {
+	for _, line := range strings.Split(changelog, "\n") {
+		if !strings.HasPrefix(line, "#") {
+			continue
+		}
+		rest := strings.TrimSpace(strings.TrimLeft(line, "#"))
+		if rest == version || strings.HasPrefix(rest, version+" ") {
+			return true
+		}
+	}
+	return false
+}
+
 func run(thr float64) error {
 	// A threshold outside (0,1] would accept a 0.0-confidence answer as complete;
 	// NaN fails the comparison too, so the range check is the guard.
@@ -371,7 +393,7 @@ func run(thr float64) error {
 	if err != nil {
 		return err
 	}
-	if !strings.Contains(string(changelog), version) {
+	if !changelogHasHeading(string(changelog), version) {
 		return fmt.Errorf("release.tag %q absent from CHANGELOG.md", version)
 	}
 

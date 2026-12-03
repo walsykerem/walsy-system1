@@ -17,8 +17,6 @@ func TestGapScriptDigestFallbacksAndOutput(t *testing.T) {
 	}{
 		{"file sha wins over metadata digest", `{"digest":"sha-main","target":{"file_sha256":"sha-file"},"uuid":"u","kind":"macho"}`,
 			"lrecon digest: sha-file\nlrecon kind: macho\n"},
-		{"empty kind still printed", `{"uuid":"u","target":{"file_sha256":"sha-file"}}`,
-			"lrecon digest: sha-file\nlrecon kind: \n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -63,6 +61,23 @@ func TestGapScriptDigestFallbacksAndOutput(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("empty kind rejected", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), "report.json")
+		if err := os.WriteFile(p, []byte(`{"uuid":"u","target":{"file_sha256":"sha-file"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out, errOut bytes.Buffer
+		if code := run([]string{p}, &out, &errOut); code == 0 {
+			t.Fatal("exit = 0, want non-zero without a kind")
+		}
+		if strings.Contains(out.String(), "lrecon kind:") {
+			t.Fatalf("stdout = %q, want no kind line", out.String())
+		}
+		if !strings.Contains(errOut.String(), "no kind") {
+			t.Fatalf("stderr = %q, want no-kind error", errOut.String())
+		}
+	})
 }
 
 // A wrong argument count must be a usage error, not a read of a random path.

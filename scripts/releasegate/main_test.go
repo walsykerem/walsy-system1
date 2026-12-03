@@ -249,6 +249,34 @@ func TestCheckEvidenceRejectsStaleTranscript(t *testing.T) {
 			t.Fatalf("checkEvidence(unrecorded skip) = %v, want no SKIP line refusal", err)
 		}
 	})
+
+	// verify.sh prints a SKIP line only for its opt-in stages 5 and 9; a
+	// transcript that fabricates nine skipped stages must not add up to a pass.
+	t.Run("verdict claims stages verify.sh cannot skip", func(t *testing.T) {
+		root := t.TempDir()
+		writeEvidence(t, root)
+		var b strings.Builder
+		b.WriteString("app test functions: 0\nlrecon digest: " + fixtureDigest + "\n")
+		var listed []string
+		for i := 1; i <= 9; i++ {
+			fmt.Fprintf(&b, "SKIP %d/10: fabricated\n", i)
+			listed = append(listed, strconv.Itoa(i))
+		}
+		b.WriteString("PASS 1/10, skipped: " + strings.Join(listed, " ") + "\nEXIT=0\n")
+		k12(t, root, b.String())
+		if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "only skips stages 5 and 9") {
+			t.Fatalf("checkEvidence(fabricated skips) = %v, want opt-in-stage refusal", err)
+		}
+	})
+
+	t.Run("single opt-in skip accepted", func(t *testing.T) {
+		root := t.TempDir()
+		writeEvidence(t, root)
+		k12(t, root, "app test functions: 0\nlrecon digest: "+fixtureDigest+"\nSKIP 9/10: M1 approval pending\nPASS 9/10, skipped: 9\nEXIT=0\n")
+		if err := checkEvidence(root); err != nil {
+			t.Fatalf("checkEvidence(opt-in skip) = %v", err)
+		}
+	})
 }
 
 // TestCheckEvidenceRejectsSummaries proves a file that carries the anchors

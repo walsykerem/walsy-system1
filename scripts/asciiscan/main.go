@@ -37,6 +37,12 @@ func run(files []string, stdout, stderr io.Writer) int {
 			bad = true
 			continue
 		}
+		// An empty file carries no ASCII, so it cannot be "clean" evidence.
+		if info.Size() == 0 {
+			fmt.Fprintf(stderr, "asciiscan: %s: empty file\n", path)
+			bad = true
+			continue
+		}
 		b, err := os.ReadFile(path)
 		if err != nil {
 			fmt.Fprintf(stderr, "non-ascii: %s: %v\n", path, err)

@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
-
 # The verdict line is printed by this script, not by the caller: the release
 # gate refuses a transcript whose EXIT line it cannot check.
 trap 'echo "EXIT=$?"' EXIT
+
+# Stage 4 counts grep output; a missing tool would turn that count into an
+# error that reads as "0 test functions" while the script carries on.
+for t in go gofmt grep wc tr; do
+  command -v "$t" >/dev/null 2>&1 || { echo "verify: missing required tool: $t" >&2; exit 1; }
+done
+
+cd "$(dirname "$0")/.."
 
 skipped=""
 
