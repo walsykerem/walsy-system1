@@ -126,6 +126,9 @@ func TestSimN28SOGuardAndLatency(t *testing.T) {
 		if got := atomic.LoadInt32(&hits); got != 2 {
 			t.Fatalf("open breaker leaked %d posts", got-2)
 		}
+		if !gateAuditHas(t, os.Getenv("HOME"), "so-guard-open", "fail-open") {
+			t.Fatal("breaker fail-open left no gate audit row naming so-guard-open")
+		}
 
 		time.Sleep(40 * time.Millisecond) // cooldown permits one half-open probe
 		if d := askSO("classify this"); d.Choice != "yes" {
@@ -159,6 +162,9 @@ func TestSimN28SOGuardAndLatency(t *testing.T) {
 		}
 		if got := atomic.LoadInt32(&hits); got != 0 {
 			t.Fatalf("empty budget leaked %d SO posts", got)
+		}
+		if !gateAuditHas(t, os.Getenv("HOME"), "so-guard-open", "fail-open") {
+			t.Fatal("budget fail-open left no gate audit row naming so-guard-open")
 		}
 	})
 

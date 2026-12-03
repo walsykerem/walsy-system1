@@ -422,12 +422,15 @@ func TestUxsServeUnixDeadlineArmedAfterSlot(t *testing.T) {
 	}
 
 	// Park one extra client behind the full cap, then free one slot.
+	// queueSlack bounds how far the served conn's budget may fall short of the
+	// full read timeout; parking past it catches a clock spent while queued.
+	const queueSlack = time.Second
 	parked, err := net.Dial("unix", path)
 	if err != nil {
 		t.Fatalf("parked dial: %v", err)
 	}
 	defer parked.Close()
-	time.Sleep(2 * time.Second) // park longer than the 1s tolerance below
+	time.Sleep(queueSlack + 100*time.Millisecond)
 	held[0].Close()
 	held = held[1:]
 
@@ -447,7 +450,7 @@ func TestUxsServeUnixDeadlineArmedAfterSlot(t *testing.T) {
 			parkedConn.mu.Unlock()
 			if !dd.IsZero() {
 				remaining := time.Until(dd)
-				if remaining < httpReadTimeout-time.Second {
+				if remaining < httpReadTimeout-queueSlack {
 					t.Fatalf("deadline after queueing = %v remaining, want ~%v (clock spent while waiting for a slot)",
 						remaining, httpReadTimeout)
 				}

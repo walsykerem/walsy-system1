@@ -12,6 +12,26 @@ import (
 	"time"
 )
 
+// gateAuditHas reports whether HOME's routerAudit JSONL holds a gate row with
+// the given reason and status, so a fail-open trace is named, not inferred.
+func gateAuditHas(t *testing.T, home, reason, status string) bool {
+	t.Helper()
+	raw := w19ReadAudit(t, home)
+	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+		if line == "" {
+			continue
+		}
+		var row map[string]string
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			t.Fatalf("audit row %q: %v", line, err)
+		}
+		if row["event"] == "gate" && row["reason"] == reason && row["status"] == status {
+			return true
+		}
+	}
+	return false
+}
+
 func TestAskSOFailurePassthrough(t *testing.T) {
 	routerReset()
 	t.Cleanup(routerReset)

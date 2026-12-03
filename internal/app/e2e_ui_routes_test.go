@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // uir_ helpers: this file owns /ui/* route end-to-end tests only.
@@ -757,6 +758,19 @@ func TestUirOversizedAndMissingFormsNeverPanic(t *testing.T) {
 
 // --- home, logs, build target, degraded state ---------------------------
 
+// uirHoldBuildSlot takes the production single-slot guard with a bounded wait,
+// so a token leaked by an earlier failing test names itself instead of hanging
+// the whole package with no diagnostic.
+func uirHoldBuildSlot(t *testing.T) {
+	t.Helper()
+	select {
+	case buildSlot <- struct{}{}:
+		t.Cleanup(func() { <-buildSlot })
+	case <-time.After(2 * time.Second):
+		t.Fatalf("build slot held 2s")
+	}
+}
+
 func TestUirHomeLogsAndBuildTarget(t *testing.T) {
 	h, home := uirHandler(t)
 	body := uirPage(t, uirGet(t, h, "/"), "Providers")
@@ -782,8 +796,7 @@ func TestUirHomeLogsAndBuildTarget(t *testing.T) {
 	}
 
 	// A second build while one is running is refused, not queued.
-	buildSlot <- struct{}{}
-	defer func() { <-buildSlot }()
+	uirHoldBuildSlot(t)
 	if body := uirPage(t, uirForm(t, h, "/ui/build", url.Values{}), "BUILD ALREADY RUNNING"); strings.Contains(body, "BUILD OK") {
 		t.Fatal("second build must not run")
 	}
