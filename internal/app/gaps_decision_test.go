@@ -41,6 +41,10 @@ func TestGapDecisionHoldActiveGenerationBoundary(t *testing.T) {
 }
 
 func TestGapDecisionEnforcingGateMalformedFrame(t *testing.T) {
+	// Documented contract: an undecodable frame fails open only in advisory
+	// mode (enforcing denies it with -32700). Pin advisory so the assertion is
+	// not silently mode-dependent; soMode() reads the env on every call.
+	t.Setenv("WALSY_SO_MODE", "advisory")
 	d := &decisionBridge{}
 	out, blocked := d.enforcingGate([]byte("not json"))
 	if out != nil || blocked {
