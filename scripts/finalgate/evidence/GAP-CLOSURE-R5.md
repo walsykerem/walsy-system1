@@ -35,8 +35,8 @@ taken on them with the weakness stated here.
 - **G2** `internal/app/router_policy.go:138` `routerMaxRefills = 8`; `routerBudgetReset`
   (:143) stops refilling once the counter reaches it, so looping `initialize`
   cannot refill forever. Test `TestRouterBudgetRefillsAreBounded`. Claim K20 0.8798.
-- **G5** `internal/app/transport_unix.go:119` `unixMaxConns = 64` bounds concurrent served
-  connections (semaphore :125, `TestServeUnixConcurrencyCap`); `internal/app/decision_bridge.go:1157`
+- **G5** `internal/app/transport_unix.go:123` `unixMaxConns = 64` bounds concurrent served
+  connections (semaphore :129, `TestServeUnixConcurrencyCap`); `internal/app/decision_bridge.go:1157`
   `maxStdioFrame` bounds one stdin frame via `readFrame` (:1165) returning
   `errFrameTooLarge` (:1161, `TestToolsServerRejectsOversizedFrame`); `internal/app/transport_http.go:196`
   `requestID` echoes the caller's id on an upstream failure instead of `id:null`
