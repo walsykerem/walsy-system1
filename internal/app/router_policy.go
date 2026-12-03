@@ -74,6 +74,10 @@ var routerAuditKeys = map[string]bool{
 
 // routerReset clears per-process counters. Tests call it between cases.
 func routerReset() {
+	// Advisory SO work outlives the HTTP reply by design (transport_http.go),
+	// so drain it before clearing policy state: a late routerRecord would
+	// otherwise close a breaker the next test just opened.
+	advisoryWG.Wait()
 	routerMu.Lock()
 	defer routerMu.Unlock()
 	routerState = routerPolicy{}

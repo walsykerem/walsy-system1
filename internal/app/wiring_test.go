@@ -224,6 +224,25 @@ func TestEnforcingBadJSONFailsOpen(t *testing.T) {
 	if !bytes.Equal(toServer.Bytes(), req) {
 		t.Fatalf("frame not forwarded: %q", toServer.Bytes())
 	}
+
+	// FA11: an explicit no-answer is a typed abstain of its own. In enforcing
+	// mode it must refuse with its own so-noul steer and reason; reading it as an
+	// outage (so-degraded) or as bad JSON (forwarded) is a different contract.
+	t.Run("explicit no-answer refuses with its own reason", func(t *testing.T) {
+		enforcingSO(t, `{"answers":{"gate":{"type":"choice","noul":true,"confidence":0.9}}}`, nil)
+		req := []byte(`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"tool-noul",` + explicitCaps + `}}` + "\n")
+		var toServer, toClient bytes.Buffer
+		bridgeStdio(bytes.NewReader(req), &toClient, &toServer, bytes.NewReader(nil))
+		if toServer.Len() != 0 {
+			t.Fatalf("no-answer abstain reached upstream: %q", toServer.Bytes())
+		}
+		if got := healthFingerprint()["last_decision_reason"]; got != "so-noul" {
+			t.Fatalf("no-answer reason = %v, want so-noul", got)
+		}
+		if !bytes.Contains(toClient.Bytes(), []byte("no label at all")) {
+			t.Fatalf("no-answer refusal lost its steer: %q", toClient.Bytes())
+		}
+	})
 }
 
 // Distinct frames get distinct decisions: the one-shot latch is gone.

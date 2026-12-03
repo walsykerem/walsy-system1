@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -188,6 +189,12 @@ func TestBuildSlotRejectsConcurrentBuild(t *testing.T) {
 	}
 	dir := t.TempDir()
 	done := make(chan struct{})
+	// The stub blocks holding the global buildSlot, so every exit path must
+	// release it: a t.Fatalf below would otherwise leave the slot taken and
+	// hang the next build test instead of reporting this failure.
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
 	go func() {
 		defer close(done)
 		handleUIBuild(httptest.NewRecorder(), dashRequest(http.MethodPost, "/ui/build", nil), dir)
@@ -199,7 +206,7 @@ func TestBuildSlotRejectsConcurrentBuild(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "BUILD ALREADY RUNNING") {
 		t.Fatalf("second build body = %q", rec.Body.String())
 	}
-	close(release)
+	unblock()
 	<-done
 }
 
