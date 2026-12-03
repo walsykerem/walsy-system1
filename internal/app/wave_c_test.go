@@ -185,8 +185,8 @@ func TestSkipReceiptNamesLayer0(t *testing.T) {
 		t.Fatal("a real SO admit was not receipt-worthy")
 	}
 
-	// M4: a relayed pass must chain as pass, a refusal as deny — never every
-	// non-admit as a deny.
+	// M4: a relayed pass chains as pass, a refusal as deny; every non-admit
+	// is never chained as a deny.
 	d = &decisionBridge{chain: &receiptChain{}}
 	d.emitReceiptDetailed(passResult("so-degraded", true), "tools/call", "read_file",
 		receiptDetails{Force: true})
