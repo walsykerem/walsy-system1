@@ -3,6 +3,8 @@
 ## YAPILACAKLAR — tek kontrol listesi (System One onaylı; G = m00559 hayatta kalma; H = m01041 router kullanımı)
 
 > Bu liste planın tamamının özetidir. Uygulamada **hiçbir madde atlanmaz**; her madde aşağıda bir bölümde ayrıntılı. `SKIP` maddeleri bilinçli olarak yapılmaz — geri gelmez.
+>
+> Tarihsel not: bu plandaki `SYSTEMONE_ROUTE_URL`, `NINE_ROUTER_LOG` ve "config dosyasi yok" ifadeleri tasarim zamanina aittir. Uygulanan kodda (`internal/app/gate.go:58`, `state.go:646-662`) SO endpoint'i `WALSY_SO_ENDPOINT` / `WALSY_SO_ENDPOINTS` secer; mod `WALSY_SO_MODE` ya da `~/.walsy-system1/config.txt` icindeki `so_mode` ile secilir; audit log `~/.walsy-system1/audit.jsonl` dosyasindadir.
 
 **A. Çekirdek / mimari (§0, §1d)**
 1. Tek statik Go binary: `CGO_ENABLED=0`, stdlib only, harici dep yok. Config dosyası yok → `os.Getenv("SYSTEMONE_ROUTE_URL")`, `os.Getenv("NINE_ROUTER_LOG")`. Dağıtım `go install`/brew/tek indirme; client'a özel kod yok, sadece adres değişir.
@@ -307,7 +309,7 @@ walsy-system1/
   provider_test.go            # 9 baked / +1 satır / restart sonrası pin yok→config sırası / symlink reddi / rotation (§1e)
 ```
 
-**Kaldırıldı (global pivot, m00377):** `plugin.ts`, `package.json`, `config.json`, `.env`, `com.kerem.routerd.plist` — 9router/opencode'a özel dağıtım katmanı yok. Config = `os.Getenv("SYSTEMONE_ROUTE_URL")`, `os.Getenv("NINE_ROUTER_LOG")`. Dağıtım = `go install` / brew / tek dosya indir; servis yönetimi client'ın kendi mekanizması (launchd/systemd isteğe bağlı). Ayrıca yok: `router.py`, `guard.py`, `memory.py`, `proxy.py/.mjs`, `prefilter.mjs`, `approval.mjs`, Rust `reflexd` entegrasyonu, `semanticCacheEntries` katmanı.
+**Kaldırıldı (global pivot, m00377):** `plugin.ts`, `package.json`, `config.json`, `.env`, `com.kerem.routerd.plist` — 9router/opencode'a özel dağıtım katmanı yok. Not: kök `package.json` sonradan (6a923e6) yalnızca npm ad rezervasyonu olarak geri geldi; derleme/çalışma yolu değil. Config = `os.Getenv("SYSTEMONE_ROUTE_URL")`, `os.Getenv("NINE_ROUTER_LOG")`. Dağıtım = `go install` / brew / tek dosya indir; servis yönetimi client'ın kendi mekanizması (launchd/systemd isteğe bağlı). Ayrıca yok: `router.py`, `guard.py`, `memory.py`, `proxy.py/.mjs`, `prefilter.mjs`, `approval.mjs`, Rust `reflexd` entegrasyonu, `semanticCacheEntries` katmanı.
 
 ## 6. Uygulama sırası (kod yazmadan önce ölç)
 

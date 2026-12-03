@@ -22,11 +22,14 @@ frame should proceed. All listeners are loopback-only (`stdio`, unix socket,
 - Secret handling: provider keys are read from environment variables
   (`EVREN_API_KEY`, `COMMANDCODE_API_KEY`); the provider registry stores env var
   *names*, never key values. Relay state lives under `~/.walsy-system1/` (dir
-  `0700`, files `0600`, any other mode is rejected on read), and receipts and
+  `0700`, files `0600`; state, key and registry reads reject symlinks, non-regular
+  files and any other mode), and receipts and
   audit rows are redacted so key values, prompts and raw SO answers are never
   persisted or rendered.
 - Supply chain of the checked-in artifact: the digest recorded in
-  `walsy-system1.digest.json` and the `decision_items.json` signature.
+  `walsy-system1.digest.json` and the `decision_items.json` sha256 checksum
+  (`decision_items.json.sha256.sig`, checked with `sha256sum -c` (or `shasum -a 256 -c`); the `.sig`
+  suffix is a name, not a signature).
 
 Out of scope: the System One model service itself, third-party MCP servers this
 relay forwards to, and anything reachable only by editing files the user already

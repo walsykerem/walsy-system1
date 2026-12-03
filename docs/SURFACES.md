@@ -30,11 +30,13 @@ real-browser agent (F, Chrome on an isolated :8794 instance), then re-checked by
     `KEY REJECTED` (401/403), `ENDPOINT RESPONDED` (any other status),
     `ENDPOINT UNREACHABLE`, `ENDPOINT INVALID`, `STATE UNAVAILABLE`,
     `INVALID KEY` (bad key index)
-  - sheet `TEST` → `POST /api/keytest`: `WINNER <model>` (2xx), `INVALID KEY` (401),
+  - sheet `TEST` → `POST /api/keytest`: `WINNER <model>` (200), `INVALID KEY` (401),
     `FORBIDDEN` (403), `MODEL NOT FOUND` (404), `RATE LIMITED` (429),
     `BAD REQUEST` (400/422), `SERVER ERROR` (5xx), `ENDPOINT UNREACHABLE`,
-    `ENDPOINT RESPONDED` (other), `NO MODEL CONFIGURED`; a 403/404 answer retries
-    the next model of the provider
+    `ENDPOINT RESPONDED` (other), `NO MODEL CONFIGURED`, `NO KEY STORED`,
+    `STATE UNAVAILABLE`. It probes one selected model with each stored key:
+    401/403 on a key retries the next stored key, 429 backs off and retries the
+    same key, any other non-200 ends the run (a 404 does not retry another model)
 - B2 `REMOVE` — PASS
 - B3 `ADD KEY` — PASS (duplicate → `KEY ALREADY SAVED`, 8-key cap → `KEY LIMIT REACHED`, unknown provider → `INVALID PROVIDER`, no orphan file)
 - B4 `CLEAR ALL KEYS` — PASS (idempotent)
@@ -64,12 +66,12 @@ real-browser agent (F, Chrome on an isolated :8794 instance), then re-checked by
 ## E — Infrastructure / global
 
 - E1 `GET /` — PASS · E2 `GET /style.css` — PASS · E3 `GET /favicon.ico` — PASS (204) · E4 `GET /api/health` — PASS
-- E5 unknown route — PASS (404 JSON)
-- E6 method and `sameOrigin` guards — PASS (dashboard answers 400 `method or origin not allowed` for both wrong method and cross-origin; the MCP HTTP transport answers 405 wrong method / 403 cross-origin / 400 malformed)
+- E5 unknown route — PASS (JSON 404 for a JSON `Accept`; a browser `Accept` gets the styled HTML 404 page)
+- E6 method and `sameOrigin` guards — PASS (dashboard answers 400 `method or origin not allowed` (`origin not allowed` / `method not allowed` on the split-guard routes) for wrong method or cross-origin; the MCP HTTP transport answers 405 wrong method / 403 cross-origin / 400 malformed)
 - E7 loopback `Host` guard — PASS
 - E8 `Cache-Control: no-store` — PASS (documents, assets, JSON)
 - E9 hash navigation — PASS (back button restores closed state; combo POSTs return to `/` without the hash, accepted)
-- E10 MCP `-transport tools` — PASS (`system1_status`, `system1_audit`)
+- E10 MCP `-transport tools` — PASS (`system1_status`, `system1_audit`, `system1_decide`)
 
 ## F — Logs and prompts (shipped; source-checked, not live-verified in round 9)
 
@@ -87,11 +89,11 @@ real-browser agent (F, Chrome on an isolated :8794 instance), then re-checked by
 ## Fixes applied after the audits
 
 1. Success and failure toasts render with distinct classes (`toast-ok` / `toast-error`).
-2. A sheet's success message is now forwarded with the parent refresh (`walsy-refresh|<msg>`), so `KEY ADDED`, `MODEL ADDED`, `ENDPOINT SAVED` show on the home page instead of dying with the iframe; refusals and key tests still stay inside the sheet.
+2. A sheet's success message is now forwarded with the parent refresh (`walsy-refresh|<msg>`), so `KEY ADDED`, `MODEL ADDED`, `ENDPOINT SAVED` show on the home page instead of dying with the iframe; refusals and key tests still stay inside the sheet. The PROMPTS sheet is the exception: its `PROMPT SAVED` toast stays in-sheet.
 3. `Escape` sets `#providers` instead of reloading the document.
 4. Add Model filters while typing (one `input` listener; duplicate copies of that listener and of the provider-match logic removed).
 5. Dead `POST /ui/providers/sheet` route removed; JSON errors keep their status; `no-store` on JSON.
-6. Focus moves to the open sheet's close control (`aria-modal` on all three dialogs, duplicate `.sheet-note` rule and dead CSS removed).
+6. Focus moves to the open sheet's close control (`aria-modal` on all five dialogs, duplicate `.sheet-note` rule and dead CSS removed).
 7. Dead provider `Demo`/`Message` plumbing removed (`ROUND5-AUDIT.md:43`, B1); no test asserts those fields.
 
 Re-checked in a real Chrome on the rebuilt binary (throwaway HOME, isolated port):
