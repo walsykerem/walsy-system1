@@ -116,6 +116,22 @@ func TestRouterAuditRedaction(t *testing.T) {
 	if err != nil || st.Mode().Perm() != 0600 {
 		t.Fatalf("audit mode = %v err = %v", st, err)
 	}
+
+	// A symlink swapped at the audit path must not receive the append.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(os.Getenv("HOME"), routerDir, "audit-target")
+	if err := os.WriteFile(target, []byte("foreign"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+	routerAudit("call", "tool", "read_file", "status", "OK")
+	if raw, err := os.ReadFile(target); err != nil || string(raw) != "foreign" {
+		t.Fatalf("audit followed symlink: %q err=%v", raw, err)
+	}
 }
 
 // The env contract is the only way an operator sets the retry budget, and the

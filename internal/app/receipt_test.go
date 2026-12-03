@@ -78,6 +78,54 @@ func TestLoadReceiptChainAcceptsInitialEmptyStore(t *testing.T) {
 	if _, err := (&receiptChain{}).appendReceipt(receipt{Event: "test"}); err == nil {
 		t.Fatal("append must refuse a symlinked store, not follow it")
 	}
+
+	// A symlinked store holding a valid chain must not be read through.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&receiptChain{}).appendReceipt(receipt{Event: "test"}); err != nil {
+		t.Fatalf("append valid chain: %v", err)
+	}
+	valid, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	validTarget := filepath.Join(filepath.Dir(path), "valid-target")
+	if err := os.WriteFile(validTarget, valid, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(validTarget, path); err != nil {
+		t.Fatal(err)
+	}
+	if loadReceiptChain() != nil {
+		t.Fatal("valid symlinked store must not load through")
+	}
+	if raw, err := os.ReadFile(validTarget); err != nil || string(raw) != string(valid) {
+		t.Fatalf("valid symlink target changed: %q err=%v", raw, err)
+	}
+
+	// A populated store with no newline and an unverifiable line has no
+	// complete prefix to keep; it must fail closed byte-identical, not truncate.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	before := []byte(`{"broken":true` + "\x00\x01")
+	if err := os.WriteFile(path, before, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if loadReceiptChain() != nil {
+		t.Fatal("unverifiable populated store must fail closed")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Fatalf("unverifiable populated store was truncated: %q", after)
+	}
 }
 
 // A tail dropped or rewritten at a line boundary still parses as a shorter,

@@ -176,9 +176,9 @@ func TestGapTransportUnixStaleSocketReplaced(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ul, ok := l.(*net.UnixListener)
+	ul, ok := l.(interface{ SetUnlinkOnClose(bool) })
 	if !ok {
-		t.Fatalf("listenUnix returned %T, want *net.UnixListener", l)
+		t.Fatalf("listenUnix returned %T, want a unix listener", l)
 	}
 	ul.SetUnlinkOnClose(false)
 	if err := l.Close(); err != nil {
@@ -192,9 +192,55 @@ func TestGapTransportUnixStaleSocketReplaced(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stale socket was not replaced: %v", err)
 	}
-	defer l2.Close()
 	if l2.Addr().String() != path {
 		t.Fatalf("replacement listener addr = %q, want %q", l2.Addr(), path)
+	}
+	if err := l2.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// A live owner holds the lock even when its full backlog makes a probe
+	// refuse. A second listen must refuse without touching the planted socket.
+	l3, err := listenUnix(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ul3, ok := l3.(interface{ SetUnlinkOnClose(bool) })
+	if !ok {
+		t.Fatalf("listenUnix returned %T, want a unix listener", l3)
+	}
+	ul3.SetUnlinkOnClose(false)
+	if err := l3.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockPath := path + ".lock"
+	held, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(held.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := listenUnix(path); err == nil || !strings.Contains(err.Error(), lockPath) {
+		t.Fatalf("held lock was not named: %v", err)
+	}
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("locked socket file removed: %v", err)
+	}
+	if !os.SameFile(before, after) {
+		t.Fatal("held lock let the socket inode change")
+	}
+	if err := syscall.Flock(int(held.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	_ = held.Close()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
 	}
 }
 

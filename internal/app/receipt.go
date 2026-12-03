@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -204,7 +205,7 @@ func loadReceiptChainLocked() *receiptChain {
 	if err != nil {
 		return nil
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := readReceiptStore(path)
 	if err != nil {
 		if os.IsNotExist(err) && !populated {
 			return &receiptChain{}
@@ -223,6 +224,11 @@ func loadReceiptChainLocked() *receiptChain {
 			return c
 		}
 		cut := bytes.LastIndexByte(raw, '\n') + 1
+		if cut == 0 {
+			// A populated store with no newline proves nothing, and truncating
+			// it to zero would destroy the evidence: fail closed, bytes intact.
+			return nil
+		}
 		// O_NOFOLLOW: a symlink planted at the store path must not turn a torn
 		// tail repair into a truncate of some other same-uid file.
 		f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NOFOLLOW, 0600)
@@ -239,6 +245,24 @@ func loadReceiptChainLocked() *receiptChain {
 		raw = raw[:cut]
 	}
 	return verifyReceiptChain(raw, populated)
+}
+
+// readReceiptStore opens the store without following a symlink and proves the
+// opened inode is a regular file before reading it.
+func readReceiptStore(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, errReceiptUnsafeFile
+	}
+	return io.ReadAll(f)
 }
 
 // verifyReceiptChain parses and hash-chains raw under the caller's lock. raw may

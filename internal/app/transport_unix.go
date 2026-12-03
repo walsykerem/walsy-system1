@@ -3,17 +3,75 @@ package app
 import (
 	"bufio"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 )
 
+// lockUnixSocket takes the exclusive, non-blocking owner lock for path. The
+// flock lives as long as the returned file, so a second daemon at the same
+// socket path fails with an error naming the live owner instead of racing it.
+func lockUnixSocket(path string) (*os.File, error) {
+	lockPath := path + ".lock"
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		owner, _ := io.ReadAll(f)
+		_ = f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			msg := "socket lock held by a live daemon"
+			if pid := strings.TrimSpace(string(owner)); pid != "" {
+				msg += " (pid " + pid + ")"
+			}
+			return nil, fmt.Errorf("%s: %s", msg, lockPath)
+		}
+		return nil, err
+	}
+	_, _ = f.Seek(0, io.SeekStart)
+	_ = f.Truncate(0)
+	_, _ = f.WriteString(strconv.Itoa(os.Getpid()))
+	return f, nil
+}
+
+// lockedUnixListener releases the socket-owner lock alongside the listener.
+type lockedUnixListener struct {
+	*net.UnixListener
+	lock *os.File
+}
+
+// Close closes the socket and releases the owner lock so the next daemon can
+// bind the same path.
+func (l *lockedUnixListener) Close() error {
+	err := l.UnixListener.Close()
+	if lockErr := l.lock.Close(); err == nil {
+		err = lockErr
+	}
+	return err
+}
+
 // listenUnix binds a unix socket with 0600 permissions. It refuses symlinks
-// and live sockets, and removes only a genuinely stale socket file.
+// and live sockets, and removes only a genuinely stale socket file. The owner
+// lock is taken first: while another daemon holds it this refuses without
+// unlinking or binding, because a saturated live backlog can refuse a probe.
 func listenUnix(path string) (net.Listener, error) {
+	lock, err := lockUnixSocket(path)
+	if err != nil {
+		return nil, err
+	}
+	release := false
+	defer func() {
+		if !release {
+			_ = lock.Close()
+		}
+	}()
 	if st, err := os.Lstat(path); err == nil {
 		if st.Mode()&os.ModeSymlink != 0 {
 			return nil, &os.PathError{Op: "listen", Path: path, Err: os.ErrExist}
@@ -46,7 +104,13 @@ func listenUnix(path string) (net.Listener, error) {
 		l.Close()
 		return nil, err
 	}
-	return l, nil
+	ul, ok := l.(*net.UnixListener)
+	if !ok {
+		l.Close()
+		return nil, fmt.Errorf("unix listener type %T", l)
+	}
+	release = true
+	return &lockedUnixListener{UnixListener: ul, lock: lock}, nil
 }
 
 // unixMaxConns caps concurrent served connections, so a burst of accepted

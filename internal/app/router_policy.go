@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -133,8 +134,7 @@ func routerBudgetSpend() (left, max int, spent bool) {
 	return routerState.budgetLeft, routerState.budgetMax, true
 }
 
-// routerMaxRefills bounds how many new sessions may refill the retry budget, so
-// looping initialize cannot make the per-session throttle unbounded.
+// routerMaxRefills bounds new-session refills so looping initialize cannot make the throttle unbounded.
 const routerMaxRefills = 8
 
 // routerBudgetReset refills the budget at its documented boundary: a new MCP
@@ -403,13 +403,22 @@ func routerAudit(event string, kv ...string) {
 		warnAuditUnavailable(err)
 		return
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
+	// O_NOFOLLOW: a symlink swapped in after the Lstat check must not receive
+	// the append, and fstat proves the opened inode is still a regular file.
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
 		warnAuditUnavailable(err)
 		return
 	}
 	defer f.Close()
-	_ = os.Chmod(path, 0600)
+	if st, err := f.Stat(); err != nil {
+		warnAuditUnavailable(err)
+		return
+	} else if !st.Mode().IsRegular() {
+		warnAuditUnavailable(fmt.Errorf("audit path is not a regular file"))
+		return
+	}
+	_ = f.Chmod(0600)
 	if _, err := f.Write(append(line, '\n')); err != nil {
 		warnAuditUnavailable(err)
 	}
