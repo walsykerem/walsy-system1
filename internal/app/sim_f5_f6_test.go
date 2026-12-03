@@ -474,7 +474,7 @@ func TestSimF6(t *testing.T) {
 	upstream := w03_echoUpstream(t)
 	defer upstream.Close()
 
-	home := w03_home(t, "so_mode=advisory\nskip_receipts=true\nadmit_baseline=0.2\ndrift_tolerance=0.1\n")
+	home := w03_home(t, "so_mode=advisory\nadmit_baseline=0.2\ndrift_tolerance=0.1\n")
 	bin := w03_build(t, home, stub.srv.URL)
 	client := &http.Client{Timeout: 5 * time.Second}
 
@@ -586,14 +586,15 @@ func TestSimF6(t *testing.T) {
 	if err != nil || !json.Valid(reply) {
 		t.Fatalf("tools frame: reply=%q err=%v", reply, err)
 	}
-	if lines := w03_receiptLines(t, home); len(lines) != 0 {
-		t.Errorf("skip_receipts=true still wrote %d receipt line(s)", len(lines))
+	if lines := w03_receiptLines(t, home); len(lines) == 0 {
+		t.Errorf("audit chain disabled: tools frame wrote no receipt line")
 	}
+	before := len(w03_receiptLines(t, home))
 	if _, err := tools.roundTrip([]byte(`{"jsonrpc":"2.0","id":2,"method":"ping"}`)); err != nil {
 		t.Fatalf("ping frame: %v", err)
 	}
-	if lines := w03_receiptLines(t, home); len(lines) != 0 {
-		t.Errorf("layer0 frame wrote %d receipt line(s)", len(lines))
+	if after := len(w03_receiptLines(t, home)); after != before {
+		t.Errorf("layer0 frame wrote %d receipt line(s)", after-before)
 	}
 
 	for i := 0; i < 100; i++ {
@@ -608,5 +609,20 @@ func TestSimF6(t *testing.T) {
 		if !strings.Contains(audit, want) {
 			t.Errorf("audit.jsonl missing %s after 100 admits (bytes=%d)", want, len(audit))
 		}
+	}
+
+	// A config key must never be able to disable the audit chain.
+	scratch := t.TempDir()
+	dir := filepath.Join(scratch, ".walsy-system1")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.txt"),
+		[]byte("so_mode=advisory\nskip_receipts=true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", scratch)
+	if err := soConfigSecurityError(); err == nil {
+		t.Fatal("skip_receipts was accepted by the security filter")
 	}
 }

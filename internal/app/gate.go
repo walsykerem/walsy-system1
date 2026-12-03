@@ -32,8 +32,13 @@ var (
 	soEndpointDefaultBase = "https://evren-llmapi.ssyz.org.tr/v1/systemone"
 	soTimeout             = 150 * time.Millisecond
 	soEnforcingTimeout    = 5 * time.Second
-	soClient              = &http.Client{}
+	soClient              = &http.Client{CheckRedirect: refuseRedirect}
 )
+
+// refuseRedirect keeps an approved provider from redirecting the caller's
+// credential (or decision body) to a host the operator never approved. Go
+// strips Authorization/Cookie on a cross-host hop but forwards x-api-key.
+func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 // soOracleIdentity is a RAM-only hash of the SO endpoint + key identity with
 // x00 separation. Key bytes are never stored or printed. A bridge pins this at
@@ -250,7 +255,7 @@ func promotionOK() bool {
 // legacy EVREN_API_KEY env path stays for existing callers. Values never leave
 // this process except as the x-api-key header.
 func soAPIKey() string {
-	if k := os.Getenv("EVREN_API_KEY"); k != "" {
+	if k := os.Getenv("EVREN_API_KEY"); k != "" && envKeyOwnsEndpoint("EVREN_API_KEY", soEndpoint) {
 		// M1: a bare env assignment has no named approver. Record the gap;
 		// router_policy.go must allow the "approver" key to persist the name.
 		approver := strings.TrimSpace(os.Getenv("WALSY_SO_APPROVER"))
@@ -293,6 +298,30 @@ func soAPIKey() string {
 		}
 	}
 	return ""
+}
+
+// envKeyOwnsEndpoint scopes an env credential to the endpoint it belongs to:
+// the baked provider that declares that env var, or a loopback stub. A remote
+// or renamed override must resolve its own key slot, so the Evren credential
+// never travels to another host.
+func envKeyOwnsEndpoint(env, base string) bool {
+	if isLoopbackBase(base) {
+		return true
+	}
+	u, err := url.Parse(base)
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	for i := range bakedProviders {
+		if bakedProviders[i].KeyEnv != env {
+			continue
+		}
+		b, err := url.Parse(bakedProviders[i].Base)
+		if err == nil && strings.EqualFold(u.Hostname(), b.Hostname()) && u.Port() == b.Port() {
+			return true
+		}
+	}
+	return false
 }
 
 // askSO sends only the already secret-cleaned user state. Server-sourced
@@ -351,6 +380,15 @@ func contextQuestions(state string) map[string]soQuestion {
 	return q
 }
 
+// guardStatus names what the local guard actually did: a refusal in enforcing,
+// a traced fail-open in advisory.
+func guardStatus() string {
+	if soMode() == soModeEnforcing {
+		return "blocked"
+	}
+	return "fail-open"
+}
+
 // askSOQ is the single SO POST, called only by route() inside the decide hub.
 // A registry item brings its own instructions and labels, so the answer must
 // be one of them.
@@ -358,21 +396,23 @@ func contextQuestions(state string) map[string]soQuestion {
 // so the caller can steer with them. The cut is applied by the caller (route's
 // so-low-conf branch, toolsDecide's !admitted branch), never by this parser.
 func askSOQ(state string, q soQuestion) soDecision {
-	// One guard: an open breaker or empty SO budget fails open with a zero
-	// decision, before key resolution or any POST. E1 promotion preconditions
-	// gate the promoting entry point (transport/bridge), never this gate POST.
+	// One guard: an open breaker or empty SO budget refuses before key
+	// resolution or any POST, under a typed local-guard reason so route() blocks
+	// it in enforcing and names the real cause (not an SO outage) in audit.
+	// E1 promotion preconditions gate the promoting entry point
+	// (transport/bridge), never this gate POST.
 	// Concurrency is capped at 2; excess POSTs are rejected immediately.
 	if routerBreakerOpen("systemone") {
-		// Fail-open with a trace: an operator reading the audit must see that the
-		// zero decision came from the local guard, not from the model.
-		routerAudit("gate", "reason", "so-guard-open", "status", "fail-open")
-		return soDecision{}
+		// An operator reading the audit must see that the decision came from the
+		// local guard, not from the model.
+		routerAudit("gate", "reason", "so-guard-open", "status", guardStatus())
+		return soDecision{Reason: "so-guard-open"}
 	}
 	if routerBudgetLeft() <= 0 {
-		// Fail-open with a trace: a spent budget is a local guard, not SO health.
-		// The typed reason keeps route() fail-open instead of reading an outage.
-		routerAudit("gate", "reason", "so-guard-open", "status", "fail-open")
-		return soDecision{Reason: "so-degraded"}
+		// A spent budget is a local guard, not SO health; its own reason keeps
+		// the refusal text naming the budget and its refill boundary.
+		routerAudit("gate", "reason", "so-budget", "status", guardStatus())
+		return soDecision{Reason: "so-budget"}
 	}
 	if !questionApplicable(q, state) {
 		routerAudit("gate", "reason", "no-applicable-question", "status", "skipped")
@@ -382,8 +422,8 @@ func askSOQ(state string, q soQuestion) soDecision {
 	case soSem <- struct{}{}:
 		defer func() { <-soSem }()
 	default:
-		routerAudit("gate", "reason", "parallel-post-reject", "status", "rejected")
-		return soDecision{}
+		routerAudit("gate", "reason", "so-guard", "status", guardStatus(), "detail", "parallel-post-reject")
+		return soDecision{Reason: "so-guard"}
 	}
 	start := time.Now()
 	d := askSOQOnce(state, q)
@@ -421,6 +461,14 @@ var soSem = make(chan struct{}, 2)
 
 // routerBudgetLeft reads the shared router budget under routerMu. It lives here
 // so askSOQ needs no new mutex and gate.go owns no router policy state.
+// routerBudgetCap reports the configured session budget without spending it.
+func routerBudgetCap() int {
+	routerMu.Lock()
+	defer routerMu.Unlock()
+	routerInitLocked()
+	return routerState.budgetMax
+}
+
 func routerBudgetLeft() int {
 	routerMu.Lock()
 	defer routerMu.Unlock()
@@ -465,6 +513,12 @@ func bakedEquivalentProvider(p provider) bool {
 // explicit override pins one platform and keeps stubbed tests hermetic.
 func soPool() []soCandidate {
 	if soEndpoint != soEndpointDefaultBase {
+		// HF1: enforcing never posts to an endpoint that was only legal while the
+		// process ran advisory; the baked oracle and loopback stubs stay allowed.
+		if soMode() == soModeEnforcing && !isLoopbackBase(soEndpoint) {
+			routerAudit("gate", "reason", "so-endpoint-unpinned", "status", "denied")
+			return nil
+		}
 		// FA9: an explicit override still honours the latency-aware endpoint list.
 		return []soCandidate{{Name: "systemone", Base: soSelectEndpoint(), Key: soAPIKey(), Model: soProbeModel}}
 	}
@@ -533,6 +587,9 @@ func askSOQOnce(state string, q soQuestion) soDecision {
 	cands := soPool()
 	if len(cands) == 0 {
 		routerAudit("gate", "reason", "so-endpoint-rejected", "status", "denied")
+		if soMode() == soModeEnforcing {
+			return soDecision{Reason: "so-guard-endpoint"}
+		}
 		return soDecision{}
 	}
 	deadline := soTimeout

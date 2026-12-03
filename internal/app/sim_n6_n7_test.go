@@ -205,14 +205,16 @@ func TestSimN7(t *testing.T) {
 		t.Setenv("EVREN_API_KEY", "sim-key-a")
 		origEndpoint := soEndpoint
 		defer func() { soEndpoint = origEndpoint }()
-		const pinned = "https://oracle-a.example/v1/systemone"
+		// HF2: EVREN_API_KEY only owns the baked endpoint, so pin against the
+		// built-in base and drift the endpoint path/key, not the host.
+		pinned := soEndpointDefaultBase
 		soEndpoint = pinned
 		d := newDecisionBridge()
 		if len(d.oraclePin) != sha256.Size {
 			t.Fatalf("oracle pin length = %d, want %d", len(d.oraclePin), sha256.Size)
 		}
 
-		soEndpoint = "https://oracle-b.example/v1/systemone"
+		soEndpoint = "https://evren-llmapi.ssyz.org.tr/v1/systemome"
 		resp, blocked := d.enforcingGate(gateFrame("initialize", 1))
 		if !blocked {
 			t.Error("unknown endpoint was not blocked in enforcing mode")
@@ -242,7 +244,7 @@ func TestSimN7(t *testing.T) {
 		}
 
 		t.Setenv("WALSY_SO_MODE", "advisory")
-		soEndpoint = "https://oracle-b.example/v1/systemone"
+		soEndpoint = "https://evren-llmapi.ssyz.org.tr/v1/systemome"
 		if _, blocked := d.enforcingGate(gateFrame("initialize", 3)); blocked {
 			t.Error("advisory mode blocked an oracle drift")
 		}

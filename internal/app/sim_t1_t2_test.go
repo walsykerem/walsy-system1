@@ -177,7 +177,7 @@ func TestSimT1BreakerGatesSO(t *testing.T) {
 		t.Fatalf("breaker did not open: posts=%d open=%v", stub.count(), routerBreakerOpen("systemone"))
 	}
 	blocked := route(simT1T2State("classify breaker case c", ""), nil)
-	if blocked.Reason != "so-degraded" || !blocked.Abstained {
+	if blocked.Reason != "so-guard-open" || !blocked.Abstained {
 		t.Fatalf("open breaker result: %+v", blocked)
 	}
 	if stub.count() != 2 {
@@ -198,7 +198,7 @@ func TestSimT1BreakerGatesSO(t *testing.T) {
 	// A failed probe re-opens the breaker for a fresh cooldown: the next call is
 	// blocked, and a later elapsed cooldown grants a new probe.
 	blockedAgain := route(simT1T2State("classify breaker case e", ""), nil)
-	if blockedAgain.Reason != "so-degraded" || !blockedAgain.Abstained || stub.count() != 3 {
+	if blockedAgain.Reason != "so-guard-open" || !blockedAgain.Abstained || stub.count() != 3 {
 		t.Fatalf("after failed probe: %+v posts=%d", blockedAgain, stub.count())
 	}
 	routerMu.Lock()
@@ -227,7 +227,7 @@ func TestSimT1BudgetGatesSO(t *testing.T) {
 		t.Fatalf("budget left = %d, want 0", left)
 	}
 	blocked := route(simT1T2State("classify budget case a", ""), nil)
-	if blocked.Reason != "so-degraded" || !blocked.Abstained || stub.count() != 0 {
+	if blocked.Reason != "so-budget" || !blocked.Abstained || stub.count() != 0 {
 		t.Fatalf("empty budget result: %+v posts=%d", blocked, stub.count())
 	}
 	routerBudgetReset()
@@ -258,7 +258,7 @@ func TestSimT1ConcurrencyCap(t *testing.T) {
 	}
 	simT1T2Wait(t, "two in-flight SO calls", func() bool { return stub.inFlight.Load() == 2 })
 	third := route(simT1T2State("classify concurrent case c", ""), nil)
-	if third.Reason != "so-degraded" || stub.count() != 2 {
+	if third.Reason != "so-guard" || stub.count() != 2 {
 		t.Fatalf("third call bypassed cap: %+v posts=%d", third, stub.count())
 	}
 	unblock()

@@ -291,6 +291,10 @@ func TestW29_FA10BudgetAdmission(t *testing.T) {
 		w29_base(t)
 		t.Setenv("WALSY_ROUTER_BREAKER_THRESHOLD", "32")
 		t.Setenv("WALSY_ROUTER_BREAKER_COOLDOWN", "1h")
+		// The ring must still gate slow calls when the threshold is set below the
+		// observed latency; the shipped default (200ms) sits above soTimeout's
+		// 150ms so a healthy answer never opens it (M5).
+		t.Setenv("WALSY_ROUTER_LATENCY_THRESHOLD_MS", "100")
 		routerReset()
 		var hits int32
 		w29_stub(t, func(w http.ResponseWriter, r *http.Request) {

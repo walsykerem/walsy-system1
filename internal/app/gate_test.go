@@ -187,7 +187,7 @@ func TestSOKeyOnlyForRemoteBase(t *testing.T) {
 
 	cap := &headerCapture{body: `{"answers":{"gate":{"type":"choice","choice":"yes","confidence":0.95}}}`}
 	setCaptureClient(t, cap)
-	soEndpoint = "https://remote-judge.example/v1/systemone"
+	soEndpoint = soEndpointDefaultBase
 	if d := askSO("remote judge"); d.Choice != "yes" {
 		t.Fatalf("remote choice=%q reason=%q", d.Choice, d.Reason)
 	}

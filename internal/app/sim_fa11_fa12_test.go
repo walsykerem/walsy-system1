@@ -517,14 +517,14 @@ func TestSimFA12(t *testing.T) {
 		t.Setenv("WALSY_SO_MODE", "enforcing")
 		t.Setenv("EVREN_API_KEY", "sim-pin-key")
 		old := soEndpoint
-		const pinned = "https://oracle-a.example/v1/systemone"
+		pinned := soEndpointDefaultBase
 		soEndpoint = pinned
 		t.Cleanup(func() { soEndpoint = old })
 		br := newDecisionBridge()
 		if len(br.oraclePin) != sha256.Size {
 			t.Errorf("BROKEN FA12 oracle pin length=%d want %d", len(br.oraclePin), sha256.Size)
 		}
-		soEndpoint = "https://oracle-b.example/v1/systemone"
+		soEndpoint = "https://evren-llmapi.ssyz.org.tr/v1/systemome"
 		resp, blocked := br.enforcingGate(w30_frame("initialize", 1, ""))
 		if !blocked || !w30_hasDriftRefusal(t, resp) {
 			t.Errorf("BROKEN FA12 endpoint drift not refused: blocked=%v resp=%q", blocked, resp)
@@ -536,9 +536,52 @@ func TestSimFA12(t *testing.T) {
 			t.Errorf("BROKEN FA12 key drift not refused: blocked=%v resp=%q", blocked, resp)
 		}
 		t.Setenv("WALSY_SO_MODE", "advisory")
-		soEndpoint = "https://oracle-b.example/v1/systemone"
+		soEndpoint = "https://evren-llmapi.ssyz.org.tr/v1/systemome"
 		if _, blocked := br.enforcingGate(w30_frame("initialize", 3, "")); blocked {
 			t.Error("BROKEN FA12 advisory mode blocked an oracle drift")
+		}
+
+		// HF2: an env credential belongs to its baked provider (or a loopback
+		// stub), so a remote oracle override must not receive it.
+		soEndpoint = pinned
+		if soAPIKey() == "" {
+			t.Error("env key not used for the baked Evren host")
+		}
+		soEndpoint = "https://other.example/v1/systemone"
+		if soAPIKey() != "" {
+			t.Error("env Evren key leaked to a foreign endpoint")
+		}
+		soEndpoint = pinned
+	})
+
+	// HF14: a provider redirect must not carry the stored key to another host.
+	t.Run("redirect_refused", func(t *testing.T) {
+		w30_env(t)
+		var hits atomic.Int32
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer target.Close()
+		redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target.URL, http.StatusFound)
+		}))
+		defer redirector.Close()
+		req, err := http.NewRequest(http.MethodPost, redirector.URL, strings.NewReader(`{}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("x-api-key", "must-not-leave")
+		resp, err := soClient.Do(req)
+		if err != nil {
+			t.Fatalf("redirect probe failed: %v", err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusFound {
+			t.Errorf("redirect was followed: status=%d", resp.StatusCode)
+		}
+		if n := hits.Load(); n != 0 {
+			t.Errorf("redirect target received %d request(s)", n)
 		}
 	})
 

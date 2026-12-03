@@ -554,7 +554,9 @@ func readSOConfigStrict() (map[string]string, error) {
 	out := map[string]string{}
 	path, err := soConfigPath()
 	if err != nil {
-		return out, nil
+		// HF13: an unusable state root must fail closed via the caller's
+		// cfgErr path, not read as "no config" and downgrade to advisory.
+		return out, err
 	}
 	data, err := readStateFile(path)
 	if err != nil {
@@ -589,11 +591,11 @@ var soConfigKeyFlatten = strings.NewReplacer("-", "", "_", "", " ", "")
 func soConfigSecurityError() error {
 	path, err := soConfigPath()
 	if err != nil {
-		return nil
+		return err
 	}
 	data, err := readStateFile(path)
 	if err != nil {
-		return nil
+		return err
 	}
 	raw := string(data)
 	if strings.HasPrefix(raw, "\ufeff") {
@@ -625,6 +627,7 @@ func soConfigSecurityError() error {
 			continue
 		}
 		if flat := soConfigKeyFlatten.Replace(strings.ToLower(key)); flat == "somode" || flat == "approver" ||
+			key == "skip_receipts" ||
 			strings.HasPrefix(key, "so_") && key != "so_go_confidence" {
 			return fmt.Errorf("unknown security key")
 		}

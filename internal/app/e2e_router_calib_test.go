@@ -48,7 +48,7 @@ func TestRtrCalibrationDefaults(t *testing.T) {
 		routerState.latencyThreshold, routerState.latencyRing}
 	routerMu.Unlock()
 	if got.thr != 3 || got.cd != 30*time.Second || got.bmax != 3 ||
-		got.lat != 100*time.Millisecond || got.ring != 16 {
+		got.lat != 200*time.Millisecond || got.ring != 16 {
 		t.Fatalf("defaults drifted: thr=%d cd=%v budget=%d latency=%v ring=%d",
 			got.thr, got.cd, got.bmax, got.lat, got.ring)
 	}
@@ -100,6 +100,34 @@ func TestRtrBreakerOpensAtThresholdAndReopensCooldown(t *testing.T) {
 	if routerBreakerOpen("alpha") {
 		t.Fatal("successful probe did not close the breaker")
 	}
+
+	// M10: local guards report a typed so-guard reason and stay blocking in
+	// enforcing; M1: a bounded SO timeout stays fail-open.
+	t.Run("local_guard_typed_reason", func(t *testing.T) {
+		t.Setenv("WALSY_ROUTER_BREAKER_THRESHOLD", "1")
+		t.Setenv("WALSY_ROUTER_BREAKER_COOLDOWN", "1h")
+		t.Setenv("WALSY_ROUTER_LATENCY_THRESHOLD_MS", "10000")
+		routerReset()
+		t.Cleanup(routerReset)
+		routerRecord("systemone", false)
+		if !routerBreakerOpen("systemone") {
+			t.Fatal("breaker did not open for the guard test")
+		}
+		d := askSOQ("classify the item", soQuestion{Type: "choice",
+			Criteria: map[string]string{"a": "first option", "b": "second option"}})
+		if d.Reason != "so-guard-open" {
+			t.Fatalf("local guard reported %q, want so-guard-open", d.Reason)
+		}
+		r := passResult(d.Reason, true)
+		r.Steer = SteerText(r.Reason, "")
+		if !steerBlocks(r) {
+			t.Fatal("an open local breaker must block in enforcing, not read as SO outage")
+		}
+		if !steerFailOpen["timeout"] || steerBlocks(routeResult{Decision: decPass,
+			Reason: "timeout", Steer: SteerText("timeout", "")}) {
+			t.Fatal("a bounded SO timeout must stay fail-open")
+		}
+	})
 }
 
 // Failure window: failures older than the cooldown do not accumulate.
@@ -154,6 +182,23 @@ func TestRtrLatencyBreakerMedian(t *testing.T) {
 	if before != after {
 		t.Fatal("latencyMedian mutated the stored ring")
 	}
+
+	// M5: a healthy advisory answer inside the 150ms SO timeout is not "slow",
+	// so two of them must never open the circuit.
+	t.Run("healthy_advisory_latency", func(t *testing.T) {
+		t.Setenv("WALSY_ROUTER_LATENCY_THRESHOLD_MS", "")
+		t.Setenv("WALSY_ROUTER_BREAKER_THRESHOLD", "32")
+		routerReset()
+		t.Cleanup(routerReset)
+		if routerDefaultLatencyMS <= int(soTimeout.Milliseconds()) {
+			t.Fatalf("default latency threshold %dms is not above the %v SO timeout", routerDefaultLatencyMS, soTimeout)
+		}
+		routerRecord("healthy", true, 120*time.Millisecond)
+		routerRecord("healthy", true, 120*time.Millisecond)
+		if routerBreakerOpen("healthy") {
+			t.Fatal("120ms healthy SO answer opened the breaker")
+		}
+	})
 }
 
 // Budget invariant under 72-goroutine contention: never exceeds the limit and

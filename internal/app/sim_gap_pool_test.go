@@ -156,7 +156,7 @@ func TestSimGapPoolEnforcingExhaustedFailClosed(t *testing.T) {
 	}
 
 	r := route(scopeState("classify this request", true), nil)
-	if r.Decision != decDeny || r.Reason != "so-degraded" || !r.Abstained || r.Passthrough {
+	if r.Decision != decDeny || r.Reason != "so-guard-endpoint" || !r.Abstained || r.Passthrough {
 		t.Fatalf("exhausted enforcing pool did not fail closed: %+v", r)
 	}
 	if !gateAuditHas(t, os.Getenv("HOME"), "so-endpoint-rejected", "denied") {

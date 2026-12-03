@@ -731,14 +731,9 @@ func (d *decisionBridge) decideFrameDetailedInner(raw []byte) (routeResult, soDe
 		Item:      safeReceiptField(tool),
 		Phase:     safeReceiptField(jsonStringField(f.Params, "phase")),
 		Choice:    safeReceiptField(r.LastDecision.Choice),
-		AdmitDeny: "deny",
-		Outcome:   safeReceiptField(r.Reason),
 		LatencyMS: r.LastDecision.LatencyMS,
 		FrameID:   safeReceiptField(receiptFrameID(f)),
 		TS:        time.Now().UTC().Format(time.RFC3339),
-	}
-	if r.Decision == decPin {
-		det.AdmitDeny = "admit"
 	}
 	// A degraded advisory exception must be on the ledger before the caller
 	// reads it; every other receipt stays off the reply path.
@@ -747,9 +742,9 @@ func (d *decisionBridge) decideFrameDetailedInner(raw []byte) (routeResult, soDe
 }
 
 type receiptDetails struct {
-	Event, GateKey, Item, Phase, Choice, AdmitDeny, Outcome, FrameID, TS string
-	LatencyMS                                                            int64
-	Force                                                                bool // outbound receipts are recorded even for local passes
+	Event, GateKey, Item, Phase, Choice, Outcome, FrameID, TS string
+	LatencyMS                                                 int64
+	Force                                                     bool // outbound receipts are recorded even for local passes
 }
 
 func safeReceiptField(s string) string {
@@ -804,18 +799,27 @@ func (d *decisionBridge) emitReceiptDetailed(r routeResult, method, tool string,
 	if !det.Force && !receiptWorthy(r) {
 		return
 	}
-	if strings.EqualFold(strings.TrimSpace(readSOConfig()["skip_receipts"]), "true") {
-		return
-	}
 	event := det.Event
 	if event == "" {
 		event = "decision"
+	}
+	// M4: admit/deny is derived from the decision, never from the caller, so a
+	// relayed pass can never be chained as a refusal.
+	admit := decPass
+	outcome := det.Outcome
+	if outcome == "" {
+		outcome = safeReceiptField(r.Reason)
+	}
+	if r.Decision == decPin {
+		admit = "admit"
+	} else if r.Decision == decDeny {
+		admit = decDeny
 	}
 	rec := receipt{
 		Event: event, Decision: r.Decision, Reason: r.Reason,
 		Method: method, Tool: tool, Bucket: r.ConfBucket,
 		Source: "so", GateKey: det.GateKey, Item: det.Item, Phase: det.Phase,
-		Choice: det.Choice, AdmitDeny: det.AdmitDeny, Outcome: det.Outcome,
+		Choice: det.Choice, AdmitDeny: admit, Outcome: outcome,
 		LatencyMS: det.LatencyMS, FrameID: det.FrameID, TS: det.TS,
 	}
 	// N8.2: advisory degraded exceptions are signed and time-bounded. The
@@ -823,6 +827,12 @@ func (d *decisionBridge) emitReceiptDetailed(r routeResult, method, tool string,
 	if r.Reason == "so-degraded" && soMode() != soModeEnforcing {
 		rec.ExpiresAt = time.Now().Add(30 * time.Minute).Unix()
 		rec.Signature = d.receiptSignature(rec)
+		// H2: never chain a signed record whose accountability fields disagree
+		// with its own signature (a field order or split-brain bug).
+		if !d.receiptSignatureValid(rec) {
+			routerAudit("receipt", "status", "dropped", "reason", "signature-mismatch")
+			return
+		}
 	}
 	if fp := healthFingerprintWithEndpoint(d.identityEndpoint()); fp != nil {
 		rec.ItemsSHA256, _ = fp["items_sha256"].(string)
@@ -839,11 +849,23 @@ func (d *decisionBridge) emitReceiptDetailed(r routeResult, method, tool string,
 func (d *decisionBridge) receiptSignature(rec receipt) string {
 	m := hmac.New(sha256.New, d.identityPin())
 	for _, part := range []string{rec.Event, rec.Decision, rec.Reason, rec.Method, rec.Tool,
-		rec.Bucket, rec.FrameID, rec.TS, strconv.FormatInt(rec.ExpiresAt, 10)} {
+		rec.Bucket, rec.FrameID, rec.TS, rec.AdmitDeny, rec.Outcome, rec.Item, rec.GateKey,
+		strconv.FormatInt(rec.LatencyMS, 10), strconv.FormatInt(rec.ExpiresAt, 10)} {
 		_, _ = m.Write([]byte(part))
 		_, _ = m.Write([]byte{0})
 	}
 	return hex.EncodeToString(m.Sum(nil))
+}
+
+// receiptSignatureValid recomputes the HMAC over the accountability fields, so
+// a receipt whose AdmitDeny, Outcome, Item, GateKey or LatencyMS was altered
+// after signing is rejected rather than trusted.
+func (d *decisionBridge) receiptSignatureValid(rec receipt) bool {
+	if rec.Signature == "" {
+		return false
+	}
+	want := d.receiptSignature(rec)
+	return hmac.Equal([]byte(rec.Signature), []byte(want))
 }
 
 // decideFull routes one request through the hub and also returns the raw SO
@@ -975,6 +997,13 @@ func (d *decisionBridge) enforcingGate(request []byte) ([]byte, bool) {
 	// enforce without a credential, so that stays the documented fail-open path.
 	// Bad JSON and timeouts never reach here as a deny: route() keeps them a
 	// typed abstain and a fail-open pass respectively.
+	if soMode() == soModeEnforcing && r.Reason == "so-budget" {
+		// The budget guard refused before any POST; report the budget, not a
+		// generic guard label.
+		routerAudit("budget", "tool", tool, "budget", "exhausted",
+			"count", strconv.Itoa(routerBudgetCap()))
+		return block(budgetSteer(routerBudgetCap()))
+	}
 	if soMode() == soModeEnforcing && r.Decision == decDeny && r.Reason != "no-key" {
 		return block("blocked: " + r.Reason)
 	}
@@ -1027,6 +1056,7 @@ var steerFailOpen = map[string]bool{
 	"layer0-shape": true, "registry-local": true,
 	"so-admit": true, "so-no": true, "so-other": true, "cache-hit": true,
 	"so-low-conf": true, // low confidence is advice, never an enforcing block
+	"timeout":     true, // a bounded SO timeout stays fail-open, never a refusal
 	"ok":          true, "ledger-complete": true,
 }
 

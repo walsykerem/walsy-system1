@@ -3,7 +3,6 @@ package app
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -28,7 +27,9 @@ const (
 // routerBreaker tracks recent failures for one tool or provider.
 const (
 	routerDefaultLatencyRing = 16
-	routerDefaultLatencyMS   = 100
+	// Above soTimeout=150ms so a healthy advisory answer is never "slow";
+	// a genuine timeout still opens the breaker through routerRecord's failure.
+	routerDefaultLatencyMS = 200
 )
 
 type routerBreaker struct {
@@ -437,12 +438,7 @@ func routerConfigValue(key string) string {
 	if err != nil {
 		return ""
 	}
-	f, err := os.Open(filepath.Join(home, routerDir, "config.txt"))
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, routerMaxConfigBytes+1))
+	data, err := readStateFile(filepath.Join(home, routerDir, "config.txt"))
 	if err != nil || len(data) > routerMaxConfigBytes {
 		return ""
 	}
