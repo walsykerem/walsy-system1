@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -153,6 +154,78 @@ func TestLoadReceiptChainAcceptsInitialEmptyStore(t *testing.T) {
 	}
 	if st.Mode()&os.ModeNamedPipe == 0 {
 		t.Fatalf("FIFO store was replaced, mode=%v", st.Mode())
+	}
+
+	// Every writer opens the same non-regular inode. A blocked writer open hangs
+	// the daemon just like a blocked read, so each one must return by itself.
+	writeWithin := func(name string, fn func() error) {
+		errc := make(chan error, 1)
+		go func() { errc <- fn() }()
+		select {
+		case err := <-errc:
+			if err == nil {
+				t.Fatalf("%s wrote through a FIFO store", name)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s blocked on a FIFO store", name)
+		}
+	}
+	writeWithin("terminateReceiptLine", func() error { return terminateReceiptLine(path) })
+	writeWithin("appendReceipt", func() error {
+		_, err := (&receiptChain{}).appendReceipt(receipt{Event: "test"})
+		return err
+	})
+	if st, err := os.Lstat(path); err != nil || st.Mode()&os.ModeNamedPipe == 0 {
+		t.Fatalf("writer replaced the FIFO store: %v %v", err, st)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+
+	// With a reader holding the pipe open the opens succeed, so the regular-file
+	// proof must be the fstat on the descriptor, not a FIFO-specific errno.
+	if err := syscall.Mkfifo(path, 0600); err != nil {
+		t.Skipf("mkfifo unsupported here: %v", err)
+	}
+	reader, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readHeld := func(name string, fn func() error) {
+		if err := fn(); !errors.Is(err, errReceiptUnsafeFile) {
+			t.Fatalf("%s accepted a FIFO store: %v", name, err)
+		}
+	}
+	readHeld("terminateReceiptLine", func() error { return terminateReceiptLine(path) })
+	readHeld("appendReceipt", func() error {
+		_, err := (&receiptChain{}).appendReceipt(receipt{Event: "test"})
+		return err
+	})
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+
+	// The cross-process lock is opened before the store is read, so a FIFO
+	// planted at the lock path must not block a writer either.
+	lockPath, err := receiptLockPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(lockPath); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(lockPath, 0600); err != nil {
+		t.Skipf("mkfifo unsupported here: %v", err)
+	}
+	writeWithin("withReceiptLock", func() error { return withReceiptLock(func() error { return nil }) })
+	if st, err := os.Lstat(lockPath); err != nil || st.Mode()&os.ModeNamedPipe == 0 {
+		t.Fatalf("lock FIFO was replaced: %v %v", err, st)
 	}
 }
 

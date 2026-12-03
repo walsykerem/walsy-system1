@@ -94,8 +94,9 @@ func withReceiptLock(fn func() error) error {
 	}
 	// Validate the descriptor we actually opened: an Lstat-then-open pair would
 	// let a symlink swapped in between be followed. O_NOFOLLOW refuses a symlink
-	// at the path outright, and fstat then proves the locked inode is regular.
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+	// at the path outright, O_NONBLOCK keeps a FIFO from blocking the open, and
+	// fstat then proves the locked inode is regular.
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
 	if err != nil {
 		return err
 	}
@@ -349,11 +350,16 @@ func validReceiptDigest(s string) bool {
 // terminateReceiptLine appends the newline a crash may have dropped so the next
 // append cannot splice two JSON objects onto one line.
 func terminateReceiptLine(path string) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW, 0600)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
+	if st, err := f.Stat(); err != nil {
+		return err
+	} else if !st.Mode().IsRegular() {
+		return errReceiptUnsafeFile
+	}
 	if _, err := f.Write([]byte("\n")); err != nil {
 		return err
 	}
@@ -421,11 +427,18 @@ func (c *receiptChain) appendReceipt(r receipt) (string, error) {
 		} else {
 			return err
 		}
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW, 0600)
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
 		if err != nil {
 			return err
 		}
 		defer f.Close()
+		// The Lstat above names the store, but a FIFO swapped in after it would
+		// block this open; the descriptor, not the path, is what gets written.
+		if st, err := f.Stat(); err != nil {
+			return err
+		} else if !st.Mode().IsRegular() {
+			return errReceiptUnsafeFile
+		}
 		if err := f.Chmod(0600); err != nil {
 			return err
 		}
