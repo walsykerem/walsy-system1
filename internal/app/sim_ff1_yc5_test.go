@@ -561,12 +561,27 @@ func TestSimFF1FailOpenPreflight(t *testing.T) {
 	routerReset()
 	t.Setenv("EVREN_API_KEY", "")
 	d2 := newDecisionBridge()
-	out, blocked = d2.enforcingGate(w33_Frame(4, "classify ff1 no key", true))
+	raw4 := w33_Frame(4, "classify ff1 no key", true)
+	out, blocked = d2.enforcingGate(raw4)
 	if blocked || out != nil {
 		t.Fatalf("no-key enforcing refused: %s blocked=%v", out, blocked)
 	}
 	if got := w33_Count(stub); got != 2 {
 		t.Fatalf("no-key POST count = %d, want 2", got)
+	}
+	r = d2.decideFrame(raw4)
+	if r.Decision != decPass || r.Reason != "no-key" || !r.Covered || r.Steer == "" {
+		t.Fatalf("no-key route = %+v, want an honest audited pass", r)
+	}
+	noKey := w33_Read(t, filepath.Join(home, routerDir, routerAuditName))
+	for _, line := range strings.Split(noKey, "\n") {
+		var row map[string]any
+		if json.Unmarshal([]byte(line), &row) != nil || row["reason"] != "no-key" {
+			continue
+		}
+		if row["decision"] != "pass" {
+			t.Fatalf("no-key audit row claims a refusal: %v", row)
+		}
 	}
 	t.Setenv("EVREN_API_KEY", w33_Key)
 

@@ -35,8 +35,11 @@ func TestHTTPRelayAuditBothDirections(t *testing.T) {
 	for _, row := range rows {
 		phase, _ := row["phase"].(string)
 		phases[phase] = true
-		if row["mode"] != "initialize" || row["status"] != "ok" {
+		if row["method"] != "initialize" || row["status"] != "ok" {
 			t.Fatalf("unexpected relay row: %#v", row)
+		}
+		if _, legacy := row["mode"]; legacy {
+			t.Fatalf("relay row still stores the method under mode: %#v", row)
 		}
 	}
 	if !phases["client"] || !phases["server"] {

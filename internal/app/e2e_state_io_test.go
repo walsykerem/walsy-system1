@@ -172,6 +172,13 @@ func TestStiStateFileSymlinkCannotEscape(t *testing.T) {
 	if err := saveModels(map[string][]string{"STI-A": {"m1"}}); err == nil {
 		t.Fatal("write through a models.txt symlink must be refused")
 	}
+	if _, err := loadModels(); err == nil {
+		t.Fatal("read through a models.txt symlink must be refused")
+	}
+	if f, err := openStateRead(filepath.Join(dir, "models.txt")); err == nil {
+		f.Close()
+		t.Fatal("openStateRead followed a symlinked state file")
+	}
 
 	keys := filepath.Join(dir, "keys")
 	if err := os.MkdirAll(keys, 0700); err != nil {
@@ -186,6 +193,9 @@ func TestStiStateFileSymlinkCannotEscape(t *testing.T) {
 	}
 	if err := saveKey("STI-A", "sk-sti-escape"); err == nil {
 		t.Fatal("write through a key symlink must be refused")
+	}
+	if _, err := loadKeys("STI-A"); err == nil {
+		t.Fatal("read through a key symlink must be refused")
 	}
 
 	data, err := os.ReadFile(outside)

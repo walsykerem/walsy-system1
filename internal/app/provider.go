@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -145,11 +147,17 @@ func readRegistryData(path string) ([]byte, error) {
 	if st.Mode().Perm() != 0600 {
 		return nil, fmt.Errorf("registry mode rejected")
 	}
-	f, err := os.Open(path)
+	f, err := openStateRead(path)
 	if err != nil {
+		if errors.Is(err, syscall.ELOOP) {
+			return nil, fmt.Errorf("registry symlink rejected")
+		}
 		return nil, fmt.Errorf("registry read failed")
 	}
 	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0600 {
+		return nil, fmt.Errorf("registry mode rejected")
+	}
 	data, err := io.ReadAll(io.LimitReader(f, maxStateFileBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("registry read failed")

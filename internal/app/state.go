@@ -118,6 +118,12 @@ func stateDir() (string, error) {
 	return stateRootIfSafe(dir)
 }
 
+// openStateRead opens a private state file without following a symlink a
+// same-uid writer could swap in after the Lstat check.
+func openStateRead(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+}
+
 // readStateFile applies the same trust boundary as loadRegistryFrom.
 // A missing file is an empty state, not an error. Paths stay out of errors.
 func readStateFile(path string) ([]byte, error) {
@@ -137,11 +143,17 @@ func readStateFile(path string) ([]byte, error) {
 	if st.Mode().Perm() != 0600 {
 		return nil, fmt.Errorf("state file mode rejected")
 	}
-	f, err := os.Open(path)
+	f, err := openStateRead(path)
 	if err != nil {
+		if errors.Is(err, syscall.ELOOP) {
+			return nil, fmt.Errorf("state file symlink rejected")
+		}
 		return nil, fmt.Errorf("state file read failed")
 	}
 	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0600 {
+		return nil, fmt.Errorf("state file mode rejected")
+	}
 	data, err := io.ReadAll(io.LimitReader(f, maxStateFileBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("state file read failed")

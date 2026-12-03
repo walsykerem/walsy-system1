@@ -510,11 +510,11 @@ func (d *decisionBridge) decideWithKey(request []byte, base *[32]byte) routeResu
 		})
 	}
 	if !keySet {
-		// Advisory fails open; enforcing must not pass a frame it never judged.
+		// No credential means nothing to judge with: even enforcing relays the frame, so the route result and audit row say pass/no-key.
 		if soMode() == soModeEnforcing {
 			recordDecisionReason("no-key")
-			return routeResult{Decision: decDeny, Reason: "no-key", Covered: true, Abstained: true,
-				Steer: withSteer("blocked", "no classifier credential in enforcing mode")}
+			return routeResult{Decision: decPass, Reason: "no-key", Covered: true, Abstained: true,
+				Steer: withSteer("advisory", "configure the relay's model key, or decide locally.")}
 		}
 		return passResult("no-key", false)
 	}
@@ -1006,10 +1006,10 @@ func (d *decisionBridge) enforcingGate(request []byte) ([]byte, bool) {
 	// GOV-1: enforcing mode relays nothing the gate refused. Any deny - an SO
 	// outage, a local guard (open breaker / full POST cap) or a decision panic -
 	// is a refusal, and guessing at it from the log ring let guard denials slip
-	// through. The one exemption is the caller's missing key: there is nothing to
-	// enforce without a credential, so that stays the documented fail-open path.
-	// Bad JSON and timeouts never reach here as a deny: route() keeps them a
-	// typed abstain and a fail-open pass respectively.
+	// through. A missing key never reaches here as a deny: route() reports that
+	// as a pass with nothing to judge with, so the frame relays unjudged.
+	// Bad JSON and timeouts never reach here as a deny either: route() keeps them
+	// a typed abstain and a fail-open pass respectively.
 	if soMode() == soModeEnforcing && r.Reason == "so-budget" {
 		// The budget guard refused before any POST; report the budget, not a
 		// generic guard label.
@@ -1017,7 +1017,7 @@ func (d *decisionBridge) enforcingGate(request []byte) ([]byte, bool) {
 			"count", strconv.Itoa(routerBudgetCap()))
 		return block(budgetSteer(routerBudgetCap()))
 	}
-	if soMode() == soModeEnforcing && r.Decision == decDeny && r.Reason != "no-key" {
+	if soMode() == soModeEnforcing && r.Decision == decDeny {
 		return block("blocked: " + r.Reason)
 	}
 	// Enforcing only, and only when the decision is not an admit: an admitted
@@ -1064,7 +1064,7 @@ var steerFailOpen = map[string]bool{
 	// SO outage is advice, never an enforcing verdict: the relay continues.
 	"so-degraded": true, "invalid-response": true,
 	"transient": true, "permanent": true, "unknown": true,
-	"no-key": true, "no-state": true, "layer0-opt-in": true,
+	"no-key": true, "no-state": true, "layer0-opt-in": true, // advisory steer, never a block
 	"layer0-scope": true, "layer0-gate": true, "layer0-static": true,
 	"layer0-shape": true, "registry-local": true,
 	"so-admit": true, "so-no": true, "so-other": true, "cache-hit": true,

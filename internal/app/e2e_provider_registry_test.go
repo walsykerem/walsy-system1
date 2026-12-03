@@ -70,6 +70,27 @@ func TestPrvRegistryRoundTrip200Lines(t *testing.T) {
 			len(in.String()), len(out), prv_firstDiff(in.String(), out))
 	}
 	t.Logf("calibration: lines=%d bytesIn=%d bytesOut=%d identical=true", len(lines), len(in.String()), len(out))
+
+	// A symlink swapped in after the Lstat check must not be followed: the read
+	// side rejects it with the same 0600 regular-file contract as the write side.
+	outside := filepath.Join(home, "outside-providers.txt")
+	if err := os.WriteFile(outside, []byte("A, http://127.0.0.1:1, K\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	reg := prv_registryFile(t, home)
+	if err := os.Remove(reg); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, reg); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	if _, err := readRegistryData(reg); err == nil {
+		t.Fatal("readRegistryData followed a symlinked registry")
+	}
+	if f, err := openStateRead(reg); err == nil {
+		f.Close()
+		t.Fatal("openStateRead followed a symlinked registry")
+	}
 }
 
 func prv_firstDiff(a string, b []byte) int {
