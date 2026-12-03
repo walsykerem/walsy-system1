@@ -134,4 +134,12 @@ func TestGapScriptMainThresholdComesFromFlag(t *testing.T) {
 	if !strings.Contains(out, fmt.Sprintf("VERDICT INCOMPLETE 0/%d", len(claims))) {
 		t.Fatalf("0.95 answers closed a 0.99 run:\n%s", out)
 	}
+	// A threshold outside (0,1] must be refused, not treated as "accept all".
+	for _, bad := range []float64{0, -1, 1.5} {
+		exit, text := 0, ""
+		text = gapMainStdout(t, func() { exit = finalgateMain(bad) })
+		if exit != 2 || !strings.Contains(text, "outside (0,1]") {
+			t.Fatalf("threshold %v: exit %d, output %q, want exit 2", bad, exit, text)
+		}
+	}
 }

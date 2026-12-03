@@ -293,7 +293,7 @@ func freshEvidence(root, rel, body string) error {
 	}
 	if m := recordedTests.FindStringSubmatch(body); m != nil {
 		live, err := countAppTests(filepath.Join(root, "internal", "app"))
-		if err == nil && live > 0 && m[1] != strconv.Itoa(live) {
+		if err == nil && m[1] != strconv.Itoa(live) {
 			return fmt.Errorf("evidence stale: %s records %s app test functions, tree has %d", rel, m[1], live)
 		}
 	}
@@ -342,6 +342,11 @@ func manifestDigest(root string) string {
 }
 
 func run(thr float64) error {
+	// A threshold outside (0,1] would accept a 0.0-confidence answer as complete;
+	// NaN fails the comparison too, so the range check is the guard.
+	if !(thr > 0 && thr <= 1) {
+		return fmt.Errorf("threshold %v outside (0,1]", thr)
+	}
 	root, err := findRoot()
 	if err != nil {
 		return err

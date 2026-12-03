@@ -220,6 +220,24 @@ func TestGateCheckerAuditFailsOnVanishedName(t *testing.T) {
 	if strings.Contains(out, "AUDIT-OK") {
 		t.Fatalf("gate printed AUDIT-OK after a failing test:\n%s", out)
 	}
+
+	// A renamed test whose name only shares the old prefix must not stand in
+	// for the vanished name: unanchored -run alternatives match substrings.
+	lookalike := strings.Replace(gate_auditTest(names), "TestAuditRotatesAtCap", "TestAuditRotatesAtCapV2", 1)
+	if lookalike == gate_auditTest(names) {
+		t.Fatal("replica fixture no longer contains TestAuditRotatesAtCap")
+	}
+	lookScript := gate_replica(t, "checker_audit.sh", body, lookalike)
+	out, errOut, code = gate_exec(t, filepath.Dir(filepath.Dir(lookScript)), "bash", lookScript)
+	if code == 0 {
+		t.Fatalf("gate accepted a lookalike -run name:\n%s", out)
+	}
+	if strings.Contains(out, "AUDIT-OK") {
+		t.Fatalf("gate printed AUDIT-OK for a lookalike name:\n%s", out)
+	}
+	if !strings.Contains(errOut, "checker-audit: expected 5 named tests to pass, saw 4") {
+		t.Fatalf("gate miscounted a lookalike name: stderr:\n%s\nstdout:\n%s", errOut, out)
+	}
 }
 
 // The recondigest gate must exit 0 on a report that carries the file hash

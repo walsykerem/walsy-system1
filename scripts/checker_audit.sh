@@ -16,7 +16,9 @@ export GOCACHE="${GOCACHE:-$tmp/gocache}"
 # Capture the log, then require five top-level PASS lines. Subtest PASS lines
 # are indented, so anchoring at column 0 stops one test's subtests from
 # standing in for another test's missing name.
-if ! out="$(go test -count=1 -v -run 'TestRelayLogRecordsOutcomeWithoutPayload|TestBridgeLogsBothDirections|TestAuditRotatesAtCap|TestItem2APILogsFromAuditJSONL|TestLogsSheetRendersRecordedCall' ./internal/app 2>&1)"; then
+# Anchored: an unanchored alternative matches a lookalike name such as
+# TestAuditRotatesAtCapV2, so a renamed test could still reach the PASS count.
+if ! out="$(go test -count=1 -v -run '^(TestRelayLogRecordsOutcomeWithoutPayload|TestBridgeLogsBothDirections|TestAuditRotatesAtCap|TestItem2APILogsFromAuditJSONL|TestLogsSheetRendersRecordedCall)$' ./internal/app 2>&1)"; then
 	printf '%s\n' "$out"
 	echo "checker-audit: go test failed" >&2
 	exit 1

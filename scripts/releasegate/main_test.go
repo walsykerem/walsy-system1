@@ -178,6 +178,17 @@ func TestCheckEvidenceRejectsStaleTranscript(t *testing.T) {
 		}
 	})
 
+	t.Run("recorded count with no test tree at all", func(t *testing.T) {
+		root := t.TempDir()
+		writeEvidence(t, root)
+		// No internal/app at all: countAppTests sees 0, so a recorded 758 can
+		// only mean the evidence and this tree describe different code.
+		k12(t, root, k12Body("app test functions: 758\nlrecon digest: "+fixtureDigest))
+		if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "evidence stale") {
+			t.Fatalf("checkEvidence(no test tree) = %v, want evidence stale", err)
+		}
+	})
+
 	t.Run("failed run recorded", func(t *testing.T) {
 		root := t.TempDir()
 		writeEvidence(t, root)
