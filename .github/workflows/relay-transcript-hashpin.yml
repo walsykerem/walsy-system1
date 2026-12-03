@@ -16,7 +16,7 @@ jobs:
         uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
         with:
           persist-credentials: false
-      - name: Pin relay harness hashes and shipped-binary claim
+      - name: Pin relay harness hashes and cross-check shipped-digest citations
         shell: bash
         run: |
           set -euo pipefail
@@ -43,21 +43,24 @@ jobs:
           check_hash scripts/relay56/main.go "$main_cited"
           check_hash scripts/relay56/main_test.go "$test_cited"
 
-          if [ -f scripts/relay56/relay56-test ]; then
-            bin_cited=$(sed -n 's/^binary: \([0-9a-f]\{64\}\) relay56-test.*/\1/p' "$transcript")
-            [ -n "$bin_cited" ] || { echo "FAIL: relay56-test present but uncited in $transcript" >&2; exit 1; }
-            check_hash scripts/relay56/relay56-test "$bin_cited"
-          else
-            echo "SKIP: scripts/relay56/relay56-test absent"
-          fi
-
+          # relay56-test is a temp build the harness creates at run time and
+          # never commits, so no CI checkout can hash it. Its cited hash stays a
+          # transcript claim, not a CI check; the source hashes above are the
+          # real gate.
+          manifest=walsy-system1.digest.json
+          [ -f "$manifest" ] || { echo "FAIL: missing $manifest" >&2; exit 1; }
           shipped=$(sed -n 's/.*shipped \([0-9a-f]\{64\}\) walsy-system1.*/\1/p' "$transcript")
           k13_sha=$(sed -n 's/.*"K13".*sha256 \([0-9a-f]\{64\}\).*/\1/p' "$k13")
+          manifest_sha=$(sed -n 's/.*"file_sha256":"\([0-9a-f]\{64\}\)".*/\1/p' "$manifest")
           [ -n "$shipped" ] || { echo "FAIL: no shipped-binary sha in $transcript" >&2; exit 1; }
           [ -n "$k13_sha" ] || { echo "FAIL: no sha256 cited in K13 of $k13" >&2; exit 1; }
-          if [ "$shipped" != "$k13_sha" ]; then
-            echo "FAIL: shipped=$shipped K13=$k13_sha" >&2
+          [ -n "$manifest_sha" ] || { echo "FAIL: no file_sha256 in $manifest" >&2; exit 1; }
+          if [ "$shipped" != "$k13_sha" ] || [ "$shipped" != "$manifest_sha" ]; then
+            echo "FAIL: transcript=$shipped K13=$k13_sha manifest=$manifest_sha" >&2
             exit 1
           fi
-          # Build-artifact claim only: never reproduce the shipped binary in CI.
-          echo "OK: shipped-binary claim matches K13 sha256=$shipped"
+          # Citation consistency only: the shipped darwin binary is gitignored
+          # and platform-specific, so CI cannot rebuild those bytes and this
+          # step proves the three records agree, not that an artifact carries
+          # that hash. The macho byte check is the named gap in docs/VERIFY.md.
+          echo "OK: transcript, K13 and $manifest cite one sha256=$shipped (citation only, no artifact hashed)"

@@ -49,5 +49,20 @@ jobs:
               fi
             done
           done
+          # A workflow that runs a Go program must not run one that names the
+          # real host: scanning only *.sh missed `go run ./scripts/<pkg>`
+          # callers. Loopback stubs (scripts/relay56) pass because they point
+          # at 127.0.0.1 with only the env-var name, never the host.
+          for f in .github/workflows/*.yml; do
+            while IFS= read -r pkg; do
+              [ -d "$pkg" ] || continue
+              for tok in "$host" "https://"; do
+                if grep -rqF -- "$tok" "$pkg"; then
+                  echo "workflow $f runs $pkg, which names $tok"
+                  bad=1
+                fi
+              done
+            done < <(sed -n 's/.*go run \.\/\([^ ]*\).*/\1/p' "$f")
+          done
           [ "$bad" -eq 0 ] || { echo "hermetic check failed"; exit 1; }
-          echo "no live-SO references in workflows"
+          echo "no live-SO references in workflows or the Go entry points they run"

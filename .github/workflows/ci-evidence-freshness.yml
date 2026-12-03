@@ -1,4 +1,4 @@
-name: CI evidence freshness
+name: CI linux fixture freshness
 
 on:
   push:
@@ -28,7 +28,7 @@ jobs:
           # go-version-file (go 1.26) would drift with any patch release.
           go-version: "1.26.5"
 
-      - name: Verify cited binary digest has not drifted
+      - name: Verify citations and the linux fixture (darwin not rebuilt)
         shell: bash
         env:
           CGO_ENABLED: "0"
@@ -75,6 +75,10 @@ jobs:
           want_gitoid="$(sed -n 's/.*"gitoid":"\([^"]*\)".*/\1/p' "$fixture")"
           got_gitoid="gitoid:blob:sha1:$(git hash-object --no-filters "$RUNNER_TEMP/walsy-system1")"
           [ "$got_gitoid" = "$want_gitoid" ] || { echo "linux fixture gitoid drift: build $got_gitoid vs pinned $want_gitoid"; exit 1; }
+          # Scope: darwin/arm64 identity (walsy-system1.digest.json) is only
+          # citation-checked above; no CI job rebuilds it. This runner's
+          # linux/amd64 fixture is the only byte claim proven here.
+          echo "NOTE: darwin identity citation-checked only; linux fixture is the only byte claim"
           echo "binary digest matches citation"
 
       # The pinned linux bytes cannot be reproduced locally: a local

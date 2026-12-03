@@ -29,6 +29,10 @@ jobs:
           # bundled instead of shipping a digest that belongs to another binary.
           sha256sum walsy-system1 | tee walsy-system1.sha256
           sha256sum -c decision_items.json.sha256.sig
+          # The .sig suffix is legacy: the file is a plain sha256 checksum, not
+          # a signature. Publish it under its true name next to the file it
+          # covers so the bundle checks itself.
+          cp decision_items.json.sha256.sig decision_items.json.sha256
       - name: Upload one atomic bundle
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
@@ -40,4 +44,5 @@ jobs:
           path: |
             walsy-system1
             walsy-system1.sha256
-            decision_items.json.sha256.sig
+            internal/app/decision_items.json
+            decision_items.json.sha256
