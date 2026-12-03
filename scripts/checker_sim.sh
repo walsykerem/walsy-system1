@@ -33,8 +33,8 @@ cache_out="$(go test -v -count=1 -run '^TestNoDiskCacheDirOnMCPStart$' ./interna
 if printf '%s\n' "$cache_out" | grep -q -- '--- PASS: TestNoDiskCacheDirOnMCPStart'; then ok "cache-dir"; else no "cache-dir"; fi
 
 # 3. SO state build benchmark still runs (short smoke, not the 200k timing run).
-bench_out="$(go test -bench='^BenchmarkSOStateBuild$' -run='^$' -benchtime=200x ./internal/app 2>&1 || true)"
-if printf '%s\n' "$bench_out" | grep -q -- 'BenchmarkSOStateBuild/'; then
+if bench_out="$(go test -bench='^BenchmarkSOStateBuild$' -run='^$' -benchtime=200x ./internal/app 2>&1)" &&
+  printf '%s\n' "$bench_out" | grep -q -- 'BenchmarkSOStateBuild/'; then
   ok "bench-so-state"
 else
   no "bench-so-state"
@@ -42,6 +42,8 @@ fi
 
 if [ "${CHECKER_SIM_SKIP_LIVE:-0}" = "1" ]; then
   sk "dashboard-live (CHECKER_SIM_SKIP_LIVE=1)"
+elif ! command -v lsof >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
+  no "dashboard-tools (lsof/curl missing)"
 else
   # 4. Exactly one dashboard listener, bound to loopback:8787.
   lsof_out="$(lsof -nP -iTCP:8787 -sTCP:LISTEN 2>/dev/null || true)"

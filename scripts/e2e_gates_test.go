@@ -448,3 +448,36 @@ func TestGateAsciiscanExitCodes(t *testing.T) {
 		t.Fatalf("empty list exit = %d, want 2", code)
 	}
 }
+
+// A test bundle that collects zero files would still upload a MANIFEST and
+// pass the upload step, so the workflow must fail on an empty collection.
+func TestGateTestBundleRequiresFiles(t *testing.T) {
+	block := gate_runBlock(t, filepath.Join(gate_repo(t), ".github", "workflows", "test-bundle.yml"))
+	run := func(dir string) (string, string, int) {
+		return gate_execEnv(t, dir, []string{
+			"RUNNER_TEMP=" + filepath.Join(dir, "tmp"),
+			"GITHUB_SHA=deadbeef",
+		}, "bash", "-c", block)
+	}
+
+	empty := t.TempDir()
+	_, errOut, code := run(empty)
+	if code == 0 {
+		t.Fatal("empty test tree passed the bundle step")
+	}
+	if !strings.Contains(errOut, "no test files collected") {
+		t.Fatalf("stderr = %q, want no-test-files error", errOut)
+	}
+
+	good := t.TempDir()
+	if err := os.WriteFile(filepath.Join(good, "x_test.go"), []byte("package x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, _, code := run(good)
+	if code != 0 {
+		t.Fatalf("one-test tree exit = %d, want 0", code)
+	}
+	if !strings.Contains(out, "files: 1") {
+		t.Fatalf("manifest missing file count:\n%s", out)
+	}
+}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -109,5 +110,58 @@ func TestCheckerSimScriptVerdict(t *testing.T) {
 	}
 	if !failed && err != nil {
 		t.Fatalf("no FAIL printed but exit non-zero: %v\n%s", err, out)
+	}
+}
+
+// A benchmark that prints its name and then fails must not count as PASS: the
+// script checks the go test exit status, not just the benchmark name.
+func TestCheckerSimBenchFailureBites(t *testing.T) {
+	repo, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, err := os.ReadFile(filepath.Join(repo, "scripts", "checker_sim.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "scripts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "internal", "app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "scripts", "checker_sim.sh"), script, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var tests strings.Builder
+	tests.WriteString("package app\n")
+	for i := 0; i < 758; i++ {
+		fmt.Fprintf(&tests, "func TestFiller%d() {}\n", i)
+	}
+	if err := os.WriteFile(filepath.Join(root, "internal", "app", "app_test.go"), []byte(tests.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(root, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakeGo := "#!/bin/sh\ncase \"$*\" in\n  *-bench=*) echo 'BenchmarkSOStateBuild/'; exit 1 ;;\n  *) echo '--- PASS: TestNoDiskCacheDirOnMCPStart'; exit 0 ;;\nesac\n"
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(fakeGo), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", filepath.Join(root, "scripts", "checker_sim.sh"))
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(),
+		"PATH="+bin+":"+os.Getenv("PATH"),
+		"GOCACHE="+filepath.Join(root, "gocache"),
+		"CHECKER_SIM_SKIP_LIVE=1",
+	)
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("script passed a failed benchmark:\n%s", out)
+	}
+	if !strings.Contains(string(out), "FAIL bench-so-state") {
+		t.Fatalf("failed benchmark not reported:\n%s", out)
 	}
 }
