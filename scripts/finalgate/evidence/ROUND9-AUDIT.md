@@ -44,7 +44,7 @@ Fixes in `sim_e1_e2_test.go`, `sim_q3_q4_test.go`, `sim_q5_q6_test.go`, `checker
 
 ## Docs (6)
 
-`SURFACES.md` gained shipped LOGS/PROMPTS surfaces (`/api/logs/clear`, `/api/prompts/add`, tail-limited read, toast forwarding) and dropped the stale `.Demo` bullet (deleted in round 5, see `ROUND5-AUDIT.md:43`). `CHANGELOG.md` gained a 0.1.0-fix-9 entry. `RAPOR.md` cites the verified AES S-box offset `0x899440`. Finalgate claims K12/K13/K15/K16 refreshed with current evidence (see `scripts/finalgate/main.go:45-48`).
+`SURFACES.md` gained shipped LOGS/PROMPTS surfaces (`/api/logs/clear`, `/api/prompts/add`, tail-limited read, toast forwarding) and dropped the stale `.Demo` bullet (deleted in round 5, see `ROUND5-AUDIT.md:43`). `CHANGELOG.md` gained a 0.1.0-fix-9 entry. `RAPOR.md` cites the verified AES S-box offset `0x8b54a0`. Finalgate claims K12/K13/K15/K16 refreshed with current evidence (see `scripts/finalgate/main.go:49-52`).
 
 ## Provider probe fix (the round-9 headline defect)
 
@@ -75,7 +75,7 @@ Live sweep exposed two wire defects, both SO-approved and applied:
 ## Verification evidence
 
 - full `CGO_ENABLED=0 go test -count=1 ./...` — EXIT 0, 7/7 packages
-- `scripts/verify.sh` — EXIT 1, 9/10: `scripts/finalgate/evidence/K12.txt` stops at stage 9 with the release gate blocked on approval (`RELEASE_APPROVAL` + `m1_approval_owner`)
+- `scripts/verify.sh` — round 9 at the time: EXIT 1, 9/10, `scripts/finalgate/evidence/K12.txt` stopped at stage 9 with the release gate blocked on approval (`RELEASE_APPROVAL` + `m1_approval_owner`). The shipped `K12.txt` is a later, honest re-capture of the same tree: stage 9 prints `SKIP 9/10`, stage 10 prints `PASS 9/10, skipped: 9` and the script ends `EXIT=0`
 - `scripts/relay56/TRANSCRIPT.txt` — 28 PASS, 0 FAIL, RELAY-OK
 - `scripts/finalgate/evidence/K15.txt` — 3 local, 55 admitted, 52 refused, 55 low-conf steered, 52 low-confidence non-proceed, 3 with no non-proceed label
 - historical shipped binary `2ec4526bef5588f524f42be2714b8a5dbc5adefb924b496e1310535d1ff0dde6` (2026-11-26 build record, not the current artifact), 11143 pclntab funcs, AES S-box `0x8ad480`
@@ -126,6 +126,6 @@ Three configuration findings that are not product defects:
   probe fails over truthfully. That endpoint needs its own contract check and
   is not covered by the round-9 fix.
 
-Test-harness note: the root package's `TestMain` (`testhome_test.go:11-26`)
+Test-harness note: the internal/app package's `TestMain` (`internal/app/testhome_test.go:11-26`)
 replaces `HOME` with a fresh temp dir, so a test that must read the real key
 store has to point `HOME` back at the real home with `t.Setenv`.

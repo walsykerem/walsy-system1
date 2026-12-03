@@ -1,3 +1,6 @@
+# Recorded by the round-9 finalgate run. The AGGREGATE line below was printed by
+# that revision; scripts/finalgate/main.go today prints 'mean over N closed claims'.
+# The per-claim lines and the verdict are unchanged.
 K1   done    0.8753
 K2   done    0.8579
 K3   done    0.8483

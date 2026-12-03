@@ -87,9 +87,16 @@ This is disclosed rather than hidden.
 - `CGO_ENABLED=0 go test -count=1 ./...` — `ok` for root, finalgate, relay56.
 - `CGO_ENABLED=1 go test -race -count=1 ./...` clean.
 - `bash scripts/verify.sh` — **PASS 8/8**; digest `c16fa26faa7718753b779120e857cc813f206de574c0b05fe14292731f10a82b`,
-  kind macho, `ascii clean: 74 files`, 244 root test funcs. Verbatim output: K12.txt.
-- Relay harness on the shipped binary — **28 PASS 0 FAIL RELAY-OK**. Verbatim
-  transcript: `scripts/relay56/TRANSCRIPT.txt` (timestamp 2026-11-22T17:33:13Z).
+  kind macho, `ascii clean: 74 files`, 244 root test funcs. Those are the round-5
+  numbers and they no longer describe the shipped tree: the current capture is
+  `scripts/finalgate/evidence/K12.txt` (`PASS 9/10, skipped: 9`,
+  `ascii clean: 249 files`, 758 `internal/app` test functions,
+  `lrecon digest: 72d81581…`).
+- Relay harness on the shipped binary — **28 PASS 0 FAIL RELAY-OK**. The current
+  `scripts/relay56/TRANSCRIPT.txt` was re-recorded on 2026-12-03T13:09:38Z and
+  runs a **source copy** of the harness binary (only `soEndpointDefaultBase`
+  overridden; the shipped `72d81581…` artifact was not touched), so it does not
+  re-prove the shipped binary.
 - `scripts/finalgate` — **VERDICT COMPLETE 24/24, AGGREGATE 0.8600, min 0.8106,
   open 0**. Verbatim run: FINALGATE-R5.txt.
 

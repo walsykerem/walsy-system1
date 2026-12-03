@@ -23,6 +23,10 @@ import (
 
 const defaultEndpoint = "https://evren-llmapi.ssyz.org.tr/v1/systemone"
 
+// refuseRedirect keeps the provider from redirecting the caller's key to a
+// host the operator never approved; Go forwards x-api-key across a hop.
+func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
 type soAnswer struct {
 	Type          string             `json:"type"`
 	Choice        string             `json:"choice"`
@@ -55,7 +59,7 @@ func main() {
 
 // State quotes recorded local evidence verbatim; it never re-runs or asserts a
 // check this process did not perform.
-const finalStateFmt = "verify.sh stage 9 gate for %s; local evidence files recorded below (if any) (recorded outputs, NOT re-run by this gate):\n%s\nM1 approval owner: %s; approval status: %s (PENDING means no tag/digest-bound approval was recorded); this call checks local verification evidence only, NOT a release decision; advisory fail-open"
+const finalStateFmt = "verify.sh stage 9 gate for %s; all four local evidence files are required and recorded below (recorded outputs, NOT re-run by this gate):\n%s\nM1 approval owner: %s; approval status: %s (PENDING means no tag/digest-bound approval was recorded); this call checks local verification evidence only, NOT a release decision; advisory fail-open"
 
 // approvalConfigAsserted names exactly what was established: the same owner
 // appears in env and config and that config names this build. It is an
@@ -106,9 +110,98 @@ func checkEvidence(root string) error {
 				return fmt.Errorf("evidence %s lacks %q", rel, want)
 			}
 		}
+		if err := evidenceShape(root, rel, body); err != nil {
+			return err
+		}
 		if err := freshEvidence(root, rel, body); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// evidenceShape is the shape each cited file must have to be that file's run:
+// a summary of a run, or a stub with the right anchors, is not evidence of it.
+func evidenceShape(root, rel, body string) error {
+	switch rel {
+	case "scripts/finalgate/evidence/FINALGATE-R9.txt":
+		return finalgateShape(root, body)
+	case "scripts/finalgate/evidence/K12.txt":
+		// The digest line is what ties the transcript to the current binary.
+		if !recordedDigest.MatchString(body) {
+			return fmt.Errorf("evidence %s lacks a 64-hex lrecon digest line", rel)
+		}
+		return nil
+	case "scripts/finalgate/evidence/K15.txt":
+		return testShape(rel, body, "TestEveryDecisionPointSteers")
+	case "scripts/finalgate/evidence/K16.txt":
+		return testShape(rel, body, "TestEveryDecisionPointLive")
+	}
+	return nil
+}
+
+// finalgateShape wants the recorded final-gate run to close exactly the claims
+// the final gate asserts today: a one-line summary, or a transcript of a
+// different claim set, is not evidence of that run.
+func finalgateShape(root, body string) error {
+	want, err := finalgateClaimIDs(root)
+	if err != nil {
+		return err
+	}
+	got := map[string]bool{}
+	for _, m := range recordedClaim.FindAllStringSubmatch(body, -1) {
+		if got[m[1]] {
+			return fmt.Errorf("evidence FINALGATE-R9.txt records claim K%s twice", m[1])
+		}
+		got[m[1]] = true
+	}
+	for _, id := range want {
+		if !got[id] {
+			return fmt.Errorf("evidence FINALGATE-R9.txt does not record claim K%s", id)
+		}
+	}
+	if len(got) != len(want) {
+		return fmt.Errorf("evidence FINALGATE-R9.txt records %d claims, the final gate asserts %d", len(got), len(want))
+	}
+	v := recordedVerdict.FindStringSubmatch(body)
+	if v == nil {
+		return errors.New("evidence FINALGATE-R9.txt lacks a VERDICT COMPLETE n/n line")
+	}
+	if v[1] != v[2] || v[1] != strconv.Itoa(len(want)) {
+		return fmt.Errorf("evidence FINALGATE-R9.txt verdict %s/%s does not close %d claims", v[1], v[2], len(want))
+	}
+	return nil
+}
+
+// finalgateClaimIDs reads the claim ids the final gate asserts, so a recorded
+// transcript that closed a different claim set cannot pass this gate.
+func finalgateClaimIDs(root string) ([]string, error) {
+	raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash("scripts/finalgate/main.go")))
+	if err != nil {
+		return nil, fmt.Errorf("cannot read the final gate claims: %w", err)
+	}
+	m := claimID.FindAllStringSubmatch(string(raw), -1)
+	if len(m) == 0 {
+		return nil, errors.New("no final gate claim list in scripts/finalgate/main.go")
+	}
+	ids := make([]string, 0, len(m))
+	for _, hit := range m {
+		ids = append(ids, hit[1])
+	}
+	return ids, nil
+}
+
+// testShape wants the recorded go test output of one named test: the run
+// line, the PASS line and the package result line the test run prints.
+func testShape(rel, body, test string) error {
+	if !regexp.MustCompile(`(?m)^=== RUN\s+` + regexp.QuoteMeta(test) + `\s*$`).MatchString(body) {
+		return fmt.Errorf("evidence %s lacks the %s run line", rel, test)
+	}
+	if !strings.Contains(body, "--- PASS: "+test) {
+		return fmt.Errorf("evidence %s lacks the %s PASS line", rel, test)
+	}
+	if !recordedOK.MatchString(body) {
+		return fmt.Errorf("evidence %s lacks a go test package result line", rel)
 	}
 	return nil
 }
@@ -122,11 +215,15 @@ var evidenceAnchors = map[string][]string{
 }
 
 var (
-	recordedTests  = regexp.MustCompile(`(?m)^app test functions: ([0-9]+)$`)
-	recordedDigest = regexp.MustCompile(`(?m)^lrecon digest: ([0-9a-f]{64})$`)
-	recordedExit   = regexp.MustCompile(`(?m)^EXIT=[0-9]+$`)
-	recordedPass   = regexp.MustCompile(`(?m)^PASS (?:10|([0-9]))/10(?:, skipped: ([0-9 ]+))?$`)
-	recordedSkip   = regexp.MustCompile(`(?m)^SKIP ([0-9]+)/10:`)
+	recordedTests   = regexp.MustCompile(`(?m)^app test functions: ([0-9]+)$`)
+	recordedDigest  = regexp.MustCompile(`(?m)^lrecon digest: ([0-9a-f]{64})$`)
+	recordedExit    = regexp.MustCompile(`(?m)^EXIT=[0-9]+$`)
+	recordedPass    = regexp.MustCompile(`(?m)^PASS (?:10|([0-9]))/10(?:, skipped: ([0-9 ]+))?$`)
+	recordedSkip    = regexp.MustCompile(`(?m)^SKIP ([0-9]+)/10:`)
+	recordedClaim   = regexp.MustCompile(`(?m)^K([0-9]+)\s+done\s+([0-9]\.[0-9]{4})$`)
+	recordedVerdict = regexp.MustCompile(`(?m)^VERDICT COMPLETE ([0-9]+)/([0-9]+)$`)
+	recordedOK      = regexp.MustCompile(`(?m)^ok\s+\S+\s+\S+$`)
+	claimID         = regexp.MustCompile(`(?m)^\t\{"K([0-9]+)",`)
 )
 
 // transcriptVerdict checks the lines verify.sh prints about itself: the last
@@ -316,7 +413,9 @@ func run(thr float64) error {
 	}
 	req.Header.Set("content-type", "application/json")
 	req.Header.Set("x-api-key", key)
-	resp, err := http.DefaultClient.Do(req)
+	// A redirect would carry the key to a host the operator never approved;
+	// Go forwards x-api-key across a hop, so the redirect is refused.
+	resp, err := (&http.Client{CheckRedirect: refuseRedirect}).Do(req)
 	if err != nil {
 		return err
 	}

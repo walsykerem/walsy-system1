@@ -4,22 +4,21 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
-// The digest fallback chain and the exact verify.sh lines were untested.
+// The file hash wins over the reported metadata, and a report without the
+// file hash has nothing to compare a manifest against: the metadata digest
+// and the uuid do not stand in for it.
 func TestGapScriptDigestFallbacksAndOutput(t *testing.T) {
 	cases := []struct {
 		name, body, want string
 	}{
 		{"file sha wins over metadata digest", `{"digest":"sha-main","target":{"file_sha256":"sha-file"},"uuid":"u","kind":"macho"}`,
 			"lrecon digest: sha-file\nlrecon kind: macho\n"},
-		{"digest fallback", `{"digest":"sha-main","target":{"file_sha256":""},"uuid":"u","kind":"elf"}`,
-			"lrecon digest: sha-main\nlrecon kind: elf\n"},
-		{"uuid fallback", `{"digest":"","target":{"file_sha256":""},"uuid":"u","kind":"wasm"}`,
-			"lrecon digest: u\nlrecon kind: wasm\n"},
-		{"empty kind still printed", `{"uuid":"u"}`,
-			"lrecon digest: u\nlrecon kind: \n"},
+		{"empty kind still printed", `{"uuid":"u","target":{"file_sha256":"sha-file"}}`,
+			"lrecon digest: sha-file\nlrecon kind: \n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -36,6 +35,31 @@ func TestGapScriptDigestFallbacksAndOutput(t *testing.T) {
 			}
 			if errOut.Len() != 0 {
 				t.Fatalf("stderr = %q, want empty", errOut.String())
+			}
+		})
+	}
+
+	metadata := []struct {
+		name, body string
+	}{
+		{"metadata digest is not a file hash", `{"digest":"sha-main","target":{"file_sha256":""},"uuid":"u","kind":"elf"}`},
+		{"uuid is not a file hash", `{"digest":"","target":{"file_sha256":""},"uuid":"u","kind":"wasm"}`},
+	}
+	for _, tc := range metadata {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "report.json")
+			if err := os.WriteFile(p, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var out, errOut bytes.Buffer
+			if code := run([]string{p}, &out, &errOut); code == 0 {
+				t.Fatal("exit = 0, want non-zero without a file hash")
+			}
+			if strings.Contains(out.String(), "lrecon digest:") {
+				t.Fatalf("stdout = %q, want no digest line", out.String())
+			}
+			if !strings.Contains(errOut.String(), "no target.file_sha256") {
+				t.Fatalf("stderr = %q, want no-file-hash error", errOut.String())
 			}
 		})
 	}

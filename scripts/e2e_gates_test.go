@@ -222,20 +222,23 @@ func TestGateCheckerAuditFailsOnVanishedName(t *testing.T) {
 	}
 }
 
-// The recondigest gate must exit 0 on a digest and non-zero with no digest line
-// when the report carries none.
+// The recondigest gate must exit 0 on a report that carries the file hash
+// and non-zero without a digest line when the report carries none. A
+// top-level digest is reported metadata, not the file hash, so it does not
+// stand in for it.
 func TestGateRecondigestExitCodes(t *testing.T) {
 	bin := gate_buildCLI(t, "./scripts/recondigest")
 	dir := t.TempDir()
+	hash := strings.Repeat("a", 64)
 	good := filepath.Join(dir, "good.json")
-	if err := os.WriteFile(good, []byte(`{"digest":"sha-main","kind":"macho"}`), 0o600); err != nil {
+	if err := os.WriteFile(good, []byte(`{"kind":"macho","target":{"file_sha256":"`+hash+`"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	out, _, code := gate_exec(t, dir, bin, good)
 	if code != 0 {
 		t.Fatalf("good report exit = %d, want 0", code)
 	}
-	for _, want := range []string{"lrecon digest: sha-main", "lrecon kind: macho"} {
+	for _, want := range []string{"lrecon digest: " + hash, "lrecon kind: macho"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("good report missing %q:\n%s", want, out)
 		}
@@ -252,7 +255,22 @@ func TestGateRecondigestExitCodes(t *testing.T) {
 	if strings.Contains(out, "lrecon digest:") {
 		t.Fatalf("digest line printed with no digest:\n%s", out)
 	}
-	if !strings.Contains(errOut, "no digest in report") {
+	if !strings.Contains(errOut, "no target.file_sha256") {
+		t.Fatalf("stderr = %q, want no-digest error", errOut)
+	}
+
+	metadata := filepath.Join(dir, "metadata.json")
+	if err := os.WriteFile(metadata, []byte(`{"digest":"sha-main","uuid":"u-1","kind":"macho"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, errOut, code = gate_exec(t, dir, bin, metadata)
+	if code == 0 {
+		t.Fatal("gate passed on metadata alone")
+	}
+	if strings.Contains(out, "lrecon digest:") {
+		t.Fatalf("digest line printed from reported metadata:\n%s", out)
+	}
+	if !strings.Contains(errOut, "no target.file_sha256") {
 		t.Fatalf("stderr = %q, want no-digest error", errOut)
 	}
 

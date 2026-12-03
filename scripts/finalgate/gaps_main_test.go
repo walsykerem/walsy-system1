@@ -54,7 +54,7 @@ func TestGapScriptMain(t *testing.T) {
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Content-Type": []string{"application/json"}},
-			Body:       io.NopCloser(strings.NewReader(`{"answers":{"claim":{"choice":"done","confidence":0.95}}}`)),
+			Body:       io.NopCloser(strings.NewReader(`{"model":"clef","answers":{"claim":{"choice":"done","confidence":0.95}}}`)),
 		}, nil
 	})
 	out := gapMainStdout(t, func() {
@@ -88,7 +88,7 @@ func TestGapScriptMainMissingDoesNotInflateAggregate(t *testing.T) {
 		if calls.Add(1) == 1 {
 			choice = "missing"
 		}
-		body := fmt.Sprintf(`{"answers":{"claim":{"choice":%q,"confidence":0.95}}}`, choice)
+		body := fmt.Sprintf(`{"model":"clef","answers":{"claim":{"choice":%q,"confidence":0.95}}}`, choice)
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Content-Type": []string{"application/json"}},
@@ -123,7 +123,7 @@ func TestGapScriptMainThresholdComesFromFlag(t *testing.T) {
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Content-Type": []string{"application/json"}},
-			Body:       io.NopCloser(strings.NewReader(`{"answers":{"claim":{"choice":"done","confidence":0.95}}}`)),
+			Body:       io.NopCloser(strings.NewReader(`{"model":"clef","answers":{"claim":{"choice":"done","confidence":0.95}}}`)),
 		}, nil
 	})
 	code := 0

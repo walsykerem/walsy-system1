@@ -115,9 +115,9 @@ rendered.
 - `GET /ui/combo/sheet` — minimal iframe document with the RUN COMBO form.
   `POST /ui/combo/run` renders the ordered probe result inside that iframe; the
   home page never navigates and there is no standalone result page.
-All ten built-in providers ship a documented default endpoint (OpenRouter,
-Ollama Cloud, OpenCode Zen, System One variants, Nace Drex, Ollama Local,
-Flide Local, Cloudflare Clef). Cloudflare Clef is the Workers AI model `@cf/cloudflare/clef`
+All ten built-in providers ship a documented default endpoint (`internal/app/provider.go:29-38`):
+OpenRouter, Ollama Cloud, v1m System One, Evren System One, Command Code,
+Nace Drex, Ollama Local, Flide Local, Cloudflare Clef and OpenCode Zen. Cloudflare Clef is the Workers AI model `@cf/cloudflare/clef`
 (https://developers.cloudflare.com/workers-ai/models/clef/): it takes the same
 `state`/`questions` body, has no dedicated SDK (Workers AI binding `env.AI.run`
 or plain REST), and its template contains `YOUR_ACCOUNT_ID`; replace it in
@@ -143,8 +143,10 @@ locks and only the sheet body scrolls. No key values are rendered.
   the next. No 503 is returned. The dashboard's combo sheet runs the same probe
   inside the home page; the parent page never navigates.
 
-The `DEMO/OK`, `DEMO/DOWN`, `DEMO/SLOW` chips are view-model only — they are not
-written into the provider registry.
+The `DEMO/OK`, `DEMO/DOWN`, `DEMO/SLOW` chips were removed with the demo provider
+plumbing in round 5 (`scripts/finalgate/evidence/ROUND5-AUDIT.md:43`); the
+dashboard no longer renders them and no demo entry reaches the provider
+registry.
 
 ## Docs
 

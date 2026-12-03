@@ -8,6 +8,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -61,7 +62,9 @@ var claims = []claim{
 }
 
 type reply struct {
-	Answers map[string]struct {
+	Model       string `json:"model"`
+	RoutedModel string `json:"routed_model"`
+	Answers     map[string]struct {
 		Choice     string  `json:"choice"`
 		Confidence float64 `json:"confidence"`
 	} `json:"answers"`
@@ -316,7 +319,10 @@ func ask(c claim) (string, float64, error) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("x-api-key", key())
-	resp, err := (&http.Client{Timeout: 25 * time.Second}).Do(req)
+	// A redirect would carry the key to a host the operator never approved;
+	// Go forwards x-api-key across a hop, so the redirect is refused.
+	client := &http.Client{Timeout: 25 * time.Second, CheckRedirect: refuseRedirect}
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", 0, err
 	}
@@ -326,12 +332,18 @@ func ask(c claim) (string, float64, error) {
 		return "", 0, fmt.Errorf("http %d: %.160s", resp.StatusCode, raw)
 	}
 	// encoding/json would accept duplicate/case-variant keys and trailing docs,
-	// letting a malformed reply turn a missing acceptance into done.
-	if _, err := app.StrictSOObject(raw, map[string]bool{"answers": true}); err != nil {
+	// letting a malformed reply turn a missing acceptance into done. The
+	// provider reply carries the model and usage the gate asks about, so the
+	// accepted shape is the documented one, not answers alone.
+	if _, err := app.StrictSOObject(raw, map[string]bool{"model": true, "routed_model": true, "answers": true, "usage": true, "session_id": true, "prompt_cache_key": true, "id": true}); err != nil {
 		return "", 0, fmt.Errorf("malformed SO response: %w", err)
 	}
 	var out reply
 	if err := json.Unmarshal(raw, &out); err != nil {
+		return "", 0, err
+	}
+	// An absent model lets any stub pass for clef; a real reply names it.
+	if err := checkModel(out.Model, out.RoutedModel); err != nil {
 		return "", 0, err
 	}
 	a, ok := out.Answers["claim"]
@@ -343,6 +355,30 @@ func ask(c claim) (string, float64, error) {
 	}
 	return a.Choice, a.Confidence, nil
 }
+
+// checkModel confirms the reply names the clef model this gate asked for.
+func checkModel(model, routed string) error {
+	if model == "" && routed == "" {
+		return errors.New("System One response names no model, cannot confirm clef")
+	}
+	for _, got := range []string{model, routed} {
+		if got == "" {
+			continue
+		}
+		last := got
+		if i := strings.LastIndex(got, "/"); i >= 0 {
+			last = got[i+1:]
+		}
+		if last != "clef" {
+			return fmt.Errorf("System One model %q is not clef", got)
+		}
+	}
+	return nil
+}
+
+// refuseRedirect keeps the provider from redirecting the caller's key to a
+// host the operator never approved; Go forwards x-api-key across a hop.
+func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 func main() {
 	thr := flag.Float64("so-final-complete", 0.8, "minimum System One confidence")

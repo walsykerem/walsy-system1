@@ -32,12 +32,12 @@ func TestGapScriptAskParsesVerdictAndHeaders(t *testing.T) {
 		status                     int
 		conf                       float64
 	}{
-		{"done", `{"answers":{"claim":{"choice":"done","confidence":0.93}}}`, "", "done", 200, 0.93},
-		{"missing label is returned", `{"answers":{"claim":{"choice":"missing","confidence":0.4}}}`, "", "missing", 200, 0.4},
+		{"done", `{"model":"clef","answers":{"claim":{"choice":"done","confidence":0.93}}}`, "", "done", 200, 0.93},
+		{"missing label is returned", `{"model":"clef","answers":{"claim":{"choice":"missing","confidence":0.4}}}`, "", "missing", 200, 0.4},
 		{"http error", `boom`, "http 503", "", 503, 0},
 		{"malformed json", `{not json`, "invalid character", "", 200, 0},
-		{"no answer", `{"answers":{}}`, "no label", "", 200, 0},
-		{"empty choice", `{"answers":{"claim":{"choice":"","confidence":0.9}}}`, "no label", "", 200, 0},
+		{"no answer", `{"model":"clef","answers":{}}`, "no label", "", 200, 0},
+		{"empty choice", `{"model":"clef","answers":{"claim":{"choice":"","confidence":0.9}}}`, "no label", "", 200, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

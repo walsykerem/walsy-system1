@@ -2,11 +2,13 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -34,7 +36,7 @@ func TestVerdict(t *testing.T) {
 }
 
 func TestFinalStateClaimsOnlyLocalVerification(t *testing.T) {
-	for _, want := range []string{"PENDING", "NOT a release decision", "recorded outputs, NOT re-run", "recorded below (if any)"} {
+	for _, want := range []string{"PENDING", "NOT a release decision", "recorded outputs, NOT re-run", "all four local evidence files are required"} {
 		if !strings.Contains(finalStateFmt, want) {
 			t.Fatalf("finalStateFmt omits %q; do not restore an evidence-free release claim", want)
 		}
@@ -93,13 +95,25 @@ func writeEvidence(t *testing.T, root string) {
 	if err := os.WriteFile(filepath.Join(root, "walsy-system1.digest.json"), []byte(manifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Every cited file carries the anchors checkEvidence requires, so a
-	// fixture is a plausible transcript rather than a stub that only exists.
+	// The claim ids the final gate asserts today; the recorded transcript has
+	// to close exactly these.
+	var src, transcript strings.Builder
+	for i := 1; i <= 24; i++ {
+		id := "K" + strconv.Itoa(i)
+		fmt.Fprintf(&src, "\t{%q, \"claim %d\"},\n", id, i)
+		fmt.Fprintf(&transcript, "%s   done    0.9000\n", id)
+	}
+	if err := os.WriteFile(filepath.Join(root, "scripts", "finalgate", "main.go"),
+		[]byte("package main\n\nvar claims = []claim{\n"+src.String()+"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Every cited file carries the anchors and the shape checkEvidence
+	// requires, so a fixture is a plausible transcript rather than a stub.
 	bodies := []string{
-		"K1 done 0.9\nAGGREGATE 0.9 mean over 1 claims\nVERDICT COMPLETE 1/1\n",
-		"== 1/10 gofmt ==\napp test functions: 0\nlrecon digest: nil\nPASS 10/10\nEXIT=0\n",
-		"=== RUN   TestEveryDecisionPointSteers\n--- PASS: TestEveryDecisionPointSteers (0.12s)\n",
-		"=== RUN   TestEveryDecisionPointLive\n--- PASS: TestEveryDecisionPointLive (10.02s)\n",
+		transcript.String() + "AGGREGATE 0.9000 mean over 24 claims\nVERDICT COMPLETE 24/24\n",
+		"== 1/10 gofmt ==\napp test functions: 0\nlrecon digest: " + fixtureDigest + "\nPASS 10/10\nEXIT=0\n",
+		"=== RUN   TestEveryDecisionPointSteers\n--- PASS: TestEveryDecisionPointSteers (0.12s)\nPASS\nok  \twalsy-system1\t0.513s\n",
+		"=== RUN   TestEveryDecisionPointLive\n--- PASS: TestEveryDecisionPointLive (10.02s)\nPASS\nok  \twalsy-system1\t10.430s\n",
 	}
 	for i, rel := range evidenceFiles {
 		body := bodies[i]
@@ -154,11 +168,11 @@ func TestCheckEvidenceRejectsStaleTranscript(t *testing.T) {
 		root := t.TempDir()
 		writeEvidence(t, root)
 		staleTree(t, root)
-		k12(t, root, k12Body("app test functions: 1\nlrecon digest: nil"))
+		k12(t, root, k12Body("app test functions: 1\nlrecon digest: "+fixtureDigest+""))
 		if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "evidence stale") {
 			t.Fatalf("checkEvidence(stale count) = %v, want evidence stale", err)
 		}
-		k12(t, root, k12Body("app test functions: 2\nlrecon digest: nil"))
+		k12(t, root, k12Body("app test functions: 2\nlrecon digest: "+fixtureDigest+""))
 		if err := checkEvidence(root); err != nil {
 			t.Fatalf("checkEvidence(current count) = %v", err)
 		}
@@ -167,7 +181,7 @@ func TestCheckEvidenceRejectsStaleTranscript(t *testing.T) {
 	t.Run("failed run recorded", func(t *testing.T) {
 		root := t.TempDir()
 		writeEvidence(t, root)
-		k12(t, root, "app test functions: 0\nlrecon digest: nil\nPASS 10/10\nEXIT=1\n")
+		k12(t, root, "app test functions: 0\nlrecon digest: "+fixtureDigest+"\nPASS 10/10\nEXIT=1\n")
 		if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "evidence records a failed run") {
 			t.Fatalf("checkEvidence(failed run) = %v, want failed run", err)
 		}
@@ -192,7 +206,7 @@ func TestCheckEvidenceRejectsStaleTranscript(t *testing.T) {
 	t.Run("hand-written exit line", func(t *testing.T) {
 		root := t.TempDir()
 		writeEvidence(t, root)
-		k12(t, root, "app test functions: 0\nlrecon digest: nil\nEXIT=0\n")
+		k12(t, root, "app test functions: 0\nlrecon digest: "+fixtureDigest+"\nEXIT=0\n")
 		if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "want a PASS n/10 verdict then EXIT=0") {
 			t.Fatalf("checkEvidence(no verdict) = %v, want refusal of a bare EXIT line", err)
 		}
@@ -201,7 +215,7 @@ func TestCheckEvidenceRejectsStaleTranscript(t *testing.T) {
 	t.Run("verdict claims a stage it skipped", func(t *testing.T) {
 		root := t.TempDir()
 		writeEvidence(t, root)
-		k12(t, root, "app test functions: 0\nlrecon digest: nil\nSKIP 9/10: M1 approval pending\nPASS 10/10\nEXIT=0\n")
+		k12(t, root, "app test functions: 0\nlrecon digest: "+fixtureDigest+"\nSKIP 9/10: M1 approval pending\nPASS 10/10\nEXIT=0\n")
 		if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "does not add up") {
 			t.Fatalf("checkEvidence(skip hidden in verdict) = %v, want does not add up", err)
 		}
@@ -210,7 +224,7 @@ func TestCheckEvidenceRejectsStaleTranscript(t *testing.T) {
 	t.Run("verdict hides one of two skips", func(t *testing.T) {
 		root := t.TempDir()
 		writeEvidence(t, root)
-		k12(t, root, "app test functions: 0\nlrecon digest: nil\nSKIP 5/10: lrecon opt-in\nSKIP 9/10: M1 approval pending\nPASS 9/10, skipped: 9\nEXIT=0\n")
+		k12(t, root, "app test functions: 0\nlrecon digest: "+fixtureDigest+"\nSKIP 5/10: lrecon opt-in\nSKIP 9/10: M1 approval pending\nPASS 9/10, skipped: 9\nEXIT=0\n")
 		if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "does not add up") {
 			t.Fatalf("checkEvidence(short skip list) = %v, want does not add up", err)
 		}
@@ -219,9 +233,48 @@ func TestCheckEvidenceRejectsStaleTranscript(t *testing.T) {
 	t.Run("verdict lists a stage with no skip line", func(t *testing.T) {
 		root := t.TempDir()
 		writeEvidence(t, root)
-		k12(t, root, "app test functions: 0\nlrecon digest: nil\nPASS 9/10, skipped: 9\nEXIT=0\n")
+		k12(t, root, "app test functions: 0\nlrecon digest: "+fixtureDigest+"\nPASS 9/10, skipped: 9\nEXIT=0\n")
 		if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "no SKIP 9/10 line") {
 			t.Fatalf("checkEvidence(unrecorded skip) = %v, want no SKIP line refusal", err)
+		}
+	})
+}
+
+// TestCheckEvidenceRejectsSummaries proves a file that carries the anchors
+// but not the run is refused: the release gate must not accept a summary of a
+// run as the run itself.
+func TestCheckEvidenceRejectsSummaries(t *testing.T) {
+	t.Run("final gate summary instead of the transcript", func(t *testing.T) {
+		root := t.TempDir()
+		writeEvidence(t, root)
+		summary := "K1 done 0.9\nAGGREGATE 0.9 mean over 1 claims\nVERDICT COMPLETE 1/1\n"
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(evidenceFiles[0])), []byte(summary), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "does not record claim") {
+			t.Fatalf("checkEvidence(summary) = %v, want refusal", err)
+		}
+	})
+	t.Run("test transcript without the package result", func(t *testing.T) {
+		root := t.TempDir()
+		writeEvidence(t, root)
+		partial := "=== RUN   TestEveryDecisionPointSteers\n--- PASS: TestEveryDecisionPointSteers (0.12s)\n"
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(evidenceFiles[2])), []byte(partial), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "package result line") {
+			t.Fatalf("checkEvidence(test summary) = %v, want refusal", err)
+		}
+	})
+	t.Run("verify transcript without the digest", func(t *testing.T) {
+		root := t.TempDir()
+		writeEvidence(t, root)
+		noDigest := "app test functions: 0\nlrecon digest: nil\nPASS 10/10\nEXIT=0\n"
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(evidenceFiles[1])), []byte(noDigest), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "64-hex lrecon digest") {
+			t.Fatalf("checkEvidence(no digest) = %v, want refusal", err)
 		}
 	})
 }
@@ -404,5 +457,18 @@ func TestRunRejectsBadVerdictSchemaAndModel(t *testing.T) {
 				t.Fatalf("run error = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// The transcripts the repo carries must satisfy the gate: evidenceShape
+// rejects summaries and stubs, so the shipped evidence is checked here
+// instead of being taken on faith.
+func TestShippedEvidenceSatisfiesGate(t *testing.T) {
+	root, err := findRoot()
+	if err != nil {
+		t.Skipf("repo root not found: %v", err)
+	}
+	if err := checkEvidence(root); err != nil {
+		t.Fatalf("shipped evidence rejected: %v", err)
 	}
 }

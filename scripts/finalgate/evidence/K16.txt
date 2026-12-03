@@ -3,7 +3,7 @@
     registry_sweep_test.go:290:    55  |so-degraded
 --- PASS: TestEveryDecisionPointLive (10.02s)
 PASS
-ok  	walsy-system1	10.430s
+ok  	walsy-system1/internal/app	10.430s
 
 Honest note: WALSY_LIVE=1 WALSY_SO_MODE=enforcing against the real endpoint.
 The test passes because it checks the routing branches and steer contract; it
