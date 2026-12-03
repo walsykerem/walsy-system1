@@ -223,7 +223,17 @@ func loadReceiptChainLocked() *receiptChain {
 			return c
 		}
 		cut := bytes.LastIndexByte(raw, '\n') + 1
-		if err := os.Truncate(path, int64(cut)); err != nil {
+		// O_NOFOLLOW: a symlink planted at the store path must not turn a torn
+		// tail repair into a truncate of some other same-uid file.
+		f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NOFOLLOW, 0600)
+		if err != nil {
+			return nil
+		}
+		err = f.Truncate(int64(cut))
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
 			return nil
 		}
 		raw = raw[:cut]

@@ -61,6 +61,14 @@ func TestLoadReceiptChainAcceptsInitialEmptyStore(t *testing.T) {
 	if err := os.Symlink(target, path); err != nil {
 		t.Fatal(err)
 	}
+	// A torn tail (no trailing newline) triggers the repair-truncate path; it
+	// must refuse the symlink instead of truncating the planted target.
+	if loadReceiptChain() != nil {
+		t.Fatal("symlinked store must not load")
+	}
+	if raw, err := os.ReadFile(target); err != nil || string(raw) != "foreign" {
+		t.Fatalf("load truncate followed the symlink: %q err=%v", raw, err)
+	}
 	if err := terminateReceiptLine(path); err == nil {
 		t.Fatal("terminate must refuse a symlinked store, not follow it")
 	}
