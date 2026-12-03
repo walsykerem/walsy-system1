@@ -83,7 +83,7 @@ real-browser agent (F, Chrome on an isolated :8794 instance), then re-checked by
   the PROMPTS sheet keeps its plain POST fallback.
 - F3 LOGS sheet tail read (`uiLogsSheet`, `auditLogRowsTail`, `auditLogEntries` in `logs.go`) — at most `logRingSize` newest
   persisted rows from the last 1 MiB; a fresh load falls back to audit rows.
-- F4 Sheet toast forwarding (`uiLogsSheet` reading `msg` via `uiMsgMs` in `logs.go`) — the redirect's `msg`/`MsgMs`
+- F4 Sheet toast forwarding (`uiLogsSheet` reading `msg` via `uiMsgMs` in `ui.go`) — the redirect's `msg`/`MsgMs`
   render as a timed toast inside the LOGS iframe; `LOGS CLEARED` is `toast-ok`.
 
 ## Fixes applied after the audits

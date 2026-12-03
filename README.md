@@ -81,11 +81,14 @@ and exits 2, so a missing mode is a startup error, never a silent default.
   `TestEnforcingBadJSONFailsOpen`). Low confidence, bad JSON and timeouts stay
   fail-open: a slow or unparseable answer is not an outage.
 
-System One decision capabilities require explicit opt-in: a client frame must
-carry `need_label`, `no_scratch`, `safe`, `reversible`, `authority`, `calibrated`,
-`opt_in` all true, use method `initialize` or `tools/call`, and carry a non-empty
-`phase` that is not an after-/post-model/tool/call/response phase (the scope
-test is `inScope`, called from `buildState`). `before-model` and `pre-model` are
+System One decision capabilities require explicit opt-in: a client frame is in
+scope only when it carries `authority`, `calibrated` and `opt_in` true, uses
+method `initialize` or `tools/call`, and carries a non-empty `phase` that is not
+an after-/post-model/tool/call/response phase; the layer-0 gate then also needs
+`need_label`, `no_scratch`, `safe` and `reversible` (the scope test is `inScope`,
+called from `route.go`, `preflight.go` and `decision_bridge.go`). An in-scope
+frame that fails the gate is never admitted, but advisory mode still sends it as
+the FA5 calibration shadow. `before-model` and `pre-model` are
 the canonical forms; an
 unknown phase such as `UserPromptSubmit` remains in scope, but a non-label-shaped
 body takes the `layer0-shape` pass (`TestRouteLayers`). Missing capability is
@@ -138,9 +141,12 @@ locks and only the sheet body scrolls. No key values are rendered.
 - `POST /ui/build` — builds the selected target into `dist/`; the result is
   rendered in the BUILD TARGET panel.
 - `POST /api/combo/run` with `{"names":[...]}` — probes the named providers in
-  order; first reachable endpoint wins. A 2xx or a non-404 4xx (including 405
-  Method Not Allowed) counts as reachable; 5xx and 404 fail and fall through to
-  the next. No 503 is returned. The dashboard's combo sheet runs the same probe
+  order; first reachable endpoint wins. Only a 2xx counts as reachable. The
+  dashboard hands the step the provider's first stored key when one exists, and
+  any other status then fails over as `key rejected` (401/403) or `non-2xx
+  response` (400/404/422/429/5xx). With no stored key a non-404 4xx (including
+  405 Method Not Allowed) counts as reachable, while 5xx and 404 fail through
+  to the next provider. No 503 is returned. The dashboard's combo sheet runs the same probe
   inside the home page; the parent page never navigates.
 
 The `DEMO/OK`, `DEMO/DOWN`, `DEMO/SLOW` chips were removed with the demo provider

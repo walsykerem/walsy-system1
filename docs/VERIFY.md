@@ -7,7 +7,7 @@ Parent: run `bash scripts/verify.sh` after all parallel agents finish. Do not ru
 1. Client wiring — `-print-client-config` (through `Main`, `opencodeMCPSnippet`) emits `mcp.servers.walsy-system1` with `-transport` plus the listen/upstream argv and no secret; valid JSON (`TestBootstrapPrintClientConfig`, `TestGapMainPrintClientConfig`).
 2. Mode default — `soMode()` returns advisory/enforcing only; an unset mode is a startup refusal (exit 2), not a silent default (`soModeStartupError`, `TestGapStateSOModeStartupRefusals`).
 3. Transport flags — `-transport`, `-listen`, `-upstream`, `-dashboard-listen` and `-print-client-config` are registered and honoured (`TestBootstrapPrintClientConfig`).
-4. Capability opt-in — `soCapability()` always returns an empty `capabilityConfig` (all flags false, `Phase` empty); nothing in `config.txt` can fill it. A frame reaches SO only when it carries `need_label`, `no_scratch`, `safe`, `reversible`, `authority`, `calibrated`, `opt_in` all true and a non-empty `before-model` `phase` itself (`buildState`, `stateEnvelope`); pinned by `TestConfigDeclaredCapabilityNeverBackfillsMCP`.
+4. Capability opt-in — `soCapability()` always returns an empty `capabilityConfig` (all flags false, `Phase` empty); nothing in `config.txt` can fill it. A frame is in scope only when it carries `authority`, `calibrated` and `opt_in` true, method `initialize`/`tools/call`, and a non-empty `phase` that is not an after-/post-model/tool/call/response phase; the layer-0 gate additionally needs `need_label`, `no_scratch`, `safe` and `reversible` (`buildState`, `stateEnvelope`, `inScope`, `gate`); pinned by `TestConfigDeclaredCapabilityNeverBackfillsMCP`.
 5. HTTP security — POST with wrong `Origin` or mismatched `Mcp-Method` to `mcpHTTPHandler()` returns non-200 (`TestAcceptanceGap5HTTPOriginAndMethod`, `TestGapTransportHTTPOriginPolicy`).
 6. Smart router — `routerAllow`, `routerBudgetOK`, `routerRecord`, `routerAudit`, `routerMirrorURL`, and weighted `RunCombo` all work (`TestRouterAllowDeny`, `TestRouterBudgetSpendTable`, `TestRouterAuditRedaction`, `TestRouterMirrorURL`, `TestRtrRouteOrderMixedHealth`).
 7. Per-request gating — `newDecisionBridge()` decides every frame: two distinct initialize frames each reach SO; no one-shot latch (`TestPerRequestGating`).
@@ -36,7 +36,7 @@ Parent: run `bash scripts/verify.sh` after all parallel agents finish. Do not ru
 - enforcing end-to-end: covered by passing `TestEnforcingRegistryRefusalBlocks`, `TestEnforcingBadJSONFailsOpen`, `TestPerRequestGating`, `TestGapE2EEnforcingSOOutageRefusal` (real outage blocks)
 - K16 live sweep: `WALSY_LIVE=1 go test -run TestEveryDecisionPointLive -count=1 -v ./internal/app` (needs a provider key). The finalgate K16 claim (`scripts/finalgate/main.go:52`) cites the recorded transcript `scripts/finalgate/evidence/K16.txt`, not that command.
 - live SO via Evren: `choice=yes` conf bucket `0.8`, key never printed
-- final gate verdict: `complete`, `scripts/finalgate/evidence/FINALGATE-R9.txt` `AGGREGATE 0.8570` / `VERDICT COMPLETE 24/24` (headless render + live binary e2e closed the weak-verdict gaps)
+- finalgate claim grade: `complete`, `scripts/finalgate/evidence/FINALGATE-R9.txt` `AGGREGATE 0.8570` / `VERDICT COMPLETE 24/24` (headless render + live binary e2e closed the weak-verdict gaps). This is the K1-K24 claim grade, not stage 9: the release gate is still `SKIP 9/10` because M1 approval is pending.
 
 Placeholders stay unfilled until the parent runs the suite.
 

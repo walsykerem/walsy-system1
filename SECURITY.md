@@ -19,9 +19,11 @@ frame should proceed. All listeners are loopback-only (`stdio`, unix socket,
   `-32001` JSON-RPC refusals it returns.
 - The local dashboard: `/api/*` and `/ui/*` handlers, same-origin checks, and
   the provider/combo/prompt endpoints.
-- Secret handling: provider keys are read from environment variables
-  (`EVREN_API_KEY`, `COMMANDCODE_API_KEY`); the provider registry stores env var
-  *names*, never key values. Relay state lives under `~/.walsy-system1/` (dir
+- Secret handling: provider keys are read from the environment var named by the
+  provider's `keyEnv` (`EVREN_API_KEY`, `COMMANDCODE_API_KEY`, default `API_KEY`);
+  dashboard `ADD KEY` stores key *values* in `~/.walsy-system1/keys/` (dir
+  `0700`, files `0600`), and the provider registry stores only env var *names*,
+  never key values. Relay state lives under `~/.walsy-system1/` (dir
   `0700`, files `0600`; state, key and registry reads reject symlinks, non-regular
   files and any other mode), and receipts and
   audit rows are redacted so key values, prompts and raw SO answers are never
