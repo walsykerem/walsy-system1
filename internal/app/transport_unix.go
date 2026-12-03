@@ -2,10 +2,12 @@ package app
 
 import (
 	"bufio"
+	"errors"
 	"io"
 	"net"
 	"os"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -19,10 +21,16 @@ func listenUnix(path string) (net.Listener, error) {
 		if st.Mode()&os.ModeSocket == 0 {
 			return nil, &os.PathError{Op: "listen", Path: path, Err: os.ErrExist}
 		}
-		// A live listener answers a dial; only a stale socket is removable.
-		if c, err := net.DialTimeout("unix", path, 100_000_000); err == nil {
+		// A live listener answers a dial; only a refused dial proves the socket
+		// stale. A timeout means a full backlog on a live daemon, so unlinking
+		// here would split clients across two servers.
+		c, err := net.DialTimeout("unix", path, 100_000_000)
+		if err == nil {
 			c.Close()
 			return nil, &os.PathError{Op: "listen", Path: path, Err: os.ErrExist}
+		}
+		if !staleUnixSocket(err) {
+			return nil, &os.PathError{Op: "listen", Path: path, Err: err}
 		}
 		if err := os.Remove(path); err != nil {
 			return nil, err
@@ -105,3 +113,8 @@ func serveUnix(l net.Listener, dial func() (net.Conn, error)) {
 		}()
 	}
 }
+
+// staleUnixSocket reports whether a failed probe dial proves the socket file
+// is dead. Only a refused dial does: a timeout means a live listener whose
+// accept backlog is full, and unlinking it would split clients across servers.
+func staleUnixSocket(err error) bool { return errors.Is(err, syscall.ECONNREFUSED) }

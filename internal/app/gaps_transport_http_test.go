@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -161,6 +162,15 @@ func gapTransportSocketPath(t *testing.T, name string) string {
 // A socket file left behind by a closed listener is stale and must be
 // removable; the live-socket case is covered elsewhere.
 func TestGapTransportUnixStaleSocketReplaced(t *testing.T) {
+	// Only a refused dial proves staleness; a timeout means a live daemon with
+	// a full backlog and its socket must survive another daemon's probe.
+	if !staleUnixSocket(syscall.ECONNREFUSED) {
+		t.Fatal("a refused dial must mark the socket stale")
+	}
+	if staleUnixSocket(&net.OpError{Op: "dial", Net: "unix", Err: os.ErrDeadlineExceeded}) {
+		t.Fatal("a timeout on a live daemon's socket must not mark it stale")
+	}
+
 	path := gapTransportSocketPath(t, "stale.sock")
 	l, err := listenUnix(path)
 	if err != nil {
