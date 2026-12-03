@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"unicode/utf8"
 )
@@ -214,7 +215,8 @@ func TestSimN7(t *testing.T) {
 			t.Fatalf("oracle pin length = %d, want %d", len(d.oraclePin), sha256.Size)
 		}
 
-		soEndpoint = "https://evren-llmapi.ssyz.org.tr/v1/systemome"
+		// Reserved TLD: the pin check must refuse before any network attempt.
+		soEndpoint = "https://drifted.example/v1/systemome"
 		resp, blocked := d.enforcingGate(gateFrame("initialize", 1))
 		if !blocked {
 			t.Error("unknown endpoint was not blocked in enforcing mode")
@@ -244,9 +246,18 @@ func TestSimN7(t *testing.T) {
 		}
 
 		t.Setenv("WALSY_SO_MODE", "advisory")
-		soEndpoint = "https://evren-llmapi.ssyz.org.tr/v1/systemome"
+		var driftHits int32
+		drift := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			atomic.AddInt32(&driftHits, 1)
+			_, _ = io.WriteString(w, `{}`)
+		}))
+		t.Cleanup(drift.Close)
+		soEndpoint = drift.URL + "/v1/systemome"
 		if _, blocked := d.enforcingGate(gateFrame("initialize", 3)); blocked {
 			t.Error("advisory mode blocked an oracle drift")
+		}
+		if atomic.LoadInt32(&driftHits) == 0 {
+			t.Error("advisory drift never reached the drifted oracle")
 		}
 	})
 }

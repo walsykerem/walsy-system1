@@ -524,7 +524,8 @@ func TestSimFA12(t *testing.T) {
 		if len(br.oraclePin) != sha256.Size {
 			t.Errorf("BROKEN FA12 oracle pin length=%d want %d", len(br.oraclePin), sha256.Size)
 		}
-		soEndpoint = "https://evren-llmapi.ssyz.org.tr/v1/systemome"
+		// Reserved TLD: the pin check must refuse before any network attempt.
+		soEndpoint = "https://drifted.example/v1/systemome"
 		resp, blocked := br.enforcingGate(w30_frame("initialize", 1, ""))
 		if !blocked || !w30_hasDriftRefusal(t, resp) {
 			t.Errorf("BROKEN FA12 endpoint drift not refused: blocked=%v resp=%q", blocked, resp)
@@ -536,9 +537,20 @@ func TestSimFA12(t *testing.T) {
 			t.Errorf("BROKEN FA12 key drift not refused: blocked=%v resp=%q", blocked, resp)
 		}
 		t.Setenv("WALSY_SO_MODE", "advisory")
-		soEndpoint = "https://evren-llmapi.ssyz.org.tr/v1/systemome"
+		// Drifted oracle: a local stub, so advisory mode is proven to forward
+		// to the drift endpoint instead of silently skipping it.
+		var driftHits int32
+		drift := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			atomic.AddInt32(&driftHits, 1)
+			_, _ = io.WriteString(w, `{}`)
+		}))
+		t.Cleanup(drift.Close)
+		soEndpoint = drift.URL + "/v1/systemome"
 		if _, blocked := br.enforcingGate(w30_frame("initialize", 3, "")); blocked {
 			t.Error("BROKEN FA12 advisory mode blocked an oracle drift")
+		}
+		if atomic.LoadInt32(&driftHits) == 0 {
+			t.Error("BROKEN FA12 advisory drift never reached the drifted oracle")
 		}
 
 		// HF2: an env credential belongs to its baked provider (or a loopback

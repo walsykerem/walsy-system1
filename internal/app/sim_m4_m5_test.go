@@ -362,20 +362,23 @@ func TestSimM4EvidenceStorage(t *testing.T) {
 		}
 	}
 	w20_run_binary(t, home, so.server.URL)
-	filesAfter, _ := w20_scan(t, home, w20_key, w20_sentinel, `"choice":"yes"`)
+	// Leaks, not just file count: a binary that overwrites an existing HOME
+	// file with a key or sentinel keeps the count equal and must still fail.
+	filesAfter, leaksAfter := w20_scan(t, home, w20_key, w20_sentinel, `"choice":"yes"`)
+	clean := filesAfter == files && len(leaksAfter) == 0
 	switch {
-	case len(found) == len(want) && len(soFound) == len(soWant) && filesAfter == files:
+	case len(found) == len(want) && len(soFound) == len(soWant) && clean:
 		w20_add(t, &out, "M4.3", "WORKS", fmt.Sprintf(
-			"arch=%s has %d/%d non-empty evidence artifacts and %v SO transcripts; shipped binary wrote 0 new HOME files",
+			"arch=%s has %d/%d non-empty evidence artifacts and %v SO transcripts; shipped binary wrote 0 new HOME files and 0 leaks",
 			arch, len(found), len(want), soFound))
-	case len(soFound) > 0 && len(found) < len(want) && filesAfter == files:
+	case len(soFound) > 0 && len(found) < len(want) && clean:
 		w20_add(t, &out, "M4.3", "PARTIAL", fmt.Sprintf(
-			"arch=%s has %v SO transcripts, found %d/%d artifacts, missing=%v; shipped binary wrote 0 new HOME files",
+			"arch=%s has %v SO transcripts, found %d/%d artifacts, missing=%v; shipped binary wrote 0 new HOME files and 0 leaks",
 			arch, soFound, len(found), len(want), missing))
 	default:
 		w20_add(t, &out, "M4.3", "BROKEN", fmt.Sprintf(
-			"arch=%s soFound=%v soMissing=%v found=%v/%d homeFiles=%d->%d",
-			arch, soFound, soMissing, found, len(want), files, filesAfter))
+			"arch=%s soFound=%v soMissing=%v found=%v/%d homeFiles=%d->%d leaks=%v",
+			arch, soFound, soMissing, found, len(want), files, filesAfter, leaksAfter))
 	}
 	t.Logf("M4 OVERALL: %s", w20_overall(out))
 }
@@ -409,25 +412,29 @@ func TestSimM5OwnershipFields(t *testing.T) {
 
 	owned := `{"todo":["M4"],"done":["M4"],"who":"research","when":"B70"}`
 	unowned := `{"todo":["M4"],"done":["M4"],"who":"","when":""}`
-	var dec, led auditState
+	var dec auditState
+	var led todoLedgerState
 	_ = json.Unmarshal([]byte(owned), &dec)
 	_ = json.Unmarshal([]byte(owned), &led)
 	decRound, _ := json.Marshal(dec)
 	ledRound, _ := json.Marshal(led)
-	dropsWhoWhen := !strings.Contains(string(decRound), `"who"`) &&
-		!strings.Contains(string(decRound), `"when"`) &&
-		!strings.Contains(string(ledRound), `"who"`) &&
-		!strings.Contains(string(ledRound), `"when"`)
-	sameVerdict := finalAudit(owned).OK && finalAudit(unowned).OK &&
-		todoLedgerFrom(owned).Verdict.Choice == "complete" &&
-		todoLedgerFrom(unowned).Verdict.Choice == "complete"
-	if dropsWhoWhen && sameVerdict {
+	// Both real types must carry the exact owner metadata through a
+	// round-trip; a struct with no Who/When field leaves them nil.
+	dropsWhoWhen := string(dec.Who) != `"research"` || string(dec.When) != `"B70"` ||
+		string(led.Who) != `"research"` || string(led.When) != `"B70"`
+	// The M5 contract is observable in routing: the same done claim must be
+	// ledger-complete with an owner and ledger-open without one.
+	ownedR := route(w20_envelope(owned, "antishirk.todo_ledger"), nil)
+	unownedR := route(w20_envelope(unowned, "antishirk.todo_ledger"), nil)
+	changesVerdict := unownedR.Reason == "ledger-open"
+	if dropsWhoWhen || !changesVerdict || ownedR.Reason != "ledger-complete" {
 		w20_add(t, &out, "M5.2", "BROKEN", fmt.Sprintf(
-			"auditState/todoLedgerState drop who+when (%s / %s); owned and unowned states both pass audit and ledger",
-			string(decRound), string(ledRound)))
+			"who+when handling wrong: drops=%v owned=%q unowned=%q dec=%s led=%s",
+			dropsWhoWhen, ownedR.Reason, unownedR.Reason, string(decRound), string(ledRound)))
 	} else {
 		w20_add(t, &out, "M5.2", "WORKS", fmt.Sprintf(
-			"owner metadata survives real types or changes verdict: dec=%s led=%s", decRound, ledRound))
+			"owner metadata survives both real types and gates routing: owned=%q unowned=%q led=%s",
+			ownedR.Reason, unownedR.Reason, string(ledRound)))
 	}
 
 	arch := w20_arch()
