@@ -114,7 +114,9 @@ func routerAllow(tool string) bool {
 	routerInitLocked()
 	name, ok := routerSafeField(tool)
 	if !ok {
-		return true
+		// Names too unsafe to normalize are still matched raw against the
+		// operator deny list, so an unsafe deny entry is never silently allowed.
+		return !routerState.deny[tool]
 	}
 	return !routerState.deny[name]
 }

@@ -242,6 +242,29 @@ func TestGapTransportUnixStaleSocketReplaced(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Remove(lockPath); err != nil {
+		t.Fatal(err)
+	}
+
+	// A symlink planted at the lock path must not be followed: opening it with
+	// O_NOFOLLOW refuses, so the target keeps its bytes and no listen happens.
+	target := filepath.Join(t.TempDir(), "lock-target")
+	if err := os.WriteFile(target, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, lockPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := listenUnix(path); err == nil {
+		t.Fatal("symlinked lock path was followed")
+	}
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, []byte("keep")) {
+		t.Fatalf("symlinked lock target was rewritten: %q", got)
+	}
 }
 
 // A failed upstream dial on a unix connection is a transparent EOF: the

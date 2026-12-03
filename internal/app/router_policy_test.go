@@ -62,6 +62,15 @@ func TestRouterAllowDeny(t *testing.T) {
 	if routerAllow("write_file") || !routerAllow("read_file") {
 		t.Fatal("config deny list ignored")
 	}
+
+	// An unsafe-looking name is still matched raw against the operator deny
+	// list; returning allow there would silently skip an explicit denial.
+	routerMu.Lock()
+	routerState.deny["bad tool"] = true
+	routerMu.Unlock()
+	if routerAllow("bad tool") {
+		t.Fatal("unsafe deny-listed name allowed")
+	}
 }
 
 func TestRouterMirrorURL(t *testing.T) {
