@@ -91,11 +91,11 @@ This is disclosed rather than hidden.
   numbers and they no longer describe the shipped tree: the current capture is
   `scripts/finalgate/evidence/K12.txt` (`PASS 9/10, skipped: 9`,
   `ascii clean: 249 files`, 758 `internal/app` test functions,
-  `lrecon digest: 72d81581…`).
+  `lrecon digest: bb09f4cc…`).
 - Relay harness on the shipped binary — **28 PASS 0 FAIL RELAY-OK**. The current
-  `scripts/relay56/TRANSCRIPT.txt` was re-recorded on 2026-12-03T13:09:38Z and
+  `scripts/relay56/TRANSCRIPT.txt` was re-recorded on 2026-12-03T15:04:40Z and
   runs a **source copy** of the harness binary (only `soEndpointDefaultBase`
-  overridden; the shipped `72d81581…` artifact was not touched), so it does not
+  overridden; the shipped `bb09f4cc…` artifact was not touched), so it does not
   re-prove the shipped binary.
 - `scripts/finalgate` — **VERDICT COMPLETE 24/24, AGGREGATE 0.8600, min 0.8106,
   open 0**. Verbatim run: FINALGATE-R5.txt.
