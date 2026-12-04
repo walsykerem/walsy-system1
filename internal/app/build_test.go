@@ -7,11 +7,14 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestResolveBuildTarget(t *testing.T) {
@@ -22,8 +25,6 @@ func TestResolveBuildTarget(t *testing.T) {
 		{"darwin/amd64", "darwin", "amd64"},
 		{"linux/amd64", "linux", "amd64"},
 		{"linux/arm64", "linux", "arm64"},
-		{"windows/amd64", "windows", "amd64"},
-		{"windows/arm64", "windows", "arm64"},
 		{"native", runtime.GOOS, runtime.GOARCH},
 		{"  NATIVE  ", runtime.GOOS, runtime.GOARCH},
 		{"DARWIN/ARM64", "darwin", "arm64"},
@@ -34,7 +35,7 @@ func TestResolveBuildTarget(t *testing.T) {
 			t.Errorf("resolveBuildTarget(%q) = %q/%q, %v; want %q/%q", tc.id, goos, goarch, err, tc.goos, tc.goarch)
 		}
 	}
-	for _, bad := range []string{"", "plan9/amd64", "darwin/386", "linux/386", "native/x", "../evil"} {
+	for _, bad := range []string{"", "windows/amd64", "windows/arm64", "plan9/amd64", "darwin/386", "linux/386", "native/x", "../evil"} {
 		if _, _, err := resolveBuildTarget(bad); err == nil {
 			t.Errorf("resolveBuildTarget(%q): want error", bad)
 		}
@@ -186,6 +187,12 @@ func TestBuildSlotRejectsConcurrentBuild(t *testing.T) {
 	}
 	dir := t.TempDir()
 	done := make(chan struct{})
+	// The stub blocks holding the global buildSlot, so every exit path must
+	// release it: a t.Fatalf below would otherwise leave the slot taken and
+	// hang the next build test instead of reporting this failure.
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
 	go func() {
 		defer close(done)
 		handleUIBuild(httptest.NewRecorder(), dashRequest(http.MethodPost, "/ui/build", nil), dir)
@@ -197,7 +204,7 @@ func TestBuildSlotRejectsConcurrentBuild(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "BUILD ALREADY RUNNING") {
 		t.Fatalf("second build body = %q", rec.Body.String())
 	}
-	close(release)
+	unblock()
 	<-done
 }
 
@@ -314,5 +321,254 @@ func TestVersionWriteFailureRestoresPrevBinary(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, rel+".prev")); !os.IsNotExist(err) {
 		t.Fatal("version-write failure left a stale .prev")
+	}
+}
+
+// The build must name a package that actually holds main. The module root has
+// no Go files, so "." failed every real dashboard build while the unit tests
+// stubbed runGoBuild and never resolved a package.
+func TestRunGoBuildBuildsTheMainPackage(t *testing.T) {
+	if testing.Short() {
+		t.Skip("invokes the real toolchain")
+	}
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("no caller info")
+	}
+	root := filepath.Dir(filepath.Dir(filepath.Dir(file)))
+	out := filepath.ToSlash(filepath.Join("dist", "build-probe-"+strconv.Itoa(os.Getpid())))
+	abs := filepath.Join(root, out)
+	t.Cleanup(func() { _ = os.Remove(abs) })
+	if err := os.MkdirAll(filepath.Join(root, "dist"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	b, err := runGoBuild(context.Background(), root, out, runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		t.Fatalf("runGoBuild: %v\n%s", err, b)
+	}
+	st, err := os.Stat(abs)
+	if err != nil {
+		t.Fatalf("build reported success but wrote nothing: %v", err)
+	}
+	if st.Size() == 0 {
+		t.Fatal("built binary is empty")
+	}
+}
+
+// An unknown installed version is not proof of a stale binary. Deleting the
+// live binary and its backup before a build that then fails leaves nothing to
+// serve, which is what an unreadable or absent state file used to do.
+func TestBuildKeepsBinaryWhenInstalledVersionUnknown(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	rel := filepath.Join("dist", "walsy-system1-"+runtime.GOOS+"-"+runtime.GOARCH)
+	if err := os.MkdirAll(filepath.Join(dir, "dist"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "release.tag"), []byte("2.0.0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for path, body := range map[string]string{rel: "live", rel + ".prev": "prev"} {
+		if err := os.WriteFile(filepath.Join(dir, path), []byte(body), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	origBuild, origVet, origTest := runGoBuild, runGoVet, runGoTest
+	t.Cleanup(func() { runGoBuild, runGoVet, runGoTest = origBuild, origVet, origTest })
+	runGoVet = func(context.Context, string) ([]byte, error) { return nil, nil }
+	runGoTest = func(context.Context, string) ([]byte, error) { return nil, nil }
+	runGoBuild = func(context.Context, string, string, string, string) ([]byte, error) {
+		return []byte("no Go files"), errors.New("build failed")
+	}
+
+	rec := httptest.NewRecorder()
+	handleUIBuild(rec, dashRequest(http.MethodPost, "/ui/build", nil), dir)
+	if !strings.Contains(rec.Body.String(), "BUILD FAILED") {
+		t.Fatalf("banner = %q", rec.Body.String())
+	}
+	for path, want := range map[string]string{rel: "live", rel + ".prev": "prev"} {
+		got, err := os.ReadFile(filepath.Join(dir, path))
+		if err != nil {
+			t.Fatalf("%s was deleted before the build succeeded: %v", path, err)
+		}
+		if string(got) != want {
+			t.Fatalf("%s = %q, want %q", path, got, want)
+		}
+	}
+}
+
+// The test step shares one budget with vet and build, so a budget exhausted
+// during tests must read as a timeout, not as "TESTS FAILED".
+func TestBuildTestStepTimeoutIsReported(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "dist"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	origBuild, origVet, origTest, origTimeout := runGoBuild, runGoVet, runGoTest, buildTimeout
+	t.Cleanup(func() { runGoBuild, runGoVet, runGoTest, buildTimeout = origBuild, origVet, origTest, origTimeout })
+	buildTimeout = 200 * time.Millisecond
+	runGoVet = func(context.Context, string) ([]byte, error) { return nil, nil }
+	runGoBuild = func(_ context.Context, d, out, _, _ string) ([]byte, error) {
+		return nil, os.WriteFile(filepath.Join(d, out), []byte("new"), 0755)
+	}
+	runGoTest = func(ctx context.Context, _ string) ([]byte, error) {
+		<-ctx.Done()
+		return []byte("test log"), ctx.Err()
+	}
+	rec := httptest.NewRecorder()
+	handleUIBuild(rec, dashRequest(http.MethodPost, "/ui/build", nil), dir)
+	body := rec.Body.String()
+	if !strings.Contains(body, "BUILD TIMED OUT") || strings.Contains(body, "TESTS FAILED") {
+		t.Fatalf("banner = %q", body)
+	}
+	rel := filepath.Join("dist", "walsy-system1-"+runtime.GOOS+"-"+runtime.GOARCH)
+	if _, err := os.Stat(filepath.Join(dir, rel+".tmp")); !os.IsNotExist(err) {
+		t.Fatal("timed-out build left its .tmp behind")
+	}
+}
+
+// A worktree failure that is not "no git" or "not a repository" must fail the
+// build: falling back to the dirty tree would ship vcs.modified=true as BUILD OK.
+func TestRunGoBuildWorktreeErrorFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	for _, d := range []string{filepath.Join(dir, "dist"), filepath.Join(dir, "cmd", "walsy-system1")} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(rel, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, rel), []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("go.mod", "module t\n\ngo 1.26\n")
+	write(filepath.Join("cmd", "walsy-system1", "main.go"), "package main\n\nfunc main() {}\n")
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		t.Skipf("no go toolchain: %v", err)
+	}
+	bin := t.TempDir()
+	git := filepath.Join(bin, "git")
+	// inWorkTree asks git whether dir is a work tree; the fake answers that
+	// probe and fails every other subcommand with the given message.
+	fakeGit := func(inTree bool, msg string) {
+		t.Helper()
+		answer := "false"
+		if inTree {
+			answer = "true"
+		}
+		body := "#!/bin/sh\nfor a in \"$@\"; do if [ \"$a\" = rev-parse ]; then echo " + answer + "; exit 0; fi; done\n" +
+			"echo '" + msg + "' >&2\nexit 128\n"
+		if err := os.WriteFile(git, []byte(body), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+filepath.Dir(goBin))
+
+	fakeGit(true, "fatal: could not create work tree dir: Permission denied")
+	out, err := runGoBuild(context.Background(), dir, filepath.Join("dist", "candidate.tmp"), "linux", "amd64")
+	if err == nil || !strings.Contains(err.Error(), "git worktree add failed") {
+		t.Fatalf("worktree failure did not fail the build: err = %v, out = %s", err, out)
+	}
+
+	// A tree that is not a repository may still build from the working tree.
+	fakeGit(false, "fatal: not a git repository (or any of the parent directories): .git")
+	out, err = runGoBuild(context.Background(), dir, filepath.Join("dist", "candidate.tmp"), "linux", "amd64")
+	if err != nil {
+		t.Fatalf("non-repository fallback failed: %v: %s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "dist", "candidate.tmp")); err != nil {
+		t.Fatalf("fallback build produced no binary: %v", err)
+	}
+}
+
+// The binary is built from a detached HEAD worktree while vet and tests run on
+// the working tree, so an uncommitted tree would be tested and not shipped.
+// That is a refusal, and it happens before the toolchain is invoked.
+func TestBuildRefusesUncommittedWorkingTree(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@e"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	git("init", "-q")
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module t\n\ngo 1.26\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "go.mod")
+	git("commit", "-qm", "init")
+
+	origVet, origBuild, origTest := runGoVet, runGoBuild, runGoTest
+	t.Cleanup(func() { runGoVet, runGoBuild, runGoTest = origVet, origBuild, origTest })
+	vetCalled := false
+	runGoVet = func(context.Context, string) ([]byte, error) { vetCalled = true; return nil, nil }
+	runGoTest = func(context.Context, string) ([]byte, error) { return nil, nil }
+	runGoBuild = func(context.Context, string, string, string, string) ([]byte, error) { return nil, nil }
+
+	// handleUIBuild renders one HTML page and puts the verdict in it, so look
+	// for the verdict string and only clip when printing a failure: dumping the
+	// page hides the assertion message.
+	refused := func() bool {
+		rec := httptest.NewRecorder()
+		handleUIBuild(rec, dashRequest(http.MethodPost, "/ui/build", nil), dir)
+		return strings.Contains(rec.Body.String(), "BUILD REFUSED: WORKING TREE HAS UNCOMMITTED CHANGES")
+	}
+	if refused() {
+		t.Fatal("clean tree was refused")
+	}
+	if !vetCalled {
+		t.Fatal("vet did not run on a clean tree")
+	}
+	vetCalled = false
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module t\n\ngo 1.26\n// edit\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !refused() {
+		t.Fatal("uncommitted tree was not refused")
+	}
+	if vetCalled {
+		t.Fatal("vet ran on an uncommitted tree")
+	}
+
+	// The cached-version shortcut must not answer "BUILD OK (cached)" for a
+	// tree whose edits were never built: the dirty check comes first.
+	body := func() string {
+		rec := httptest.NewRecorder()
+		handleUIBuild(rec, dashRequest(http.MethodPost, "/ui/build", nil), dir)
+		return rec.Body.String()
+	}
+	if err := os.WriteFile(filepath.Join(dir, "release.tag"), []byte("9.9.9\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveInstalledBuildVersion("9.9.9"); err != nil {
+		t.Fatal(err)
+	}
+	rel := filepath.Join("dist", "walsy-system1-"+runtime.GOOS+"-"+runtime.GOARCH)
+	if err := os.MkdirAll(filepath.Join(dir, "dist"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, rel), []byte("cached"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	// dist/ and release.tag must be committed, or they alone make the tree dirty.
+	git("add", "-A")
+	git("commit", "-qm", "version")
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module t\n\ngo 1.26\n// second edit\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := body(); !strings.Contains(got, "WORKING TREE HAS UNCOMMITTED CHANGES") || strings.Contains(got, "cached") {
+		t.Fatalf("dirty tree with a matching version was served as cached: %q", got)
+	}
+	git("checkout", "--", "go.mod")
+	if got := body(); !strings.Contains(got, "(version 9.9.9 cached)") {
+		t.Fatalf("clean tree with a matching version did not reuse the binary: %q", got)
 	}
 }

@@ -20,7 +20,7 @@ func relayLog(phase string, raw []byte) {
 	} else if f.Method == "" && len(f.Result) == 0 {
 		status = relayErrorStatus(raw, status)
 	}
-	routerAudit("relay_frame", "phase", phase, "mode", method, "status", status, "count", strconv.Itoa(len(raw)))
+	routerAudit("relay_frame", "phase", phase, "method", method, "status", status, "count", strconv.Itoa(len(raw)))
 }
 
 // relayErrorStatus maps a JSON-RPC error response to a bounded status label.

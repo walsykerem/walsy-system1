@@ -1,11 +1,13 @@
 package app
 
 import (
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -70,6 +72,41 @@ func TestLogsSheetAuditTailRejectsSymlink(t *testing.T) {
 	if rows, err := auditLogRowsTail(10); err == nil {
 		t.Fatalf("symlinked audit file accepted: %d rows", len(rows))
 	}
+	// The /api/logs reader opens the file itself, so it needs the same guard:
+	// otherwise the tail route refuses the swapped file and the API serves it.
+	if rows, err := auditLogRows(); err == nil {
+		t.Fatalf("symlinked audit file accepted by /api/logs: %d rows", len(rows))
+	}
+
+	// A FIFO swapped in after the Lstat must not block the reader: the open is
+	// non-blocking and both readers reject the non-regular inode.
+	if err := os.Remove(filepath.Join(dir, routerAuditName)); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(dir, routerAuditName), 0600); err != nil {
+		t.Skipf("mkfifo unsupported here: %v", err)
+	}
+	checkFIFO := func(name string, fn func() ([]auditRow, error)) {
+		done := make(chan error, 1)
+		go func() {
+			rows, err := fn()
+			if err == nil {
+				done <- fmt.Errorf("%s accepted a FIFO audit file: %d rows", name, len(rows))
+				return
+			}
+			done <- nil
+		}()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s blocked on a FIFO audit file", name)
+		}
+	}
+	checkFIFO("auditLogRowsTail", func() ([]auditRow, error) { return auditLogRowsTail(10) })
+	checkFIFO("auditLogRows", auditLogRows)
 }
 
 func TestLogsSheetRendersRecordedCall(t *testing.T) {

@@ -1,10 +1,11 @@
 package app
 
 // Genuine simulation for MANIFEST items Q1 and Q2 (batch B21, report quality).
-// Q1: RAPOR.md must carry the heading "static map; advisory, fail-open by
-// default", and that claim must hold at runtime: with empty WALSY_SO_MODE the
-// real HTTP handler forwards a frame that enforcing mode refuses, even when the
-// SO stub answers "no" or returns 500.
+// Q1: RAPOR.md must carry the heading "static map; mode is operator-selected
+// (unset refuses startup)", and the in-process contract must hold: with empty
+// WALSY_SO_MODE soMode() still resolves advisory (startup, not soMode, refuses),
+// so the real HTTP handler forwards a frame that enforcing mode refuses, even
+// when the SO stub answers "no" or returns 500.
 // Q2: RAPOR.md must not carry a verbatim digest JSON line (it was truncated at
 // 200 chars); the full digest belongs in the sibling .digest.json file.
 // No production file and no existing test is edited. Fake key only: no real key
@@ -25,7 +26,7 @@ import (
 )
 
 const (
-	w21_Heading = "static map; advisory, fail-open by default"
+	w21_Heading = "static map; mode is operator-selected (unset refuses startup)"
 	// Root report next to the local binary; CI overrides WALSY_RAPOR with the
 	// testdata/ci-linux fixture.
 	w21_ReportDflt = "docs/RAPOR.md"
@@ -183,6 +184,10 @@ func Test_w21_Q1_HeadingAndFailOpen(t *testing.T) {
 	w21_Env(t)
 	if got := soMode(); got != soModeAdvisory {
 		t.Fatalf("Q1 claim false: default soMode = %q, want advisory", got)
+	}
+	// The heading's second half: an unset mode must refuse startup.
+	if err := soModeStartupError(); err == nil {
+		t.Fatal("Q1 claim false: startup accepted an unset so mode")
 	}
 
 	up, upSeen := w21_UpstreamServer(t)

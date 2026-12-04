@@ -169,6 +169,9 @@ func memberValueSpan(obj []byte, key string) (start, end int, found, ok bool) {
 			i = skipWS(obj, i+1)
 			continue
 		}
+		if i >= len(obj) || obj[i] == '}' {
+			return 0, 0, false, true // well-formed object, key absent
+		}
 		return 0, 0, false, false
 	}
 	return 0, 0, false, true

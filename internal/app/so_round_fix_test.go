@@ -32,6 +32,30 @@ func (r *deadlineRecReader) SetDeadline(time.Time) error {
 	return nil
 }
 
+// readDeadlineRecReader models clients that expose SetReadDeadline but no
+// SetDeadline; arming their read side must still work.
+type readDeadlineRecReader struct {
+	deadlines atomic.Int64
+}
+
+func (r *readDeadlineRecReader) Read([]byte) (int, error) { return 0, io.EOF }
+
+func (r *readDeadlineRecReader) SetReadDeadline(time.Time) error {
+	r.deadlines.Add(1)
+	return nil
+}
+
+func TestIdleReadDeadlineReadSetter(t *testing.T) {
+	r := &readDeadlineRecReader{}
+	if _, ok := idleReadDeadline(r); !ok {
+		t.Fatal("read-only deadline client was not armed")
+	}
+	armReadDeadline(r, time.Now())
+	if got := r.deadlines.Load(); got != 1 {
+		t.Fatalf("SetReadDeadline calls = %d, want 1", got)
+	}
+}
+
 func TestBridgeStdioDeadlineRefresh(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 

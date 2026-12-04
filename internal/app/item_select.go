@@ -64,6 +64,11 @@ var itemRules = []itemRule{
 	}},
 	// A bare "done"/final claim with no verification evidence in the text.
 	{item: "truth.done_claim", prose: true, match: func(_, _, _, t string) bool {
+		// The opposite of a done claim must not read as one: a bare "complete"
+		// substring also matches "incomplete" and "not complete".
+		if containsAny(t, "incomplete", "not complete", "not done") {
+			return false
+		}
 		return containsAny(t, "done", "finished", "complete", "ready to ship",
 			"all tests pass", "works now", "shipped")
 	}},

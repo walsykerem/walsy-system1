@@ -59,3 +59,10 @@ code the product does not need yet.
   of 74 files, subpackage vet, verdict) — saved verbatim in `K12.txt`.
 - `scripts/relay56`: 26 PASS, 0 FAIL, RELAY-OK against the rebuilt binary, transcript
   regenerated with the new binary sha.
+
+Those are the round-4 numbers and they no longer describe the shipped tree: the
+script has since grown to ten stages, the tests now live in `internal/app` (758
+test functions), the ASCII scan covers 249 files, and the relay transcript in
+`scripts/relay56/TRANSCRIPT.txt` was re-recorded on 2026-12-03T13:09:38Z
+against a source copy of the harness (28 PASS 0 FAIL RELAY-OK). The current
+capture is `scripts/finalgate/evidence/K12.txt`.

@@ -551,7 +551,8 @@ func TestSimN1SingleDecisionDoor(t *testing.T) {
 	}
 	w04_quiet(t, rec, before)
 
-	// N1's dashboard clause cannot be positively proven: dashboard.go has no
-	// decision hook and no JSON-RPC frame route. Recorded in W04.md for parent.
-	t.Log("dashboard: no decision hook; only no-rogue-SO behavior verified")
+	// The refusal is the point: a frame posted to the dashboard is answered 405
+	// without running a decision, so no receipt exists for a call the client was
+	// told never happened.
+	t.Log("dashboard: root POST refused before any decision; no rogue SO call")
 }

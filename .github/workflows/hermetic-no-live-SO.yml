@@ -3,7 +3,7 @@ name: Hermetic no live SO
 on:
   push:
     branches:
-      - 0.1.0-fix-9
+      - main
   pull_request:
 
 permissions:
@@ -24,17 +24,53 @@ jobs:
           set -euo pipefail
           # Assemble spellings at runtime so this checker cannot match itself.
           ekey="$(printf 'EV%s' 'REN_API_KEY')"
+          ep="$(printf 'WALSY_%s' 'SO_ENDPOINT')"
+          host="$(printf '%s.%s' 'evren-llmapi' 'ssyz.org.tr')"
           rel="$(printf 'release%s' 'gate')"
           sfin="$(printf '%s%s' '-so-final-' 'complete')"
           vsh="$(printf 'scripts/verify.%s' 'sh')"
           bad=0
+          wf_scanned=0
+          pkg_scanned=0
           for f in .github/workflows/*.yml; do
-            for tok in "$ekey" "$rel" "$sfin" "$vsh"; do
+            wf_scanned=$((wf_scanned + 1))
+            for tok in "$ekey" "$ep" "$host" "$rel" "$sfin" "$vsh"; do
               if grep -qF -- "$tok" "$f"; then
                 echo "forbidden live-SO reference in $f"
                 bad=1
               fi
             done
           done
+          # Scripts may name the release gate and the key's env-var name; what
+          # makes a reach possible is the endpoint, so only those spellings are
+          # checked here.
+          for f in scripts/*.sh; do
+            for tok in "$ep" "$host"; do
+              if grep -qF -- "$tok" "$f"; then
+                echo "forbidden live-SO reference in $f"
+                bad=1
+              fi
+            done
+          done
+          # A workflow that runs a Go program must not run one that names the
+          # real host: scanning only *.sh missed `go run ./scripts/<pkg>`
+          # callers. Loopback stubs (scripts/relay56) pass because they point
+          # at 127.0.0.1 with only the env-var name, never the host.
+          for f in .github/workflows/*.yml; do
+            while IFS= read -r pkg; do
+              [ -d "$pkg" ] || continue
+              pkg_scanned=$((pkg_scanned + 1))
+              for tok in "$host" "https://"; do
+                if grep -rqF -- "$tok" "$pkg"; then
+                  echo "workflow $f runs $pkg, which names $tok"
+                  bad=1
+                fi
+              done
+            done < <(sed -n 's/.*go run \.\/\([^ ]*\).*/\1/p' "$f")
+          done
+          # A missing .github/workflows dir or a sed drift would leave bad=0
+          # without scanning anything; these floors are today's counts.
+          [ "$wf_scanned" -ge 13 ] || { echo "hermetic scan saw $wf_scanned workflows, want at least 13"; exit 1; }
+          [ "$pkg_scanned" -ge 1 ] || { echo "hermetic scan saw $pkg_scanned go-run packages, want at least 1"; exit 1; }
           [ "$bad" -eq 0 ] || { echo "hermetic check failed"; exit 1; }
-          echo "no live-SO references in workflows"
+          echo "no live-SO references in workflows or the Go entry points they run"

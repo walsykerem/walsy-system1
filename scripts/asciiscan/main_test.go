@@ -15,7 +15,11 @@ func TestRunRejectsMissingAndNonRegularPaths(t *testing.T) {
 	if err := os.WriteFile(regular, []byte("package main\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{filepath.Join(dir, "missing.go"), dir} {
+	empty := filepath.Join(dir, "empty.go")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{filepath.Join(dir, "missing.go"), dir, empty} {
 		var out, errOut bytes.Buffer
 		if code := run([]string{regular, bad}, &out, &errOut); code != 1 {
 			t.Fatalf("path %q: exit = %d, want 1", bad, code)

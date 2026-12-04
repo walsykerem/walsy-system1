@@ -3,6 +3,8 @@
 ## YAPILACAKLAR — tek kontrol listesi (System One onaylı; G = m00559 hayatta kalma; H = m01041 router kullanımı)
 
 > Bu liste planın tamamının özetidir. Uygulamada **hiçbir madde atlanmaz**; her madde aşağıda bir bölümde ayrıntılı. `SKIP` maddeleri bilinçli olarak yapılmaz — geri gelmez.
+>
+> Tarihsel not: bu plandaki `SYSTEMONE_ROUTE_URL`, `NINE_ROUTER_LOG` ve "config dosyasi yok" ifadeleri tasarim zamanina aittir. Uygulanan kodda (`internal/app/gate.go:56-106`, `internal/app/state.go:666-697`) SO endpoint'i `WALSY_SO_ENDPOINT` / `WALSY_SO_ENDPOINTS` secer; mod `WALSY_SO_MODE` ya da `~/.walsy-system1/config.txt` icindeki `so_mode` ile secilir; audit log `~/.walsy-system1/audit.jsonl` dosyasindadir.
 
 **A. Çekirdek / mimari (§0, §1d)**
 1. Tek statik Go binary: `CGO_ENABLED=0`, stdlib only, harici dep yok. Config dosyası yok → `os.Getenv("SYSTEMONE_ROUTE_URL")`, `os.Getenv("NINE_ROUTER_LOG")`. Dağıtım `go install`/brew/tek indirme; client'a özel kod yok, sadece adres değişir.
@@ -14,7 +16,7 @@
 7. `before_model` MCP spec'te YOK → "her sistemde model-öncesi garanti" imkansız. Garanti iddiası yerine kapsam oranı raporlanır; ürün konumu "görünür kapsam ajanı".
 
 **B. Provider registry / sıralama / port (§1e)**
-8. Registry: compile-time `.rodata` 9'luk slice (OpenRouter, Ollama Cloud, OpenCode Free, v1m System One, Evren System One, Nace Drex, Ollama Local, Cloudflare, OpenCode Zen) + tek satırlık `providers.txt` (#10 slot: `ad, base URL, key env adı`). **Key dosyaya yazılmaz**, env'den gelir. Sıra = dosya satır sırası; dosya yoksa baked 9 sırası.
+8. Registry: compile-time `.rodata` 10'luk slice (OpenRouter, Ollama Cloud, v1m System One, Evren System One, Command Code, Nace Drex, Ollama Local, Flide Local, Cloudflare Clef, OpenCode Zen) + tek satırlık `providers.txt` (#11 slot: `ad, base URL, key env adı`). **Key dosyaya yazılmaz**, env'den gelir. Sıra = dosya satır sırası; dosya yoksa baked 10 sırası.
 9. `providers.txt` trust boundary: `0600` + sabit path + **symlink reddi** (zorunlu trust boundary). Key env adı dosyada görünmez. Endpoint doğrulaması: **sadece loopback Host kontrolü** (loopback dışı Host → passthrough; DNS rebind koruması için gerekirse). Secret asla log'a.
 10. Sıralama: **sticky pin** — son başarılı provider ID'sı process RAM'inde tek string (disk I/O YAGNI). Restart'ta pin yok → config sırası; ilk başarı RAM pin'i yazar. İstekte pin; ilk hatada pin düşüp `hash(sorted(reachable IDs))` sırasına geç. Saat/latency/health-probe **yok**; skor **yok**; her çağrıda System One **yok** (SO 0.937).
 11. System One modelleri (v1m/Evren) için özel endpoint = `SYSTEMONE_ROUTE_URL` env. Set ise oraya yönlenir, aksi halde normal provider. Ayrı mutable katman / negotiation yok.
@@ -35,7 +37,7 @@
 **E. Test / uygulama sırası (§6)**
 21. Sıra: shadow mod (3 gün) → **v1 stdio** → MCP relay testi → provider testi → `CGO_ENABLED=0 go build ./... && go test ./...`. 3. günde: benzersizlik ölçümü + unix + Streamable HTTP (SSE YOK).
 22. `mcp_relay_test.go`: extension'sız client `initialize` + tool call tamamlar; extension'lı client `com.kerem/systemone-route` marker'ını görür; `id`/`progressToken`/`protocolVersion` korunur.
-23. `provider_test.go` (7 madde): (a) `providers.txt` yoksa 9 baked sıra, (b) tek satır → #10, (c) restart sonrası pin yok → config sırası, (d) key env adı dosyada görünmez, (e) symlink reddi, (f) ilk hatada deterministik rotation, (g) HTTP `listen_addr` loopback + port>0 + stderr'da secret yok.
+23. `provider_test.go` (7 madde): (a) `providers.txt` yoksa 10 baked sıra, (b) tek satır → #11, (c) restart sonrası pin yok → config sırası, (d) key env adı dosyada görünmez, (e) symlink reddi, (f) ilk hatada deterministik rotation, (g) HTTP `listen_addr` loopback + port>0 + stderr'da secret yok.
 24. Her yeni non-trivial logic için assert-based self-check; `route_test.go` dahil tüm testler `go test ./...` içinde geçmeli.
 
 **F. SKIP — bilinçli olarak YAPILMAZ (geri gelmez)**
@@ -53,7 +55,7 @@
 > Durum: hayatta kalma simülasyonu (m00559, 8 ADHD ajanı) tamam → §8 + G maddeleri eklendi (SO `complete` p=0.627). 17 router dalı + 5 ADHD frame + 2 deepen + router audit tamam. System One mimari oylaması tur 2: **go_routerd_plus_ts_shim 0.939** (prob 0.954, ≥0.8 = geçerli verdict). Tur 1 zayıf seçimi (saf standalone proxy 0.731) override edildi.
 > MCP-global araştırması (m00251): 5 frame + 4 deepen + web kanıt. System One: **koru_ve_mcp_extension_ekle 0.951** (prob 0.963); kullanıcı iddiası **kısmen doğru** (score 1.05, p=0.882). Aşağı §1b.
 > **GLOBAL PIVOT (m00377, SO 0.961/0.984):** 9router/opencode'a özel port YOK. Tek statik Go binary = protokol-seviyesi global MCP relay; 9router/opencode sadece örnek dağıtım. **Aşağı §0 ve §1d güncel — önceki §0 metni tarihseldir.**
-> Repo: `/Users/keremurhan/walsy-system1` — greenfield, 0 dosya. Secret'lar asla plan'a/log'a yazılmaz.
+> Repo: `walsy-system1` (greenfield at planning time, 0 dosya). Secret'lar asla plan'a/log'a yazılmaz.
 > Kapsam (m00181): **System One router only.** lrecon = analoji, PARK (aşağı §7).
 
 ## 0. Nihai mimari — GLOBAL MCP relay (System One onaylı, m00377)
@@ -233,7 +235,7 @@ TRIGGER plane→ mevcut 10 satır TS shim (OpenCode) — client-specific, garant
 
 **Kabul edilen mekanizmalar:**
 1. **Sıralama = sticky pin + deterministik rotation — skor YOK, System One YOK.** Tek kanıt biti: son başarılı provider ID'sı process RAM'inde tek string (disk I/O YAGNI). İstekte pin kullanılır; ilk hatada pin düşürülüp `hash(sorted(reachable IDs))` sırasına göre bir sonraki provider'a geçilir. Saat/latency/health-probe yok. Restart'ta pin yok → config sırası; ilk başarı RAM pin'i yazar. Pheromone / tick-size / margin-collateral / statik-priority / "her çağrıda SO" = YAGNI — zayıf 0.51 skorunu başka biçimde yeniden üretirler (SO 0.937 bunu doğruladı).
-2. **Registry = compile-time `.rodata` 9'luk slice + tek satırlık `providers.txt` (#10 slot).** Satır 3 alan: `ad, base URL, key env adı` — **key dosyaya yazılmaz**, env'den gelir (credential tek kaynak). Sıra = dosya satır sırası, dosya yoksa baked 9 sırası; reorder = satır taşıma, kod değişikliği yok. Yeni MCP mutation protokolü YOK.
+2. **Registry = compile-time `.rodata` 10'luk slice + tek satırlık `providers.txt` (#11 slot).** Satır 3 alan: `ad, base URL, key env adı` — **key dosyaya yazılmaz**, env'den gelir (credential tek kaynak). Sıra = dosya satır sırası, dosya yoksa baked 10 sırası; reorder = satır taşıma, kod değişikliği yok. Yeni MCP mutation protokolü YOK.
 3. **System One için özel endpoint = `SYSTEMONE_ROUTE_URL` env.** Set ise v1m/Evren System One modelleri oraya yönlenir; aksi halde normal provider. Ayrı mutable katman/negotiation YOK (kısıt zaten capability negotiation'ı dışlıyor).
 
 **Güvenlik (trust boundary — atlanamaz):**
@@ -249,7 +251,7 @@ TRIGGER plane→ mevcut 10 satır TS shim (OpenCode) — client-specific, garant
 
 **Load-bearing risk:** Pin, hata vermeyen ama yavaş (degraded) provider'a takılabilir — rotate tetiklenmez; "başarı" tanımı (2xx yeterli mi, latency eşiği mi) netleştirilmeli. İlk gün kapsam oranı ~0 kalabilir (§1d).
 
-**Kabul testi (`provider_test.go`):** (a) `providers.txt` yoksa 9'luk baked sıra, (b) tek satır eklenince #10 olur, (c) restart sonrası pin yok → config sırası, (d) key env adı dosyada görünmez, (e) symlink reddedilir, (f) ilk hatada rotation deterministik ve aynı state'de aynı sıra, (g) HTTP `listen_addr` loopback + port>0 ve stderr metric satırında secret yok.
+**Kabul testi (`provider_test.go`):** (a) `providers.txt` yoksa 10'luk baked sıra, (b) tek satır eklenince #11 olur, (c) restart sonrası pin yok → config sırası, (d) key env adı dosyada görünmez, (e) symlink reddedilir, (f) ilk hatada rotation deterministik ve aynı state'de aynı sıra, (g) HTTP `listen_addr` loopback + port>0 ve stderr metric satırında secret yok.
 
 ## 2. Cache gerçeği (doğrulandı — salt okuma)
 
@@ -287,12 +289,12 @@ TRIGGER plane→ mevcut 10 satır TS shim (OpenCode) — client-specific, garant
 - Timeout / HTTP≠200 / parse hatası → fail-safe default (her dalda tanımlı).
 - `state` her şeyi içerir (modelin hafızası yok), ama secret/PII/uzun context **asla**; untrusted içerik ayrı alanda.
 
-## 5. Dosya haritası (Go — final)
+## 5. Dosya haritası (Go — ilk tasarım, tarihsel; güncel yapı `cmd/walsy-system1` + `internal/app`)
 
 ```
 walsy-system1/
-  go.mod                      # module global-mcp-relay, stdlib only, CGO_ENABLED=0
-  main.go                     # tek binary: transport seç (stdio|http|unix), env config
+  go.mod                      # module walsy-system1, stdlib only, CGO_ENABLED=0
+  main.go                     # (design only, no root .go today) tek binary: transport seç (stdio|http|unix), env config
   mcp_relay.go                # JSON-RPC 2.0 çekirdek: id/protocolVersion/progressToken kopya (§0/§1d)
   transport_stdio.go          # type:local child — ÖNCE yazılır
   transport_unix.go           # unix socket/FIFO — 3. gün
@@ -301,13 +303,13 @@ walsy-system1/
   gate.go                     # System One choice/score, timeout 1500ms, retry yok
   guard.go                    # classify + tek bool so_degraded (passthrough)
   metric.go                   # stderr allowlist JSON + kapsam oranı + ret sayısı
-  provider.go                 # compile-time 9 slice + providers.txt(#10) + sticky pin/rotation (§1e)
+  provider.go                 # compile-time 10 slice + providers.txt(#11) + sticky pin/rotation (§1e)
   route_test.go               # assert-based self-check
   mcp_relay_test.go           # transport-agnostik frame round-trip + extension marker (§1b)
-  provider_test.go            # 9 baked / +1 satır / restart sonrası pin yok→config sırası / symlink reddi / rotation (§1e)
+  provider_test.go            # 10 baked / +1 satır / restart sonrası pin yok→config sırası / symlink reddi / rotation (§1e)
 ```
 
-**Kaldırıldı (global pivot, m00377):** `plugin.ts`, `package.json`, `config.json`, `.env`, `com.kerem.routerd.plist` — 9router/opencode'a özel dağıtım katmanı yok. Config = `os.Getenv("SYSTEMONE_ROUTE_URL")`, `os.Getenv("NINE_ROUTER_LOG")`. Dağıtım = `go install` / brew / tek dosya indir; servis yönetimi client'ın kendi mekanizması (launchd/systemd isteğe bağlı). Ayrıca yok: `router.py`, `guard.py`, `memory.py`, `proxy.py/.mjs`, `prefilter.mjs`, `approval.mjs`, Rust `reflexd` entegrasyonu, `semanticCacheEntries` katmanı.
+**Kaldırıldı (global pivot, m00377):** `plugin.ts`, `package.json`, `config.json`, `.env`, `com.kerem.routerd.plist` — 9router/opencode'a özel dağıtım katmanı yok. Not: kök `package.json` sonradan (6a923e6) yalnızca npm ad rezervasyonu olarak geri geldi; derleme/çalışma yolu değil. Config = `os.Getenv("SYSTEMONE_ROUTE_URL")`, `os.Getenv("NINE_ROUTER_LOG")`. Dağıtım = `go install` / brew / tek dosya indir; servis yönetimi client'ın kendi mekanizması (launchd/systemd isteğe bağlı). Ayrıca yok: `router.py`, `guard.py`, `memory.py`, `proxy.py/.mjs`, `prefilter.mjs`, `approval.mjs`, Rust `reflexd` entegrasyonu, `semanticCacheEntries` katmanı.
 
 ## 6. Uygulama sırası (kod yazmadan önce ölç)
 
@@ -315,14 +317,14 @@ walsy-system1/
 2. **Benzersizlik ölçümü — 3. güne ertelendi:** son 1000 isteğin `sha256(state)` oranı. Bu ölçüm yapılmadan cache eklenmez (madde 13).
 3. **Taşıma sırası:** **v1 sadece `transport_stdio.go`** + round-trip testi. 3. günde `transport_unix.go` + `transport_http.go` (Streamable HTTP, MCP-Protocol-Version tek yerde); SSE YOK. `argv[0]` çok-kimlik sonraya (YAGNI). HTTP modunda sabit port YOK: `127.0.0.1:0` + OS ephemeral seçimi, `listen_addr` stderr metric satırına yazılır (§1e). Port++ retry / SO_REUSEPORT / ayrı discovery dosyası YOK (madde 12, 3. gün).
 4. **MCP relay testi:** extension'sız client `initialize`+tool call tamamlar; extension'lı client `com.kerem/systemone-route` marker'ını görür (§1b); `id`/`progressToken`/`protocolVersion` korunur.
-5. **Provider testi:** `provider_test.go` — 9 baked / tek satır #10 / restart sonrası pin yok→config sırası / symlink reddi / deterministik rotation (§1e).
+5. **Provider testi:** `provider_test.go` — 10 baked / tek satır #11 / restart sonrası pin yok→config sırası / symlink reddi / deterministik rotation (§1e).
 6. **Go test:** `CGO_ENABLED=0 go build ./... && go test ./...` (route/gate/guard/mcp_relay/provider self-check'leri; env set/unset assert). Guard state testi YOK (state makinesi silindi).
 
 Kesilen: 9router/opencode'a özel TS shim + daemon plisti + config.json/.env, self-spawn, ağ kapısı, LD_PRELOAD/eBPF, yeni MCP sunucusu, provider/cache katmanı fork'u, HITL/memory/rate-limit yeni kodu, embedding/vektör DB, tüm `.py`/Rust yolları. Risk: model-öncesi garanti imkansız (spec'te `before_model` yok) — ürün "görünür kapsam ajanı" olarak konumlanmalı; SDK default-off → ilk gün kapsam oranı ~0 olabilir, ret sayısı raporlanmazsa yanıltıcı; env config restart bağımlılığı doğurur.
 
 ## 7. lrecon — PARK (m00181)
 
-16 ADHD dalı + 3 zayıf System One turu (hepsi <0.8) sonucu: **yeni Go aracı yok, ayrı binary yok, şimdilik extend yok.** Mevcut `/Users/keremurhan/walsyrea/env/lrecon/` (635 `.go`, ~138k LOC, 235 `--op` + 80 `--ext-op`) olduğu gibi kullanılır. m00196 ile sadece *analoji* ("daima çalışan"), kapsam dışı. Notlar: docs pin bayat (`op-table.md:53` `238a7be6…` vs shipped `60581ed8…`), `native.go:1564` shell-quote eksik, `op_extract_firmware.go:50` `checkMember` doğrulanmadı — hepsi ayrı iş, bu planda yok.
+16 ADHD dalı + 3 zayıf System One turu (hepsi <0.8) sonucu: **yeni Go aracı yok, ayrı binary yok, şimdilik extend yok.** Mevcut `walsyrea/env/lrecon/` (635 `.go`, ~138k LOC, 235 `--op` + 80 `--ext-op`) olduğu gibi kullanılır. m00196 ile sadece *analoji* ("daima çalışan"), kapsam dışı. Notlar: docs pin bayat (`op-table.md:53` `238a7be6…` vs shipped `60581ed8…`), `native.go:1564` shell-quote eksik, `op_extract_firmware.go:50` `checkMember` doğrulanmadı — hepsi ayrı iş, bu planda yok.
 
 ## 8. Hayatta kalma matrisi — "kurulu ama bozuk" (m00559, SO `complete` p=0.627)
 
@@ -389,7 +391,7 @@ Her yapılacak maddeye ≥1 doğrulama. `VAR` = mevcut checker, `EKLE` = mevcut 
 | 5 | route sırası | `route_test.go` Katman0/1/2 ayrı assert | VAR |
 | 6 | fail-safe | `route_test.go` conf 0.799→pass / 0.801→pin, timeout, HTTP≠200 | VAR |
 | 7 | kapsam oranı (garanti değil) | shadow stderr dağılım + ret sayısı raporu | VAR |
-| 8 | 9 baked provider | `provider_test.go` (a) | VAR |
+| 8 | 10 baked provider | `provider_test.go` (a) | VAR |
 | 9 | providers.txt trust boundary | `provider_test.go` (d) key env gizli, (e) symlink reddi, (g) loopback Host | VAR |
 | 10 | sticky pin + rotation | `provider_test.go` (c) restart pin yok, (f) deterministik rotation | VAR |
 | 11 | SYSTEMONE_ROUTE_URL | `mcp_relay_test.go` env set→özel endpoint / unset→normal | KODDA |
@@ -413,6 +415,6 @@ Her yapılacak maddeye ≥1 doğrulama. `VAR` = mevcut checker, `EKLE` = mevcut 
 | 29 | offline kalibrasyon | `route_test.go` PAV öncesi/sonrası ECE assert (`ece_cal<ece_raw`) + R_zero karşılaştırma | KODDA |
 | 30 | dürüst kapsam oranı | `route_test.go` client×otorite matrisi: context-only/post-tool paydaya girmez | KODDA |
 
-**Toplam: 28 checker** (19 VAR + 9 EKLE→KODDA); 2 SKIP maddesi checker'sız. 9 EKLE dağılımı: `route_test.go` 8, `mcp_relay_test.go` 1 — yeni dosya/modül YOK, 503/fail-safe kuralları korunur.
+**Toplam: 28 tasarım checker maddesi** (19 VAR + 9 EKLE); 2 SKIP maddesi checker'sız. 9 EKLE dağılımı tasarımda `route_test.go` 8, `mcp_relay_test.go` 1 — yeni dosya/modül YOK, 503/fail-safe kuralları korunur.
 
-**Uygulama durumu (v1+):** Tüm 28 checker kodda karşılandı. `route.go`, `cache.go`, `guard.go`, `calibrate.go`, `transport_unix.go`, `transport_http.go` + ilgili testler eklendi. `CGO_ENABLED=0 go build ./...` temiz. Son doğrulama `CGO_ENABLED=0 go test ./...` (agent-lsp teşhisi sonrası 3 fix: named-return panic recover, quantile epsilon, coalescing barrier).
+**Uygulama durumu (v1+):** Bu bölüm tasarım envanteridir, güncel kod durumu değil. Güncel doğrulama: `scripts/verify.sh` ve `scripts/finalgate/evidence/K12.txt`.

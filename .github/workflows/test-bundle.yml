@@ -32,9 +32,12 @@ jobs:
             mkdir -p "$out/$(dirname "$f")"
             cp "$f" "$out/$f"
           done < <(find . -name '*_test.go' -not -path './.git/*' -print0)
+          mkdir -p "$out"
+          n="$(find "$out" -name '*_test.go' | wc -l | tr -d ' ')"
+          [ "$n" -gt 0 ] || { echo "no test files collected" >&2; exit 1; }
           {
             echo "commit: $GITHUB_SHA"
-            echo "files: $(find "$out" -name '*_test.go' | wc -l)"
+            echo "files: $n"
             echo "lines: $(find "$out" -name '*_test.go' -exec cat {} + | wc -l)"
           } > "$out/MANIFEST.txt"
           cat "$out/MANIFEST.txt"

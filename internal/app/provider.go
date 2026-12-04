@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -145,11 +147,17 @@ func readRegistryData(path string) ([]byte, error) {
 	if st.Mode().Perm() != 0600 {
 		return nil, fmt.Errorf("registry mode rejected")
 	}
-	f, err := os.Open(path)
+	f, err := openStateRead(path)
 	if err != nil {
+		if errors.Is(err, syscall.ELOOP) {
+			return nil, fmt.Errorf("registry symlink rejected")
+		}
 		return nil, fmt.Errorf("registry read failed")
 	}
 	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0600 {
+		return nil, fmt.Errorf("registry mode rejected")
+	}
 	data, err := io.ReadAll(io.LimitReader(f, maxStateFileBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("registry read failed")
@@ -184,6 +192,11 @@ func parseRegistryLines(data []byte) ([]provider, error) {
 		keyEnv := strings.TrimSpace(fields[2])
 		if name == "" || base == "" || keyEnv == "" {
 			return nil, fmt.Errorf("registry line has empty field")
+		}
+		// Same field rules as writeRegistryLines: a line the registry accepts
+		// on load must be writable, or remove/save wedges on the poisoned line.
+		if len(name) > maxProviderNameLen || hasControl(name+base+keyEnv) {
+			return nil, fmt.Errorf("registry field rejected")
 		}
 		if isDemoName(name) {
 			return nil, fmt.Errorf("registry name rejected")
@@ -260,9 +273,10 @@ func writeRegistryLines(lines []provider) error {
 	if err := os.Rename(tmp, path); err != nil {
 		return fmt.Errorf("registry replace failed")
 	}
-	if err := syncDir(dir); err != nil {
-		return fmt.Errorf("registry dir sync failed")
-	}
+	// The rename already committed the new registry. A failed directory sync is
+	// a durability nit, not a failed write, so it must not be reported as one:
+	// the caller would retry a save that already landed.
+	_ = syncDir(dir)
 	return nil
 }
 

@@ -54,11 +54,11 @@ func TestGapScriptMain(t *testing.T) {
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Content-Type": []string{"application/json"}},
-			Body:       io.NopCloser(strings.NewReader(`{"answers":{"claim":{"choice":"done","confidence":0.95}}}`)),
+			Body:       io.NopCloser(strings.NewReader(`{"model":"clef","answers":{"claim":{"choice":"done","confidence":0.95}}}`)),
 		}, nil
 	})
 	out := gapMainStdout(t, func() {
-		if code := finalgateMain(); code != 0 {
+		if code := finalgateMain(0.8); code != 0 {
 			t.Fatalf("COMPLETE exit code = %d, want 0", code)
 		}
 	})
@@ -66,6 +66,7 @@ func TestGapScriptMain(t *testing.T) {
 		"AGGREGATE",
 		fmt.Sprintf("mean over %d closed claims", len(claims)),
 		fmt.Sprintf("VERDICT COMPLETE %d/%d", len(claims), len(claims)),
+		"min 0.9500",
 		"open 0",
 	} {
 		if !strings.Contains(out, want) {
@@ -87,7 +88,7 @@ func TestGapScriptMainMissingDoesNotInflateAggregate(t *testing.T) {
 		if calls.Add(1) == 1 {
 			choice = "missing"
 		}
-		body := fmt.Sprintf(`{"answers":{"claim":{"choice":%q,"confidence":0.95}}}`, choice)
+		body := fmt.Sprintf(`{"model":"clef","answers":{"claim":{"choice":%q,"confidence":0.95}}}`, choice)
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Content-Type": []string{"application/json"}},
@@ -95,7 +96,7 @@ func TestGapScriptMainMissingDoesNotInflateAggregate(t *testing.T) {
 		}, nil
 	})
 	code := 0
-	out := gapMainStdout(t, func() { code = finalgateMain() })
+	out := gapMainStdout(t, func() { code = finalgateMain(0.8) })
 	if code != 1 {
 		t.Fatalf("INCOMPLETE exit code = %d, want 1", code)
 	}
@@ -103,9 +104,42 @@ func TestGapScriptMainMissingDoesNotInflateAggregate(t *testing.T) {
 		fmt.Sprintf("mean over %d closed claims", len(claims)-1),
 		fmt.Sprintf("VERDICT INCOMPLETE %d/%d", len(claims)-1, len(claims)),
 		"K1   missing 0.9500 OPEN",
+		"min 0.0000",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("finalgate output omits %q:\n%s", want, out)
+		}
+	}
+}
+
+// The per-claim threshold is the flag, not a literal: a run gated at 0.99 must
+// leave 0.95 answers OPEN even though their label is done.
+func TestGapScriptMainThresholdComesFromFlag(t *testing.T) {
+	t.Chdir("../..")
+	t.Setenv("EVREN_API_KEY", "gap-dummy-key")
+	old := http.DefaultTransport
+	defer func() { http.DefaultTransport = old }()
+	http.DefaultTransport = gapMainRoundTrip(func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"model":"clef","answers":{"claim":{"choice":"done","confidence":0.95}}}`)),
+		}, nil
+	})
+	code := 0
+	out := gapMainStdout(t, func() { code = finalgateMain(0.99) })
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1 below the 0.99 threshold", code)
+	}
+	if !strings.Contains(out, fmt.Sprintf("VERDICT INCOMPLETE 0/%d", len(claims))) {
+		t.Fatalf("0.95 answers closed a 0.99 run:\n%s", out)
+	}
+	// A threshold outside (0,1] must be refused, not treated as "accept all".
+	for _, bad := range []float64{0, -1, 1.5} {
+		exit, text := 0, ""
+		text = gapMainStdout(t, func() { exit = finalgateMain(bad) })
+		if exit != 2 || !strings.Contains(text, "outside (0,1]") {
+			t.Fatalf("threshold %v: exit %d, output %q, want exit 2", bad, exit, text)
 		}
 	}
 }

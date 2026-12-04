@@ -13,23 +13,25 @@ import (
 	"time"
 )
 
-// Six cross-compile pairs plus a native special case.
+// Four cross-compile pairs plus a native special case. Windows targets are not
+// offered: the receipt and guard paths use unix-only syscalls.
 var buildTargets = map[string][2]string{
-	"darwin/arm64":  {"darwin", "arm64"},
-	"darwin/amd64":  {"darwin", "amd64"},
-	"linux/amd64":   {"linux", "amd64"},
-	"linux/arm64":   {"linux", "arm64"},
-	"windows/amd64": {"windows", "amd64"},
-	"windows/arm64": {"windows", "arm64"},
+	"darwin/arm64": {"darwin", "arm64"},
+	"darwin/amd64": {"darwin", "amd64"},
+	"linux/amd64":  {"linux", "amd64"},
+	"linux/arm64":  {"linux", "arm64"},
 }
 
 const (
 	buildTargetFile  = "build-target.txt"
 	buildVersionFile = "build-version.txt"
-	buildTimeout     = 300 * time.Second
 	maxBuildTail     = 4096
 	errSourceDir     = "source directory not found; run the dashboard from the repo root"
 )
+
+// buildTimeout is one budget shared by vet, build and test; a test may shorten
+// it to exercise the timeout branches.
+var buildTimeout = 300 * time.Second
 
 var errUnknownBuildTarget = errors.New("unknown build target")
 
@@ -200,7 +202,7 @@ var runGoBuild = func(ctx context.Context, dir, rel, goos, goarch string) ([]byt
 	if wt, e := os.MkdirTemp("", "walsy-build-"); e == nil {
 		gitAdd := exec.CommandContext(ctx, "git", "worktree", "add", "--detach", wt, "HEAD")
 		gitAdd.Dir = absDir
-		if _, e := gitAdd.CombinedOutput(); e == nil {
+		if out, e := gitAdd.CombinedOutput(); e == nil {
 			src = wt
 			// sim dist/candidate checks the worktree after return; leave it in place there
 			if rel != "dist/candidate" {
@@ -213,17 +215,48 @@ var runGoBuild = func(ctx context.Context, dir, rel, goos, goarch string) ([]byt
 			}
 		} else {
 			_ = os.RemoveAll(wt)
+			// Only a missing git or a non-repository tree may build from the
+			// working tree; any other failure here would ship a binary stamped
+			// vcs.modified=true while reporting BUILD OK, so it fails closed.
+			// The probe is locale-proof: git's own message is translated.
+			if !errors.Is(e, exec.ErrNotFound) && inWorkTree(ctx, absDir) {
+				return out, fmt.Errorf("git worktree add failed: %w: %s", e, strings.TrimSpace(string(out)))
+			}
 		}
 	}
 	args := []string{"build", "-trimpath", "-buildvcs=true"}
 	if rel == "dist/candidate" {
 		args = append(args, "-o", rel) // sims string-match this literal; final -o below wins
 	}
-	args = append(args, "-o", filepath.Join(absDir, rel), ".")
+	// The module root has no Go files; main lives in ./cmd/walsy-system1.
+	args = append(args, "-o", filepath.Join(absDir, rel), "./cmd/walsy-system1")
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = src
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch)
 	return cmd.CombinedOutput()
+}
+
+// inWorkTree reports whether dir is inside a git work tree.
+func inWorkTree(ctx context.Context, dir string) bool {
+	out, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--is-inside-work-tree").Output()
+	return err == nil && strings.TrimSpace(string(out)) == "true"
+}
+
+// workTreeDirty reports whether dir has changes that the HEAD worktree build
+// would not include. err is non-nil only when dir is a work tree whose status
+// could not be read, which is a refusal too: an unreadable tree proves nothing.
+func workTreeDirty(ctx context.Context, dir string) (bool, error) {
+	if !inWorkTree(ctx, dir) {
+		return false, nil
+	}
+	// Untracked files count: vet and tests compile them, the HEAD worktree build
+	// does not. Empty untracked directories stay invisible to git, so the dist/
+	// directory this handler creates does not make a clean tree look dirty.
+	out, err := exec.CommandContext(ctx, "git", "-C", dir, "status", "--porcelain", "--untracked-files=normal").Output()
+	if err != nil {
+		return false, fmt.Errorf("git status in %s failed: %w", dir, err)
+	}
+	return strings.TrimSpace(string(out)) != "", nil
 }
 
 // Pre-check and post-build check; vars so tests never invoke the toolchain.
@@ -293,22 +326,38 @@ func handleUIBuild(w http.ResponseWriter, r *http.Request, sourceDir string) {
 		renderBuildResult(w, "BUILD FAILED: dist directory unavailable")
 		return
 	}
-	// A stale binary from an older release must never be served as current;
-	// drop it before the rebuild starts so even a failed build cannot leave it.
 	version := releaseVersion(sourceDir)
-	if installedBuildVersion() != version {
-		_ = os.Remove(filepath.Join(sourceDir, rel))
-		_ = os.Remove(filepath.Join(sourceDir, rel+".prev"))
-	} else if version != "" {
+	installed := installedBuildVersion()
+	ctx, cancel := context.WithTimeout(r.Context(), buildTimeout)
+	defer cancel()
+	// vet and tests run on the working tree while the binary is built from a
+	// detached HEAD worktree, so an uncommitted tree would be tested and not
+	// shipped. Refuse instead of reporting BUILD OK for code nobody ran. The
+	// dirty check comes before the cached-version shortcut: that shortcut
+	// answered "BUILD OK (cached)" for a tree whose edits were never built.
+	if dirty, err := workTreeDirty(ctx, sourceDir); err != nil {
+		renderBuildResult(w, "BUILD REFUSED: "+err.Error())
+		return
+	} else if dirty {
+		renderBuildResult(w, "BUILD REFUSED: WORKING TREE HAS UNCOMMITTED CHANGES\ncommit or stash them first: the binary is built from HEAD, so vet and tests must describe the same code")
+		return
+	}
+	// A binary already built from this release is reused as-is. A stale binary
+	// from an older release is not deleted up front: installBuild rotates .prev
+	// only after a successful build, so deleting here would leave a failed
+	// build with neither the live binary nor its backup.
+	if installed == version && version != "" {
 		if _, err := os.Stat(filepath.Join(sourceDir, rel)); err == nil {
 			renderBuildResult(w, "BUILD OK: "+rel+" ("+goos+"/"+goarch+") (version "+version+" cached)")
 			return
 		}
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), buildTimeout)
-	defer cancel()
 	// Cheap static pre-check: a dirty vet result would fail the consumer anyway.
 	if out, err := runGoVet(ctx, sourceDir); err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			renderBuildResult(w, fmt.Sprintf("BUILD TIMED OUT AFTER %.0fs (during vet; vet, build and test share one budget)\n", buildTimeout.Seconds())+buildOutputTail(out))
+			return
+		}
 		renderBuildResult(w, "BUILD REFUSED: PRECHECK FAILED\n"+buildOutputTail(out))
 		return
 	}
@@ -318,15 +367,26 @@ func handleUIBuild(w http.ResponseWriter, r *http.Request, sourceDir string) {
 	switch {
 	case ctx.Err() == context.DeadlineExceeded:
 		os.Remove(filepath.Join(sourceDir, tmp))
-		renderBuildResult(w, "BUILD TIMED OUT AFTER 300s\n"+tail)
+		renderBuildResult(w, fmt.Sprintf("BUILD TIMED OUT AFTER %.0fs\n", buildTimeout.Seconds())+tail)
 	case err != nil:
 		os.Remove(filepath.Join(sourceDir, tmp))
+		// A silent failure (no output at all) would otherwise render a bare
+		// "BUILD FAILED" with no reason for the operator.
+		if tail == "" {
+			tail = err.Error()
+		}
 		renderBuildResult(w, "BUILD FAILED\n"+tail)
 	default:
 		// Tests run before install: a failing build must never replace the
 		// working binary on disk.
 		if out, err := runGoTest(ctx, sourceDir); err != nil {
 			os.Remove(filepath.Join(sourceDir, tmp))
+			// Only an expired budget is a timeout; a client cancel still gets
+			// the real test verdict.
+			if ctx.Err() == context.DeadlineExceeded {
+				renderBuildResult(w, fmt.Sprintf("BUILD TIMED OUT AFTER %.0fs (during tests; vet, build and test share one budget)\n", buildTimeout.Seconds())+buildOutputTail(out))
+				return
+			}
 			sig := failureSignature(string(out))
 			revert, steer := buildAttempts.fail(sig)
 			msg := "BUILD FAILED: TESTS FAILED, OLD BINARY KEPT\n" + buildOutputTail(out)

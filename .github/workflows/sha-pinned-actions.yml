@@ -3,7 +3,7 @@ name: SHA-pinned actions
 on:
   push:
     branches:
-      - 0.1.0-fix-9
+      - main
   pull_request:
 
 permissions:
@@ -22,9 +22,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          pat='^[[:space:]]*uses:[[:space:]]+[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-fA-F]{40}([[:space:]]+#[[:space:]]*[^[:space:]]+)?[[:space:]]*$'
+          # `- uses:` is the list-item form; a scan anchored on plain `uses:`
+          # never sees it, so a hostile dash entry would pass unnoticed.
+          pat='^[[:space:]]*-?[[:space:]]*uses:[[:space:]]+[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-fA-F]{40}([[:space:]]+#[[:space:]]*[^[:space:]]+)?[[:space:]]*$'
           bad=0
+          files=0
           for f in .github/workflows/*.yml; do
+            [ -f "$f" ] || continue
+            files=$((files + 1))
             while IFS= read -r hit; do
               n="${hit%%:*}"
               line="${hit#*:}"
@@ -32,7 +37,8 @@ jobs:
                 echo "unpinned action at $f:$n"
                 bad=1
               fi
-            done < <(grep -nE '^[[:space:]]*uses:' "$f" || true)
+            done < <(grep -nE '^[[:space:]]*-?[[:space:]]*uses:' "$f" || true)
           done
+          [ "$files" -gt 0 ] || { echo "no workflow files inspected"; exit 1; }
           [ "$bad" -eq 0 ] || { echo "sha-pinning check failed"; exit 1; }
           echo "all actions pinned"

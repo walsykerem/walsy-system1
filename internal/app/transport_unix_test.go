@@ -127,3 +127,86 @@ func TestServeUnixNoUpstreamPassthrough(t *testing.T) {
 		t.Fatal("serveUnix did not close accepted unix connection")
 	}
 }
+
+// The accept loop holds a semaphore slot before dialing upstream, so a burst of
+// local clients cannot spawn unbounded goroutines. The 65th client stays in the
+// backlog until a slot frees, and the peak never passes the cap.
+func TestServeUnixConcurrencyCap(t *testing.T) {
+	path := filepath.Join(os.TempDir(), fmt.Sprintf("ws1-cap-%d.sock", os.Getpid()))
+	os.Remove(path)
+	l, err := listenUnix(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(path)
+	defer l.Close()
+
+	var mu sync.Mutex
+	inflight, peak := 0, 0
+	admitted := make(chan struct{}, unixMaxConns*2)
+	release := make(chan struct{})
+	go serveUnix(l, func() (net.Conn, error) {
+		mu.Lock()
+		inflight++
+		if inflight > peak {
+			peak = inflight
+		}
+		mu.Unlock()
+		admitted <- struct{}{}
+		<-release
+		mu.Lock()
+		inflight--
+		mu.Unlock()
+		return nil, fmt.Errorf("cap test: no upstream")
+	})
+
+	var clients []net.Conn
+	defer func() {
+		for _, c := range clients {
+			c.Close()
+		}
+	}()
+	for i := 0; i < unixMaxConns+1; i++ {
+		c, err := net.Dial("unix", l.Addr().String())
+		if err != nil {
+			t.Fatalf("dial %d: %v", i, err)
+		}
+		clients = append(clients, c)
+		// Half-close every client at once: the dial-failure path drains until
+		// the client's write side ends, so no slot can free otherwise.
+		if uc, ok := c.(*net.UnixConn); ok {
+			if err := uc.CloseWrite(); err != nil {
+				t.Fatalf("client %d closewrite: %v", i, err)
+			}
+		}
+	}
+
+	for i := 0; i < unixMaxConns; i++ {
+		select {
+		case <-admitted:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("only %d upstream dials started, want %d", i, unixMaxConns)
+		}
+	}
+	select {
+	case <-admitted:
+		t.Fatal("the 65th connection was admitted past unixMaxConns")
+	case <-time.After(500 * time.Millisecond):
+	}
+
+	release <- struct{}{}
+	select {
+	case <-admitted:
+	case <-time.After(10 * time.Second):
+		t.Fatal("freeing a slot did not admit the queued connection")
+	}
+
+	mu.Lock()
+	got := peak
+	mu.Unlock()
+	if got > unixMaxConns {
+		t.Fatalf("peak concurrent upstream dials = %d, want <= %d", got, unixMaxConns)
+	}
+
+	close(release)
+}

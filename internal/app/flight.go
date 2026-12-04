@@ -39,7 +39,13 @@ func (g *soFlightGroup) do(k [32]byte, fn func() routeResult) (out routeResult) 
 				out = passResult("so-flight-panic", true)
 			}
 			c.d = out
-			routerAudit("gate", "reason", "so-flight-panic", "status", "fail-closed")
+			// The status must name what actually happened: enforcing refuses,
+			// every other mode passes through.
+			if soMode() == soModeEnforcing {
+				routerAudit("gate", "reason", "so-flight-panic", "status", "fail-closed")
+			} else {
+				routerAudit("gate", "reason", "so-flight-panic", "status", "fail-open")
+			}
 		}
 		close(c.done)
 		g.mu.Lock()

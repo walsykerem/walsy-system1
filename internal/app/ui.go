@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"html/template"
 	"net/http"
 	"net/url"
@@ -83,8 +84,11 @@ type uiPage struct {
 	MsgOK bool
 	// Operator feedback is read-only: the mode banner names the active SO mode
 	// and the embedded feedback widget never accepts a mutation.
-	SOMode         string
-	ReadOnlyBanner bool
+	SOMode string
+	// DecisionReadOnly marks the read-only decision surface, not the whole
+	// dashboard: mutations (keys, providers, prompts) are accepted, a mutation
+	// token never changes a decision.
+	DecisionReadOnly bool
 }
 
 var uiTemplate = template.Must(template.New("index.html").ParseFS(dashboardAssets, "web/index.html"))
@@ -148,6 +152,10 @@ func renderPage(w http.ResponseWriter, page uiPage) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	// Sheets re-render the same URLs; a cached document hides freshly added state.
 	w.Header().Set("Cache-Control", "no-store")
+	// Sheets are same-origin iframes of this dashboard, so framing must stay
+	// allowed for self and refused for any other site: sameOrigin() cannot help
+	// a framed POST, whose Origin is this very host.
+	uiFrameHeaders(w)
 	// Render aside first: a template error after the body started would make
 	// the handler write a second header on a half-written page.
 	var buf bytes.Buffer
@@ -186,6 +194,12 @@ func uiPromptAdd(w http.ResponseWriter, r *http.Request) {
 	name, text := strings.TrimSpace(form.Get("name")), strings.TrimSpace(form.Get("text"))
 	if name == "" || text == "" {
 		renderPage(w, uiPage{Title: "Prompts", PromptSheetMode: true, Prompts: loadPrompts(), Msg: "NAME AND TEXT REQUIRED", MsgMs: uiMsgMs(r)})
+		return
+	}
+	// addPrompt caps the text silently, so a pasted long prompt would be saved
+	// truncated while the page said PROMPT SAVED. Refuse instead.
+	if len(text) > maxSystemPrompt {
+		renderPage(w, uiPage{Title: "Prompts", PromptSheetMode: true, Prompts: loadPrompts(), Msg: fmt.Sprintf("PROMPT TOO LONG (%d MAX)", maxSystemPrompt), MsgMs: uiMsgMs(r)})
 		return
 	}
 	if err := addPrompt(name, text); err != nil {
@@ -249,7 +263,7 @@ func uiSteps(steps []stateStep) []uiStep {
 func uiHomePage(msg string) uiPage {
 	goos, goarch := effectiveBuildTarget()
 	p := uiPage{Title: "Providers / Combo", Msg: msg, BuildTarget: goos + "/" + goarch, Prompt: loadSystemPrompt(),
-		SOMode: soMode(), ReadOnlyBanner: true}
+		SOMode: soMode(), DecisionReadOnly: true}
 	view, err := providerView()
 	if err != nil {
 		p.Msg = msg + " STATE UNAVAILABLE"
@@ -366,8 +380,18 @@ func uiProviderKey(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, errKeyLimit):
 			uiGo(w, r, target, "KEY LIMIT REACHED")
 			return
-		case err != nil:
+		case err != nil && (strings.TrimSpace(form.Get("key")) == "" || !validKey(form.Get("key"))):
 			uiGo(w, r, target, "INVALID KEY")
+			return
+		case err != nil:
+			// The key itself is sound, so the failure was storage. Reporting
+			// INVALID KEY here would send the operator hunting a bad credential
+			// that is actually fine.
+			if _, loadErr := loadKeys(name); loadErr != nil {
+				uiGo(w, r, target, "STATE UNAVAILABLE")
+				return
+			}
+			uiGo(w, r, target, "STATE WRITE FAILED")
 			return
 		}
 		uiGo(w, r, target, "KEY ADDED")
@@ -389,8 +413,19 @@ func uiProviderKey(w http.ResponseWriter, r *http.Request) {
 		stateMu.Lock()
 		removeErr := removeKeyAt(name, index-1)
 		stateMu.Unlock()
+		// A storage failure is not a bad index: only "invalid key index" is the
+		// operator's mistake. Anything else gets the same load-probe the add
+		// branch uses, so a failed write never reads as "INVALID KEY".
 		if removeErr != nil {
-			uiGo(w, r, target, "INVALID KEY")
+			if strings.Contains(removeErr.Error(), "invalid key index") {
+				uiGo(w, r, target, "INVALID KEY")
+				return
+			}
+			if _, loadErr := loadKeys(name); loadErr != nil {
+				uiGo(w, r, target, "STATE UNAVAILABLE")
+				return
+			}
+			uiGo(w, r, target, "STATE WRITE FAILED")
 			return
 		}
 		uiGo(w, r, target, "KEY REMOVED")
@@ -442,8 +477,17 @@ func uiProviderRemove(w http.ResponseWriter, r *http.Request) {
 		uiGo(w, r, "/", "STATE UNAVAILABLE")
 		return
 	}
+	// Order matters: dependent files first, registry line last, so any failure
+	// leaves the provider listed and the rest of its state intact for a retry
+	// (removal is not atomic). Models are saved after the combo prune because a
+	// dangling combo step breaks every later run, while an empty model list does
+	// not.
 	if err := removeStateFile(path); err != nil {
 		uiGo(w, r, "/", "KEY REMOVE FAILED")
+		return
+	}
+	if err := pruneCombo(name, ""); err != nil {
+		uiGo(w, r, "/", "STATE WRITE FAILED")
 		return
 	}
 	if _, has := all[name]; has {
@@ -452,10 +496,6 @@ func uiProviderRemove(w http.ResponseWriter, r *http.Request) {
 			uiGo(w, r, "/", "STATE WRITE FAILED")
 			return
 		}
-	}
-	if err := pruneCombo(name, ""); err != nil {
-		uiGo(w, r, "/", "STATE WRITE FAILED")
-		return
 	}
 	if err := removeRegistryEntry(name); err != nil {
 		uiGo(w, r, "/", "PROVIDER REMOVE FAILED")
@@ -523,15 +563,18 @@ func uiProviderModel(w http.ResponseWriter, r *http.Request) {
 		list = append(list, model)
 	}
 	all[name] = list
-	if err := saveModels(all); err != nil {
-		uiGo(w, r, target, "STATE WRITE FAILED")
-		return
-	}
+	// Drop the combo entry first: a half-applied removal that leaves a step
+	// pointing at a model the provider no longer serves breaks every later run,
+	// while a dropped step for a model that survives is merely harmless.
 	if action == "remove" {
 		if err := pruneCombo(name, model); err != nil {
 			uiGo(w, r, target, "STATE WRITE FAILED")
 			return
 		}
+	}
+	if err := saveModels(all); err != nil {
+		uiGo(w, r, target, "STATE WRITE FAILED")
+		return
 	}
 	uiGo(w, r, target, msg)
 }
@@ -689,6 +732,14 @@ func uiComboMove(w http.ResponseWriter, r *http.Request) {
 		uiGo(w, r, "/", "INVALID FIELD")
 		return
 	}
+	// The combo panel promises "Order is persisted exactly as shown", and a
+	// manual move is the strongest signal of that order. comboOrder sorts by
+	// descending Weight first, so a weight set earlier through /api/combo would
+	// silently resurrect the old order after a drag: drop the hints and let the
+	// persisted line order decide.
+	for j := range steps {
+		steps[j].Weight = 0
+	}
 	if err := saveCombo(steps); err != nil {
 		uiGo(w, r, "/", "STATE WRITE FAILED")
 		return
@@ -727,7 +778,9 @@ func uiComboRun(w http.ResponseWriter) {
 	out := runComboSteps(view, steps)
 	rounds := strconv.Itoa(out.Rounds)
 	winner := out.Winner
-	if winner == "" {
+	if winner == "" && len(steps) == 0 {
+		winner = "NO COMBO STEPS TO RUN"
+	} else if winner == "" {
 		winner = "NO WINNER AFTER " + rounds + " ROUNDS"
 	} else {
 		winner = "WINNER ON ROUND " + rounds + ": " + winner

@@ -152,6 +152,23 @@ func TestProxyHTTPFailureEchoesID(t *testing.T) {
 	}
 }
 
+// requestID is what makes the failure body answer the caller's own id. Both
+// JSON-RPC id shapes must survive verbatim; a body that cannot be read gets
+// nothing echoed rather than a guessed id.
+func TestRequestIDReadsFrameID(t *testing.T) {
+	cases := []struct{ name, body, want string }{
+		{"numeric id", `{"jsonrpc":"2.0","id":42,"method":"tools/list"}`, "42"},
+		{"string id", `{"jsonrpc":"2.0","id":"abc-1","method":"tools/list"}`, `"abc-1"`},
+		{"no id", `{"jsonrpc":"2.0","method":"tools/list"}`, ""},
+		{"unparsable body", "not json", ""},
+	}
+	for _, c := range cases {
+		if got := string(requestID([]byte(c.body))); got != c.want {
+			t.Errorf("%s: requestID = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
 // An upstream body exactly at the 8 MiB cap is complete: answer it verbatim.
 func TestProxyHTTPExactCapUpstream(t *testing.T) {
 	body := bytes.Repeat([]byte("x"), maxHTTPFrame)

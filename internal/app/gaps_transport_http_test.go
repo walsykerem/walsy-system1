@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -88,6 +89,7 @@ func TestGapTransportHTTPOriginPolicy(t *testing.T) {
 		{"https://localhost:8443", true},
 		{"http://[::1]:1234", true},
 		{"http://evil.example", false},
+		{"http://evil@127.0.0.1", false},
 		{"http://127.0.0.1.evil.example", false},
 		{"ftp://127.0.0.1", false},
 		{"://bad", false},
@@ -161,14 +163,23 @@ func gapTransportSocketPath(t *testing.T, name string) string {
 // A socket file left behind by a closed listener is stale and must be
 // removable; the live-socket case is covered elsewhere.
 func TestGapTransportUnixStaleSocketReplaced(t *testing.T) {
+	// Only a refused dial proves staleness; a timeout means a live daemon with
+	// a full backlog and its socket must survive another daemon's probe.
+	if !staleUnixSocket(syscall.ECONNREFUSED) {
+		t.Fatal("a refused dial must mark the socket stale")
+	}
+	if staleUnixSocket(&net.OpError{Op: "dial", Net: "unix", Err: os.ErrDeadlineExceeded}) {
+		t.Fatal("a timeout on a live daemon's socket must not mark it stale")
+	}
+
 	path := gapTransportSocketPath(t, "stale.sock")
 	l, err := listenUnix(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ul, ok := l.(*net.UnixListener)
+	ul, ok := l.(interface{ SetUnlinkOnClose(bool) })
 	if !ok {
-		t.Fatalf("listenUnix returned %T, want *net.UnixListener", l)
+		t.Fatalf("listenUnix returned %T, want a unix listener", l)
 	}
 	ul.SetUnlinkOnClose(false)
 	if err := l.Close(); err != nil {
@@ -182,9 +193,78 @@ func TestGapTransportUnixStaleSocketReplaced(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stale socket was not replaced: %v", err)
 	}
-	defer l2.Close()
 	if l2.Addr().String() != path {
 		t.Fatalf("replacement listener addr = %q, want %q", l2.Addr(), path)
+	}
+	if err := l2.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// A live owner holds the lock even when its full backlog makes a probe
+	// refuse. A second listen must refuse without touching the planted socket.
+	l3, err := listenUnix(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ul3, ok := l3.(interface{ SetUnlinkOnClose(bool) })
+	if !ok {
+		t.Fatalf("listenUnix returned %T, want a unix listener", l3)
+	}
+	ul3.SetUnlinkOnClose(false)
+	if err := l3.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockPath := path + ".lock"
+	held, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(held.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := listenUnix(path); err == nil || !strings.Contains(err.Error(), lockPath) {
+		t.Fatalf("held lock was not named: %v", err)
+	}
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("locked socket file removed: %v", err)
+	}
+	if !os.SameFile(before, after) {
+		t.Fatal("held lock let the socket inode change")
+	}
+	if err := syscall.Flock(int(held.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	_ = held.Close()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(lockPath); err != nil {
+		t.Fatal(err)
+	}
+
+	// A symlink planted at the lock path must not be followed: opening it with
+	// O_NOFOLLOW refuses, so the target keeps its bytes and no listen happens.
+	target := filepath.Join(t.TempDir(), "lock-target")
+	if err := os.WriteFile(target, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, lockPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := listenUnix(path); err == nil {
+		t.Fatal("symlinked lock path was followed")
+	}
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, []byte("keep")) {
+		t.Fatalf("symlinked lock target was rewritten: %q", got)
 	}
 }
 

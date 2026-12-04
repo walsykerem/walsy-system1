@@ -3,10 +3,13 @@ package app
 import (
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // A populated chain truncated in place must fail closed, not restart at seq 1.
@@ -49,6 +52,180 @@ func TestLoadReceiptChainAcceptsInitialEmptyStore(t *testing.T) {
 	}
 	if loadReceiptChain() == nil {
 		t.Fatal("initial empty store should load as a fresh chain")
+	}
+	// A symlink planted at the store path must not redirect the receipt chain.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(filepath.Dir(path), "symlink-target")
+	if err := os.WriteFile(target, []byte("foreign"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+	// A torn tail (no trailing newline) triggers the repair-truncate path; it
+	// must refuse the symlink instead of truncating the planted target.
+	if loadReceiptChain() != nil {
+		t.Fatal("symlinked store must not load")
+	}
+	if raw, err := os.ReadFile(target); err != nil || string(raw) != "foreign" {
+		t.Fatalf("load truncate followed the symlink: %q err=%v", raw, err)
+	}
+	if err := terminateReceiptLine(path); err == nil {
+		t.Fatal("terminate must refuse a symlinked store, not follow it")
+	}
+	if raw, err := os.ReadFile(target); err != nil || string(raw) != "foreign" {
+		t.Fatalf("terminate followed the symlink: %q err=%v", raw, err)
+	}
+	if _, err := (&receiptChain{}).appendReceipt(receipt{Event: "test"}); err == nil {
+		t.Fatal("append must refuse a symlinked store, not follow it")
+	}
+
+	// A symlinked store holding a valid chain must not be read through.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&receiptChain{}).appendReceipt(receipt{Event: "test"}); err != nil {
+		t.Fatalf("append valid chain: %v", err)
+	}
+	valid, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	validTarget := filepath.Join(filepath.Dir(path), "valid-target")
+	if err := os.WriteFile(validTarget, valid, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(validTarget, path); err != nil {
+		t.Fatal(err)
+	}
+	if loadReceiptChain() != nil {
+		t.Fatal("valid symlinked store must not load through")
+	}
+	if raw, err := os.ReadFile(validTarget); err != nil || string(raw) != string(valid) {
+		t.Fatalf("valid symlink target changed: %q err=%v", raw, err)
+	}
+
+	// A populated store with no newline and an unverifiable line has no
+	// complete prefix to keep; it must fail closed byte-identical, not truncate.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	before := []byte(`{"broken":true` + "\x00\x01")
+	if err := os.WriteFile(path, before, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if loadReceiptChain() != nil {
+		t.Fatal("unverifiable populated store must fail closed")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Fatalf("unverifiable populated store was truncated: %q", after)
+	}
+
+	// A FIFO planted at the store path must not hang startup: open is
+	// non-blocking and the fstat rejects the non-regular inode.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(path, 0600); err != nil {
+		t.Skipf("mkfifo unsupported here: %v", err)
+	}
+	done := make(chan *receiptChain, 1)
+	go func() { done <- loadReceiptChain() }()
+	select {
+	case got := <-done:
+		if got != nil {
+			t.Fatal("FIFO store must not load as a receipt chain")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("loadReceiptChain blocked on a FIFO store")
+	}
+	st, err := os.Lstat(path)
+	if err != nil {
+		t.Fatalf("FIFO store removed: %v", err)
+	}
+	if st.Mode()&os.ModeNamedPipe == 0 {
+		t.Fatalf("FIFO store was replaced, mode=%v", st.Mode())
+	}
+
+	// Every writer opens the same non-regular inode. A blocked writer open hangs
+	// the daemon just like a blocked read, so each one must return by itself.
+	writeWithin := func(name string, fn func() error) {
+		errc := make(chan error, 1)
+		go func() { errc <- fn() }()
+		select {
+		case err := <-errc:
+			if err == nil {
+				t.Fatalf("%s wrote through a FIFO store", name)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s blocked on a FIFO store", name)
+		}
+	}
+	writeWithin("terminateReceiptLine", func() error { return terminateReceiptLine(path) })
+	writeWithin("appendReceipt", func() error {
+		_, err := (&receiptChain{}).appendReceipt(receipt{Event: "test"})
+		return err
+	})
+	if st, err := os.Lstat(path); err != nil || st.Mode()&os.ModeNamedPipe == 0 {
+		t.Fatalf("writer replaced the FIFO store: %v %v", err, st)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+
+	// With a reader holding the pipe open the opens succeed, so the regular-file
+	// proof must be the fstat on the descriptor, not a FIFO-specific errno.
+	if err := syscall.Mkfifo(path, 0600); err != nil {
+		t.Skipf("mkfifo unsupported here: %v", err)
+	}
+	reader, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readHeld := func(name string, fn func() error) {
+		if err := fn(); !errors.Is(err, errReceiptUnsafeFile) {
+			t.Fatalf("%s accepted a FIFO store: %v", name, err)
+		}
+	}
+	readHeld("terminateReceiptLine", func() error { return terminateReceiptLine(path) })
+	readHeld("appendReceipt", func() error {
+		_, err := (&receiptChain{}).appendReceipt(receipt{Event: "test"})
+		return err
+	})
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+
+	// The cross-process lock is opened before the store is read, so a FIFO
+	// planted at the lock path must not block a writer either.
+	lockPath, err := receiptLockPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(lockPath); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(lockPath, 0600); err != nil {
+		t.Skipf("mkfifo unsupported here: %v", err)
+	}
+	writeWithin("withReceiptLock", func() error { return withReceiptLock(func() error { return nil }) })
+	if st, err := os.Lstat(lockPath); err != nil || st.Mode()&os.ModeNamedPipe == 0 {
+		t.Fatalf("lock FIFO was replaced: %v %v", err, st)
 	}
 }
 
@@ -172,5 +349,28 @@ func TestAppendReceiptAdvancesAfterPostWriteFailure(t *testing.T) {
 	}
 	if loadReceiptChain() == nil {
 		t.Fatal("store must stay loadable after a post-write failure")
+	}
+}
+
+// A cached head must be discarded when another process appends to the store.
+func TestAppendReceiptDetectsExternalAppend(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	c := &receiptChain{}
+	if _, err := c.appendReceipt(receipt{Event: "decision", Decision: decPin}); err != nil {
+		t.Fatal(err)
+	}
+	other := loadReceiptChain()
+	if other == nil || other.seq != 1 {
+		t.Fatalf("external chain seq = %v, want 1", other)
+	}
+	if _, err := other.appendReceipt(receipt{Event: "decision", Decision: decPass}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.appendReceipt(receipt{Event: "decision", Decision: decPin}); err != nil {
+		t.Fatal(err)
+	}
+	got := loadReceiptChain()
+	if got == nil || got.seq != 3 {
+		t.Fatalf("chain seq = %v, want 3 after external append", got)
 	}
 }

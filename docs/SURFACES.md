@@ -1,12 +1,14 @@
 # Dashboard surfaces — audit checklist
 
 Every clickable spot, sheet and feature in the local dashboard, numbered so each
-one can be approved or failed on its own. Live server: `http://127.0.0.1:8787/`.
+one can be approved or failed on its own. Reference instance:
+`http://127.0.0.1:8787/`.
 
 Status key: PASS (works, verified) · GAP (wrong, fix needed) · UNVERIFIED.
 Verified by four read-only agents (A · B+C · D+E · G, source + httptest) and one
-real-browser agent (F, Chrome on an isolated :8794 instance), then re-checked by
-`go test ./...` and curl against the live server.
+real-browser agent (F, Chrome on an isolated :8794 instance). Round 9 evidence is
+source-checked and `go test ./...` only; no live-server curl was run, so rows
+touched in round 9 are marked `UNVERIFIED (source-checked)`, not live-verified.
 
 ## A — Providers (home rows + add form + provider sheet)
 
@@ -30,11 +32,13 @@ real-browser agent (F, Chrome on an isolated :8794 instance), then re-checked by
     `KEY REJECTED` (401/403), `ENDPOINT RESPONDED` (any other status),
     `ENDPOINT UNREACHABLE`, `ENDPOINT INVALID`, `STATE UNAVAILABLE`,
     `INVALID KEY` (bad key index)
-  - sheet `TEST` → `POST /api/keytest`: `WINNER <model>` (2xx), `INVALID KEY` (401),
+  - sheet `TEST` → `POST /api/keytest`: `WINNER <model>` (200), `INVALID KEY` (401),
     `FORBIDDEN` (403), `MODEL NOT FOUND` (404), `RATE LIMITED` (429),
     `BAD REQUEST` (400/422), `SERVER ERROR` (5xx), `ENDPOINT UNREACHABLE`,
-    `ENDPOINT RESPONDED` (other), `NO MODEL CONFIGURED`; a 403/404 answer retries
-    the next model of the provider
+    `ENDPOINT RESPONDED` (other), `NO MODEL CONFIGURED`, `NO KEY STORED`,
+    `STATE UNAVAILABLE`. It probes one selected model with each stored key:
+    401/403 on a key retries the next stored key, 429 backs off and retries the
+    same key, any other non-200 ends the run (a 404 does not retry another model)
 - B2 `REMOVE` — PASS
 - B3 `ADD KEY` — PASS (duplicate → `KEY ALREADY SAVED`, 8-key cap → `KEY LIMIT REACHED`, unknown provider → `INVALID PROVIDER`, no orphan file)
 - B4 `CLEAR ALL KEYS` — PASS (idempotent)
@@ -42,7 +46,7 @@ real-browser agent (F, Chrome on an isolated :8794 instance), then re-checked by
 
 ## C — Combo
 
-- C1 `RUN COMBO` → `POST /ui/combo/run` — PASS (`WINNER ON ROUND n`, `NO WINNER AFTER n ROUNDS`; only a 2xx wins, 401/403 with a key → `key rejected`, 400/404/422/429/5xx → `non-2xx response` fail-over, no key → `endpoint reachable`; the probe sends the System One wire body with the step's full model id)
+- C1 `RUN COMBO` → `POST /ui/combo/run` — PASS (`WINNER ON ROUND n`, `NO WINNER AFTER n ROUNDS`; with a stored key only a 2xx wins, 401/403 → `key rejected`, 400/404/422/429/5xx → `non-2xx response` fail-over; with no key any non-5xx status except 404 → `endpoint reachable` (`internal/app/combo.go:164`); the probe sends the System One wire body with the step's full model id)
 - C2 `+ ADD TO COMBO` → `GET /ui/combo/add` — PASS
 - C3 combo add sheet model buttons — PASS
 - C4 `SEARCH` button — PASS (server-side, works without JS)
@@ -58,40 +62,40 @@ real-browser agent (F, Chrome on an isolated :8794 instance), then re-checked by
 
 - D1 six target buttons → `POST /ui/build-target` — PASS (selection readable from `TARGET:` line only, no `aria-pressed`)
 - D2 `NATIVE` → `POST /ui/build-target` — PASS (`darwin/arm64`)
-- D3 `BUILD SELECTED TARGET` → `POST /ui/build` — PASS (`BUILD OK: dist/…`, concurrent → `BUILD ALREADY RUNNING`)
+- D3 `BUILD SELECTED TARGET` → `POST /ui/build` — PASS (`BUILD OK: dist/…`, concurrent → `BUILD ALREADY RUNNING`, uncommitted working tree → `BUILD REFUSED: WORKING TREE HAS UNCOMMITTED CHANGES`)
 - D4 build result page and `dist/` output — PASS (`dist/` gitignored)
 
 ## E — Infrastructure / global
 
 - E1 `GET /` — PASS · E2 `GET /style.css` — PASS · E3 `GET /favicon.ico` — PASS (204) · E4 `GET /api/health` — PASS
-- E5 unknown route — PASS (404 JSON)
-- E6 method and `sameOrigin` guards — PASS (405 on wrong method, 403 cross-origin, 400 malformed)
+- E5 unknown route — PASS (JSON 404 for a JSON `Accept`; a browser `Accept` gets the styled HTML 404 page)
+- E6 method and `sameOrigin` guards — PASS (dashboard answers 400 `method or origin not allowed` (`origin not allowed` / `method not allowed` on the split-guard routes) for wrong method or cross-origin; the MCP HTTP transport answers 405 wrong method / 403 cross-origin / 400 malformed)
 - E7 loopback `Host` guard — PASS
 - E8 `Cache-Control: no-store` — PASS (documents, assets, JSON)
 - E9 hash navigation — PASS (back button restores closed state; combo POSTs return to `/` without the hash, accepted)
-- E10 MCP `-transport tools` — PASS (`system1_status`, `system1_audit`)
+- E10 MCP `-transport tools` — PASS (`system1_status`, `system1_audit`, `system1_decide`)
 
-## F — Logs and prompts (shipped; source-checked, not live-verified in round 9)
+## F — Logs and prompts (UNVERIFIED (source-checked) in round 9; not live-verified)
 
-- F1 `POST /api/logs/clear` — shipped (`dashboard.go:641`): same-origin POST
+- F1 `POST /api/logs/clear` — UNVERIFIED (source-checked) (`case "/api/logs/clear"` in `NewDashboardHandler`, `dashboard.go`): same-origin POST
   clears the in-memory ring and `audit.jsonl`, returns `{"ok":true}`; the LOGS
   sheet's `CLEAR LOGS` button confirms first.
-- F2 `POST /api/prompts/add` — shipped (`dashboard.go:711`): same-origin JSON
+- F2 `POST /api/prompts/add` — UNVERIFIED (source-checked) (`case "/api/prompts/add"` in `NewDashboardHandler`, `dashboard.go`): same-origin JSON
   `{name,text}` with both fields capped, returns `{"ok":true}`; `ADD PROMPT` in
   the PROMPTS sheet keeps its plain POST fallback.
-- F3 LOGS sheet tail read (`logs.go:240,332`) — at most `logRingSize` newest
+- F3 LOGS sheet tail read — UNVERIFIED (source-checked) (`uiLogsSheet`, `auditLogRowsTail`, `auditLogEntries` in `logs.go`) — at most `logRingSize` newest
   persisted rows from the last 1 MiB; a fresh load falls back to audit rows.
-- F4 Sheet toast forwarding (`logs.go:329-335`) — the redirect's `msg`/`MsgMs`
+- F4 Sheet toast forwarding — UNVERIFIED (source-checked) (`uiLogsSheet` reading `msg` via `uiMsgMs` in `ui.go`) — the redirect's `msg`/`MsgMs`
   render as a timed toast inside the LOGS iframe; `LOGS CLEARED` is `toast-ok`.
 
 ## Fixes applied after the audits
 
 1. Success and failure toasts render with distinct classes (`toast-ok` / `toast-error`).
-2. A sheet's success message is now forwarded with the parent refresh (`walsy-refresh|<msg>`), so `KEY ADDED`, `MODEL ADDED`, `ENDPOINT SAVED` show on the home page instead of dying with the iframe; refusals and key tests still stay inside the sheet.
+2. A sheet's success message is now forwarded with the parent refresh (`walsy-refresh|<msg>`), so `KEY ADDED`, `MODEL ADDED`, `ENDPOINT SAVED` show on the home page instead of dying with the iframe; refusals and key tests still stay inside the sheet. The PROMPTS sheet is the exception: its `PROMPT SAVED` toast stays in-sheet.
 3. `Escape` sets `#providers` instead of reloading the document.
 4. Add Model filters while typing (one `input` listener; duplicate copies of that listener and of the provider-match logic removed).
 5. Dead `POST /ui/providers/sheet` route removed; JSON errors keep their status; `no-store` on JSON.
-6. Focus moves to the open sheet's close control (`aria-modal` on all three dialogs, duplicate `.sheet-note` rule and dead CSS removed).
+6. Focus moves to the open sheet's close control (`aria-modal` on all five dialogs, duplicate `.sheet-note` rule and dead CSS removed).
 7. Dead provider `Demo`/`Message` plumbing removed (`ROUND5-AUDIT.md:43`, B1); no test asserts those fields.
 
 Re-checked in a real Chrome on the rebuilt binary (throwaway HOME, isolated port):

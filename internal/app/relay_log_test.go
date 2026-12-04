@@ -33,10 +33,13 @@ func TestRelayLogRecordsOutcomeWithoutPayload(t *testing.T) {
 	if len(lines) != 3 {
 		t.Fatalf("lines = %d, want 3: %v", len(lines), lines)
 	}
-	for i, want := range []string{`"mode":"tools/call"`, `"status":"error_-32601"`, `"status":"malformed"`} {
+	for i, want := range []string{`"method":"tools/call"`, `"status":"error_-32601"`, `"status":"malformed"`} {
 		if !strings.Contains(lines[i], want) {
 			t.Fatalf("line %d = %s, want %s", i, lines[i], want)
 		}
+	}
+	if strings.Contains(lines[0], `"mode"`) {
+		t.Fatalf("method stored under the wrong audit key: %s", lines[0])
 	}
 	for _, line := range lines {
 		if strings.Contains(line, "sk-secret") {

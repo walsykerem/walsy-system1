@@ -326,9 +326,6 @@ func TestSimN2(t *testing.T) {
 	}
 
 	bin := simShippedBinary(t)
-	if _, err := os.Stat(bin); err != nil {
-		bin = w33_Build(t)
-	}
 	stub.fail.Store(false)
 	w05_Drain(stub)
 	before := stub.posts.Load()

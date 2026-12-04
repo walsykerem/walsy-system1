@@ -115,17 +115,20 @@ func TestSimN18DecisionItemsSignature(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("WALSY_SO_MODE", "")
 	health := simHealth(t, NewDashboardHandler())
-	for _, k := range []string{"items_signature", "items_sig", "signature", "sig"} {
-		if v, ok := health[k]; ok && v != nil && v != "" {
-			return
-		}
+	got, _ := health["items_sha256"].(string)
+	if got == "" {
+		t.Fatalf("health carries no items_sha256; health=%v", health)
 	}
-	for _, name := range []string{"decision_items.json.sig", "decision_items.sig", "decision_items.sha256.sig"} {
-		if b, err := os.ReadFile(name); err == nil && len(b) > 0 {
-			return
-		}
+	// The shipped detached signature is the authority: a digest that no longer
+	// matches it means the decision items changed without re-signing.
+	sig, err := os.ReadFile(filepath.Join(audFRepoRoot(t), "decision_items.json.sha256.sig"))
+	if err != nil {
+		t.Fatalf("decision_items.json.sha256.sig: %v", err)
 	}
-	t.Fatalf("decision_items.json has no verifiable signature surface; health=%v", health)
+	fields := strings.Fields(string(sig))
+	if len(fields) == 0 || fields[0] != got {
+		t.Fatalf("items_sha256 = %s, signature records %q", got, strings.TrimSpace(string(sig)))
+	}
 }
 
 func TestSimN18FrameEquivalenceTransport(t *testing.T) {

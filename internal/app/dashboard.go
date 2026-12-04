@@ -13,11 +13,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/signal"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 )
 
@@ -159,6 +157,11 @@ func saveCustomProvider(name, base, keyEnv string) error {
 		return err
 	}
 	next := provider{Name: name, Base: base, KeyEnv: keyEnv}
+	if soMode() == soModeEnforcing && soProviderOverrideDeniedLine(next) {
+		// loadRegistry already drops such a line; refusing the write keeps the
+		// operator from believing a baked provider was replaced.
+		return fmt.Errorf("baked provider override denied in enforcing mode")
+	}
 	found := false
 	for i := range lines {
 		if lines[i].Name == name {
@@ -280,42 +283,8 @@ var mcpDashboardAddr atomic.Value
 // unlockedPost lists POST routes the router leaves unlocked. The probe/run
 // routes never write state; /ui/providers/keys takes stateMu itself for its
 // add/remove/clear actions so a 2s key TEST cannot stall every other save.
-// probeKeyStatus returns only the HTTP status class of a key probe. The key
-// value is never returned, logged, or echoed; only Authorization/x-api-key
-// headers carry it, and the body is discarded. A status of 0 means no HTTP
-// answer arrived at all: the state, the base or the network failed.
-func probeKeyStatus(name string, index int, model string) int {
-	keys, err := loadKeys(name)
-	if err != nil || index < 1 || index > len(keys) {
-		return http.StatusUnauthorized
-	}
-	view, err := providerView()
-	if err != nil {
-		return 0
-	}
-	base := providerBase(view, name)
-	if !validProviderBase(base) {
-		return 0
-	}
-	// The System One wire contract, not a chat body: a chat-shaped request is
-	// answered 400/422, which says nothing about the credential.
-	body := soProbeBody(providerModel(name, model))
-	req, err := http.NewRequest(http.MethodPost, base, strings.NewReader(body))
-	if err != nil {
-		return 0
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+keys[index-1])
-	req.Header.Set("x-api-key", keys[index-1])
-	resp, err := keyTestClient.Do(req)
-	if err != nil {
-		return 0
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	return resp.StatusCode
-}
-
+// /api/release writes no state either and makes an outbound SO call, so the
+// write lock must not be held across it.
 // retryAfterSeconds reads RFC 7231 delay-seconds or an HTTP-date. The caller
 // clamps the result so a key test never blocks for minutes.
 func retryAfterSeconds(v string, now time.Time) int {
@@ -358,6 +327,7 @@ var unlockedPost = map[string]bool{
 	"/ui/combo/run":      true,
 	"/ui/build":          true,
 	"/ui/providers/keys": true,
+	"/api/release":       true,
 }
 
 // unlockedGet lists the only routes readable from another origin; every other
@@ -398,6 +368,13 @@ func sameOrigin(r *http.Request) bool {
 	return u.Host == r.Host
 }
 
+// uiFrameHeaders refuses framing by other sites while keeping this dashboard's
+// own sheets (same-origin iframes of /ui/...) working.
+func uiFrameHeaders(w http.ResponseWriter) {
+	w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+	w.Header().Set("Content-Security-Policy", "frame-ancestors 'self'")
+}
+
 func serveAsset(w http.ResponseWriter, name, contentType string) {
 	data, err := fs.ReadFile(dashboardAssets, "web/"+name)
 	if err != nil {
@@ -407,6 +384,7 @@ func serveAsset(w http.ResponseWriter, name, contentType string) {
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
+	uiFrameHeaders(w)
 	_, _ = w.Write(data)
 }
 
@@ -440,6 +418,22 @@ func applyProviderSheet(req sheetProviderRequest, preserveModels bool) error {
 		}
 		models = append(models, m)
 	}
+	// The key is written first: a duplicate or over-limit key is an operator
+	// mistake, and rewriting the model list before rejecting it left the sheet
+	// half-applied. An empty key field means "keep" unless the user explicitly
+	// asks to clear; append instead of replace so the other slots survive.
+	if req.ClearKey {
+		if err := saveKey(req.Name, ""); err != nil {
+			return errStateWriteFailed
+		}
+	} else if req.Key != "" {
+		// Return the typed refusal: errKeyDuplicate and errKeyLimit are what the
+		// operator can act on, and flattening them into "state write failed"
+		// sends them hunting a storage fault that does not exist.
+		if err := addKey(req.Name, req.Key); err != nil {
+			return err
+		}
+	}
 	if !preserveModels {
 		all, err := loadModels()
 		if err != nil {
@@ -462,17 +456,6 @@ func applyProviderSheet(req sheetProviderRequest, preserveModels bool) error {
 					return errStateWriteFailed
 				}
 			}
-		}
-	}
-	// An empty key field means "keep" unless the user explicitly asks to clear.
-	// Append instead of replace so the other slots the keys UI manages survive.
-	if req.ClearKey {
-		if err := saveKey(req.Name, ""); err != nil {
-			return errStateWriteFailed
-		}
-	} else if req.Key != "" {
-		if err := addKey(req.Name, req.Key); err != nil {
-			return errStateWriteFailed
 		}
 	}
 	return nil
@@ -613,12 +596,25 @@ func runComboSteps(view providersResponse, steps []stateStep) ComboOutcome {
 // soReleaseComplete asks the same SO endpoint the decision hub uses for a
 // typed "complete" verdict. A client-supplied verdict is never trusted.
 func soReleaseComplete() bool {
-	if soEndpoint == "" || baseRejectReason(soEndpoint) != "" {
+	// Snapshot endpoint/key under the read lock, then release it: the SO call
+	// is bounded by seconds and must not stall config rotation.
+	soConfigMu.RLock()
+	endpoint, client := soEndpoint, soClient
+	key := soAPIKey()
+	soConfigMu.RUnlock()
+	if endpoint == "" || baseRejectReason(endpoint) != "" {
 		return false
 	}
-	key := soAPIKey()
 	if key == "" {
 		return false
+	}
+	if client == nil {
+		client = &http.Client{}
+	}
+	// Refuse redirects: a 30x would replay x-api-key to whatever host it names.
+	probe := *client
+	probe.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
 	}
 	body, err := json.Marshal(map[string]any{
 		"model": "clef",
@@ -633,15 +629,21 @@ func soReleaseComplete() bool {
 	if err != nil {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), soTimeout)
+	deadline := soTimeout
+	if soMode() == soModeEnforcing {
+		// An enforcing release gate must not call a slow-but-healthy SO
+		// incomplete at the advisory 150ms cap.
+		deadline = soEnforcingTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), deadline)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, soEndpoint, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return false
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("x-api-key", key)
-	resp, err := soClient.Do(req)
+	resp, err := probe.Do(req)
 	if err != nil {
 		return false
 	}
@@ -725,7 +727,12 @@ func NewDashboardHandler() http.Handler {
 				writeJSON(w, http.StatusOK, map[string]any{"status": 400, "result": "NO MODEL CONFIGURED", "winner": ""})
 				return
 			}
-			if keyCount(req.Provider) == 0 {
+			stored, keyErr := keyCountErr(req.Provider)
+			if keyErr != nil {
+				writeJSON(w, http.StatusOK, map[string]any{"status": 500, "result": "STATE UNAVAILABLE", "winner": ""})
+				return
+			}
+			if stored == 0 {
 				writeJSON(w, http.StatusOK, map[string]any{"status": 400, "result": "NO KEY STORED", "winner": ""})
 				return
 			}
@@ -768,7 +775,7 @@ func NewDashboardHandler() http.Handler {
 				return resp.StatusCode, resp.Header.Get("Retry-After")
 			}
 			outcome := http.StatusUnauthorized
-			for k := 1; k <= keyCount(req.Provider); k++ {
+			for k := 1; k <= stored; k++ {
 				status, retryAfter := probe429(k)
 				if status == http.StatusTooManyRequests {
 					secs := retryAfterSeconds(retryAfter, time.Now())
@@ -862,11 +869,19 @@ func NewDashboardHandler() http.Handler {
 					Name string `json:"name"`
 					Text string `json:"text"`
 				}
-				if !decodeRequest(w, r, &req) || req.Name == "" || req.Text == "" {
+				// Same bounds as /api/prompts/add: without the length checks
+				// addPrompt would silently cut the text to 8192 and still
+				// answer ok, which is a save the caller did not get.
+				if !decodeRequest(w, r, &req) {
 					writeAPIError(w, "invalid request")
 					return
 				}
-				if err := addPrompt(req.Name, req.Text); err != nil {
+				name, text := strings.TrimSpace(req.Name), strings.TrimSpace(req.Text)
+				if name == "" || text == "" || len(name) > maxPromptName || len(text) > maxSystemPrompt {
+					writeAPIError(w, "invalid request")
+					return
+				}
+				if err := addPrompt(name, text); err != nil {
 					writeAPIError(w, "prompt save failed")
 					return
 				}
@@ -975,14 +990,10 @@ func NewDashboardHandler() http.Handler {
 			w.Header().Set("Cache-Control", "no-store")
 			w.WriteHeader(http.StatusNoContent)
 		case "/":
-			if r.Method == http.MethodPost && sameOrigin(r) {
-				// N1: JSON-RPC frames reach the same decision door as every other
-				// transport; the dashboard itself stays read-only.
-				body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBytes+1))
-				if err == nil && len(body) <= maxRequestBytes && bytes.Contains(body, []byte(`"jsonrpc"`)) {
-					_ = newDecisionBridge().decideFrame(body)
-				}
-			}
+			// The dashboard itself stays read-only, and a JSON-RPC frame posted
+			// here is refused before anything runs: deciding it and then
+			// answering 405 emitted a receipt for a call the client was told
+			// never happened. Transit transports own that decision door.
 			if r.Method != http.MethodGet {
 				writeAPIError(w, "method not allowed")
 				return
@@ -1170,8 +1181,10 @@ func serveDashboardContext(ctx context.Context, ln net.Listener) error {
 
 // startDashboardWithMCP serves the dashboard next to an MCP transport, so the
 // system comes up with the MCP server and goes down with it. Port "0" lets the
-// OS pick a free loopback port; a busy explicit port is not fatal.
-func startDashboardWithMCP(port string) {
+// OS pick a free loopback port; a busy explicit port is not fatal. The caller
+// owns the lifecycle context: a signal handler here would swallow SIGTERM for
+// every transport that has no handler of its own.
+func startDashboardWithMCP(ctx context.Context, port string) {
 	port = strings.TrimPrefix(port, ":")
 	if port == "" {
 		port = "0"
@@ -1184,9 +1197,7 @@ func startDashboardWithMCP(port string) {
 	addr := ln.Addr().String()
 	mcpDashboardAddr.Store(addr)
 	emitMetric(metric{Seq: 1, PID: os.Getpid(), Decision: "passthrough", Reason: "shadow", Passthrough: true, ListenAddr: addr})
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	go func() {
-		defer stop()
 		if err := serveDashboardContext(ctx, ln); err != nil && err != http.ErrServerClosed {
 			fmt.Fprintln(os.Stderr, "dashboard:", err)
 		}

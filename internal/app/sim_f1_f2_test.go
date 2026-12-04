@@ -399,3 +399,44 @@ func TestSimF2FailClosedAbstain(t *testing.T) {
 		t.Fatalf("low confidence must abstain: %+v", r5)
 	}
 }
+
+// A Streamable HTTP session keeps the identity pin it started with: a key
+// rotated inside one session must still fail closed, while a new session adopts
+// the rotated key without a process restart.
+func TestHTTPSessionPinCatchesMidSessionRotation(t *testing.T) {
+	w01_env(t)
+	// The pin hashes endpoint and key, so the endpoint must be a stub for a key
+	// rotation alone to move it (and nothing may reach a live oracle).
+	w01_so(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(w01_answer("yes", 0.9)))
+	}))
+	t.Setenv("EVREN_API_KEY", "sim-key-a")
+	d := newDecisionBridge()
+	req := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},` + w01_caps + `}}`)
+
+	d.refreshIdentityForSession("s1")
+	t.Setenv("EVREN_API_KEY", "sim-key-b")
+	t.Setenv("WALSY_SO_MODE", soModeEnforcing)
+	blockedNow := func() bool {
+		resp, blocked := d.enforcingGate(req)
+		if blocked && !strings.Contains(string(resp), "so-unpinned-oracle") {
+			t.Fatalf("blocked without the drift reason: %s", resp)
+		}
+		return blocked
+	}
+	if !blockedNow() {
+		t.Fatal("MUST: a key rotated inside one session was not caught")
+	}
+	d.refreshIdentityForSession("s1") // same session: the pin must survive
+	if !blockedNow() {
+		t.Fatal("same session id re-pinned identity, so the drift guard can never fire on HTTP")
+	}
+	d.refreshIdentityForSession("s2")
+	if blockedNow() {
+		t.Fatal("a fresh session was refused the rotated key (no-restart contract broken)")
+	}
+	d.refreshIdentityForSession("")
+	if blockedNow() {
+		t.Fatal("a stateless request was refused the rotated key")
+	}
+}

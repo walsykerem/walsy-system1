@@ -40,7 +40,9 @@ func (w *admitWindow) record(admitted bool, reason ...string) {
 		if len(r) > 32 {
 			r = r[:32]
 		}
-		if r != "" && len(w.reasons) < admitReasonsCap {
+		// A reason already in the map keeps counting even at the cap; only a
+		// brand-new reason past the cap is dropped.
+		if _, known := w.reasons[r]; r != "" && (known || len(w.reasons) < admitReasonsCap) {
 			if w.reasons == nil {
 				w.reasons = make(map[string]int, admitReasonsCap)
 			}

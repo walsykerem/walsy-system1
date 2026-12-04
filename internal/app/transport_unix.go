@@ -2,15 +2,81 @@ package app
 
 import (
 	"bufio"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
 	"time"
 )
 
+// lockUnixSocket takes the exclusive, non-blocking owner lock for path. The
+// flock lives as long as the returned file, so a second daemon at the same
+// socket path fails with an error naming the live owner instead of racing it.
+func lockUnixSocket(path string) (*os.File, error) {
+	lockPath := path + ".lock"
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, fmt.Errorf("socket lock is not a regular file: %s", lockPath)
+	}
+	_ = f.Chmod(0600)
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		owner, _ := io.ReadAll(f)
+		_ = f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			msg := "socket lock held by a live daemon"
+			if pid := strings.TrimSpace(string(owner)); pid != "" {
+				msg += " (pid " + pid + ")"
+			}
+			return nil, fmt.Errorf("%s: %s", msg, lockPath)
+		}
+		return nil, err
+	}
+	_, _ = f.Seek(0, io.SeekStart)
+	_ = f.Truncate(0)
+	_, _ = f.WriteString(strconv.Itoa(os.Getpid()))
+	return f, nil
+}
+
+// lockedUnixListener releases the socket-owner lock alongside the listener.
+type lockedUnixListener struct {
+	*net.UnixListener
+	lock *os.File
+}
+
+// Close closes the socket and releases the owner lock so the next daemon can
+// bind the same path.
+func (l *lockedUnixListener) Close() error {
+	err := l.UnixListener.Close()
+	if lockErr := l.lock.Close(); err == nil {
+		err = lockErr
+	}
+	return err
+}
+
 // listenUnix binds a unix socket with 0600 permissions. It refuses symlinks
-// and live sockets, and removes only a genuinely stale socket file.
+// and live sockets, and removes only a genuinely stale socket file. The owner
+// lock is taken first: while another daemon holds it this refuses without
+// unlinking or binding, because a saturated live backlog can refuse a probe.
 func listenUnix(path string) (net.Listener, error) {
+	lock, err := lockUnixSocket(path)
+	if err != nil {
+		return nil, err
+	}
+	release := false
+	defer func() {
+		if !release {
+			_ = lock.Close()
+		}
+	}()
 	if st, err := os.Lstat(path); err == nil {
 		if st.Mode()&os.ModeSymlink != 0 {
 			return nil, &os.PathError{Op: "listen", Path: path, Err: os.ErrExist}
@@ -18,10 +84,16 @@ func listenUnix(path string) (net.Listener, error) {
 		if st.Mode()&os.ModeSocket == 0 {
 			return nil, &os.PathError{Op: "listen", Path: path, Err: os.ErrExist}
 		}
-		// A live listener answers a dial; only a stale socket is removable.
-		if c, err := net.DialTimeout("unix", path, 100_000_000); err == nil {
+		// A live listener answers a dial; only a refused dial proves the socket
+		// stale. A timeout means a full backlog on a live daemon, so unlinking
+		// here would split clients across two servers.
+		c, err := net.DialTimeout("unix", path, 100_000_000)
+		if err == nil {
 			c.Close()
 			return nil, &os.PathError{Op: "listen", Path: path, Err: os.ErrExist}
+		}
+		if !staleUnixSocket(err) {
+			return nil, &os.PathError{Op: "listen", Path: path, Err: err}
 		}
 		if err := os.Remove(path); err != nil {
 			return nil, err
@@ -37,7 +109,13 @@ func listenUnix(path string) (net.Listener, error) {
 		l.Close()
 		return nil, err
 	}
-	return l, nil
+	ul, ok := l.(*net.UnixListener)
+	if !ok {
+		l.Close()
+		return nil, fmt.Errorf("unix listener type %T", l)
+	}
+	release = true
+	return &lockedUnixListener{UnixListener: ul, lock: lock}, nil
 }
 
 // unixMaxConns caps concurrent served connections, so a burst of accepted
@@ -50,17 +128,29 @@ const unixMaxConns = 64
 // no-op (drain + EOF), never a 503 or a synthetic error frame.
 func serveUnix(l net.Listener, dial func() (net.Conn, error)) {
 	sem := make(chan struct{}, unixMaxConns)
+	// Handlers are joined on listener close: a caller that stops the listener
+	// must not leave a goroutine reading the SO globals behind it.
+	var handlers sync.WaitGroup
 	for {
+		// Take the slot before accepting: while the cap is full the kernel
+		// backlog is the queue, so a waiting client's own read deadline starts
+		// when it is actually served rather than burning while it queues.
+		sem <- struct{}{}
 		c, err := l.Accept()
 		if err != nil {
+			<-sem
+			handlers.Wait()
 			return
 		}
 		// Bound a silent client so a stalled frame cannot pin a slot forever.
 		// Same 30s budget as the HTTP path; each connection gets its own clock.
-		// Use the net.Conn interface so test/listed wrappers are covered too.
-		_ = c.SetDeadline(time.Now().Add(httpReadTimeout))
-		sem <- struct{}{}
+		// SetReadDeadline leaves the write side free: the decision bridge
+		// refreshes reads per frame, so a shared write clock would silently cut
+		// off replies after 30s on a long-lived session.
+		_ = c.SetReadDeadline(time.Now().Add(httpReadTimeout))
+		handlers.Add(1)
 		go func() {
+			defer handlers.Done()
 			defer func() { <-sem }()
 			defer c.Close()
 			if dial == nil {
@@ -95,3 +185,8 @@ func serveUnix(l net.Listener, dial func() (net.Conn, error)) {
 		}()
 	}
 }
+
+// staleUnixSocket reports whether a failed probe dial proves the socket file
+// is dead. Only a refused dial does: a timeout means a live listener whose
+// accept backlog is full, and unlinking it would split clients across servers.
+func staleUnixSocket(err error) bool { return errors.Is(err, syscall.ECONNREFUSED) }

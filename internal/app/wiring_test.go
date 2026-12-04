@@ -190,6 +190,43 @@ func TestEnforcingGenericNoPassesThrough(t *testing.T) {
 	if bytes.Contains(toClient.Bytes(), []byte(`"error"`)) {
 		t.Fatalf("generic no produced an error: %q", toClient.Bytes())
 	}
+
+	// A frame the relay cannot decode must not be relayed unjudged either:
+	// strict decoding rejects a duplicate top-level key, upstream JSON keeps the
+	// last value, so the hidden tools/call would otherwise run its argv past
+	// every guard.
+	dup := []byte(`{"jsonrpc":"2.0","id":9,"method":"ping","method":"tools/call","params":{"name":"run","arguments":{"command":"rm -rf /tmp/x"}}}` + "\n")
+	var dupServer, dupClient bytes.Buffer
+	bridgeStdio(bytes.NewReader(dup), &dupClient, &dupServer, bytes.NewReader(nil))
+	// Refusing branch is more than "upstream got zero bytes": the client gets a
+	// JSON-RPC -32700 parse error and the denial is audited as a gate row.
+	var dupReply struct {
+		Error *struct {
+			Code int `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(dupClient.Bytes(), &dupReply); err != nil {
+		t.Errorf("denied dup frame: client reply is not JSON: %v (%q)", err, dupClient.Bytes())
+	} else if dupReply.Error == nil || dupReply.Error.Code != -32700 {
+		t.Errorf("denied dup frame: error code = %+v, want -32700: %q", dupReply.Error, dupClient.Bytes())
+	}
+	if !gateAuditHas(t, os.Getenv("HOME"), "frame-undecodable", "denied") {
+		t.Errorf("denied dup frame: routerAudit missing gate row reason=frame-undecodable status=denied")
+	}
+	if dupServer.Len() != 0 {
+		t.Fatalf("undecodable frame reached upstream in enforcing mode: %q", dupServer.Bytes())
+	}
+
+	// Advisory mode is the documented byte-for-byte relay: the same dup frame
+	// reaches upstream unchanged (enforcingGate returns nil,false, not a refusal).
+	t.Run("advisory relays dup frame byte-for-byte", func(t *testing.T) {
+		t.Setenv("WALSY_SO_MODE", "advisory")
+		var advServer, advClient bytes.Buffer
+		bridgeStdio(bytes.NewReader(dup), &advClient, &advServer, bytes.NewReader(nil))
+		if !bytes.Equal(advServer.Bytes(), dup) {
+			t.Fatalf("advisory altered dup frame upstream: got %q want %q", advServer.Bytes(), dup)
+		}
+	})
 }
 
 // A registry item outside its proceed list still blocks in enforcing mode,
@@ -224,6 +261,25 @@ func TestEnforcingBadJSONFailsOpen(t *testing.T) {
 	if !bytes.Equal(toServer.Bytes(), req) {
 		t.Fatalf("frame not forwarded: %q", toServer.Bytes())
 	}
+
+	// FA11: an explicit no-answer is a typed abstain of its own. In enforcing
+	// mode it must refuse with its own so-noul steer and reason; reading it as an
+	// outage (so-degraded) or as bad JSON (forwarded) is a different contract.
+	t.Run("explicit no-answer refuses with its own reason", func(t *testing.T) {
+		enforcingSO(t, `{"answers":{"gate":{"type":"choice","noul":true,"confidence":0.9}}}`, nil)
+		req := []byte(`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"tool-noul",` + explicitCaps + `}}` + "\n")
+		var toServer, toClient bytes.Buffer
+		bridgeStdio(bytes.NewReader(req), &toClient, &toServer, bytes.NewReader(nil))
+		if toServer.Len() != 0 {
+			t.Fatalf("no-answer abstain reached upstream: %q", toServer.Bytes())
+		}
+		if got := healthFingerprint()["last_decision_reason"]; got != "so-noul" {
+			t.Fatalf("no-answer reason = %v, want so-noul", got)
+		}
+		if !bytes.Contains(toClient.Bytes(), []byte("no label at all")) {
+			t.Fatalf("no-answer refusal lost its steer: %q", toClient.Bytes())
+		}
+	})
 }
 
 // Distinct frames get distinct decisions: the one-shot latch is gone.

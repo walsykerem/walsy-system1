@@ -2,9 +2,14 @@ package app
 
 import (
 	"encoding/json"
+	"io"
 	"os"
+	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
+	"syscall"
+	"time"
 )
 
 // diffVerdict is the local precheck over a proposed write. Refuse is final for
@@ -35,7 +40,11 @@ var diffSecretAssign = regexp.MustCompile(`(?i)\\?["']?\b(password|passwd|pwd|se
 // destructiveCommand shapes a shell command that removes or overwrites data
 // wholesale, where there is no file body to diff. The leading class includes a
 // quote, because the raw JSON arguments wrap the command in one.
-var destructiveCommand = regexp.MustCompile("(?i)(^|[\\s;&|(\"'])(rm\\s+-[a-z]*[rf]|mkfs(\\.[a-z0-9]+)?\\b|dd\\s+[^|;]*\\bof=|shred\\b|truncate\\s+(-s\\s*)?0\\b)")
+// shortcut: long-option and path-prefixed forms of rm/truncate are matched;
+// other wholesale deleters (find -delete, git clean, redirect-to-empty) are
+// not. Upgrade when a client ships tools/list schemas that name a shell, so the
+// scan can be wider.
+var destructiveCommand = regexp.MustCompile("(?i)(^|[\\s;&|(\"'])(?:\\S*/)?(rm\\s+[^|;&\\n]*(?:-[a-z]*[rf]\\b|--[a-z-]*(?:recursive|force))|mkfs(\\.[a-z0-9]+)?\\b|dd\\s+[^|;]*\\bof=|shred\\b|truncate\\s+(-s\\s*|--size[=\\s]*)?0\\b)")
 
 // diffSecurityCheck is the write gate's security precheck: it scans only the
 // lines the write ADDS, so a file that already carries a secret does not block
@@ -67,11 +76,63 @@ func oldContentOnDisk(path string) string {
 	if path == "" {
 		return ""
 	}
-	b, err := os.ReadFile(path)
-	if err != nil || len(b) > 4<<20 {
+	st, err := os.Lstat(path)
+	if err != nil {
 		return ""
 	}
-	return string(b)
+	if st.Mode()&os.ModeSymlink != 0 {
+		// A write through a symlink still edits the target. Resolve it so the
+		// wipe/deletion guards see the real old bytes; O_NOFOLLOW below pins
+		// the resolved target.
+		path, err = filepath.EvalSymlinks(path)
+		if err != nil {
+			return ""
+		}
+		st, err = os.Lstat(path)
+		if err != nil {
+			return ""
+		}
+	}
+	if !st.Mode().IsRegular() {
+		return ""
+	}
+	const max = 4 << 20
+	// A slow device can block even the first read after fstat accepts it. Bound
+	// the whole open/stat/read, or a write call waits before the gate can answer.
+	type result struct {
+		b   []byte
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		// The path comes from tool arguments and can be a FIFO or a device.
+		// O_NONBLOCK keeps the open from stalling, O_NOFOLLOW pins the symlink
+		// target, and fstat rejects every non-regular target.
+		f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			ch <- result{err: err}
+			return
+		}
+		defer f.Close()
+		fi, err := f.Stat()
+		if err != nil || !fi.Mode().IsRegular() {
+			ch <- result{err: err}
+			return
+		}
+		b, err := io.ReadAll(io.LimitReader(f, max+1))
+		ch <- result{b: b, err: err}
+	}()
+	select {
+	case r := <-ch:
+		if r.err != nil || len(r.b) > max {
+			return ""
+		}
+		return string(r.b)
+	case <-time.After(2 * time.Second):
+		// Slow or pathological file: lose the wipe/deletion arms, never the
+		// secret arm, rather than hold the tool call hostage.
+		return ""
+	}
 }
 
 // argsSecretCheck covers a call that carries no file body to diff: a shell
@@ -81,17 +142,76 @@ func oldContentOnDisk(path string) string {
 // shortcut: shape scan over the argument text, not a parse of every schema;
 // upgrade when a tool legitimately needs to pass a key to a secret store.
 func argsSecretCheck(args json.RawMessage) diffVerdict {
-	if kind := diffSecretKind(string(args)); kind != "" {
+	if kind := diffSecretKind(argText(args)); kind != "" {
 		return diffVerdict{Refuse: true, Code: "diff-secret", Steer: diffSteer("diff-secret", kind)}
 	}
 	return diffVerdict{}
+}
+
+// argText is the argument text the shape scans read. The raw bytes come first
+// and are always scanned. A client may also send the same credential (or "rm")
+// escaped, so the raw JSON holds no literal shape while the tool receives the
+// decoded value: that form is scanned too, only when an escape is present,
+// so the common call stays one scan.
+// shortcut: only whole-string escapes/arrays are re-decoded; a credential
+// assembled from JSON pieces beyond that (e.g. two concatenated fields) is out
+// of scan scope.
+func argText(args json.RawMessage) string {
+	raw := string(args)
+	// An array-shaped command also needs the decoded pass: it carries no
+	// whitespace between its words, so "rm -rf" never appears in the raw bytes.
+	// Any backslash re-decodes: "\t" and "\f" are shell whitespace that the raw
+	// bytes spell as two inert characters, which hid a destructive argv.
+	if !strings.Contains(raw, `\`) && !strings.Contains(raw, `[`) {
+		return raw
+	}
+	var v any
+	if json.Unmarshal(args, &v) != nil {
+		return raw
+	}
+	dec, err := json.Marshal(v)
+	if err != nil {
+		return raw
+	}
+	return raw + "\n" + string(dec) + "\n" + flattenArgStrings(v)
+}
+
+// flattenArgStrings joins the string values of decoded arguments so an
+// array-shaped command ("rm","-rf","/") reaches the shape scans as one command
+// line. Array words join with a space, which is what a shell would see. Map
+// entries join with a newline and keys are sorted, so the text is deterministic
+// and two unrelated fields cannot fuse into one command: the destructive
+// argument tail stops at a newline.
+func flattenArgStrings(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case []any:
+		parts := make([]string, 0, len(x))
+		for _, e := range x {
+			parts = append(parts, flattenArgStrings(e))
+		}
+		return strings.Join(parts, " ")
+	case map[string]any:
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		parts := make([]string, 0, len(keys))
+		for _, k := range keys {
+			parts = append(parts, k+" "+flattenArgStrings(x[k]))
+		}
+		return strings.Join(parts, "\n")
+	}
+	return ""
 }
 
 // argsDestructiveCheck refuses a shell command that deletes or overwrites data
 // wholesale. It only judges command tools, so an ordinary write whose body
 // mentions "rm" is not refused.
 func argsDestructiveCheck(tool string, args json.RawMessage) diffVerdict {
-	if isCommandTool(tool) && destructiveCommand.MatchString(string(args)) {
+	if isCommandTool(tool) && destructiveCommand.MatchString(argText(args)) {
 		return diffVerdict{Refuse: true, Code: "diff-dangerous-command", Steer: diffSteer("diff-dangerous-command", "")}
 	}
 	return diffVerdict{}

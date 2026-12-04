@@ -64,16 +64,18 @@ func audCAudit(t *testing.T, home string) string {
 // The write guard is a refusal the caller sees on the wire, so every case goes
 // through the real enforcing gate of a bridge and checks the -32001 body, the
 // silent notification path and the reason code in audit.jsonl.
+type audCCase struct {
+	name      string
+	send      func(t *testing.T, d *decisionBridge) ([]byte, bool)
+	wantBlock bool
+	wantWire  []string
+	wantNone  bool
+	audit     []string
+}
+
 func TestAudCWriteGuardOnTheWire(t *testing.T) {
 	const base = "/tmp/audc"
-	cases := []struct {
-		name      string
-		send      func(t *testing.T, d *decisionBridge) ([]byte, bool)
-		wantBlock bool
-		wantWire  []string
-		wantNone  bool
-		audit     []string
-	}{
+	cases := []audCCase{
 		{
 			name: "unread write refused",
 			send: func(t *testing.T, d *decisionBridge) ([]byte, bool) {
@@ -191,6 +193,67 @@ func TestAudCWriteGuardOnTheWire(t *testing.T) {
 			audit:     []string{`"mode":"advisory"`, `"reason":"unread-write"`},
 		},
 	}
+	runAudCCases(t, cases)
+}
+
+// samePath decides whether a write target was already touched. Two full paths
+// match on their shared suffix, but a bare name never licenses a pathed write:
+// that would let a write into an unread directory ride on a same-named file
+// somewhere else.
+func TestWriteGuardMatchesRelativeToAbsolute(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want bool
+	}{
+		{"a.go", "a.go", true},
+		{"/repo/a.go", "/repo/a.go", true},
+		{"/repo/a.go", "repo/a.go", true},
+		{"repo/a.go", "/repo/a.go", true},
+		{"/repo/a.go", "a.go", true},
+		{"a.go", "/repo/a.go", false},
+		{"a.go", "b.go", false},
+		{"a.go", "sub/a.go", false},
+		{"/repo/sub/a.go", "other/a.go", false},
+	}
+	for _, c := range cases {
+		if got := samePath(c.a, c.b); got != c.want {
+			t.Errorf("samePath(%q, %q) = %v, want %v", c.a, c.b, got, c.want)
+		}
+	}
+}
+
+// The asymmetry has to hold on the wire, not only in the helper: a bare read
+// must not license a pathed write, while a pathed read still licenses the same
+// file named bare.
+func TestWriteGuardBareReadDoesNotLicensePathedWrite(t *testing.T) {
+	const base = "/tmp/bare"
+	cases := []audCCase{
+		{
+			name: "bare read then pathed write",
+			send: func(t *testing.T, d *decisionBridge) ([]byte, bool) {
+				if out, blocked := d.enforcingGate(audCFrame(t, 1, "read_file", `{"path":"a.go"}`)); blocked {
+					t.Fatalf("bare read blocked: %s", out)
+				}
+				return d.enforcingGate(audCFrame(t, 2, "write_file",
+					`{"path":"`+base+`/sub/a.go","content":"y"}`))
+			},
+			wantBlock: true,
+			wantWire:  []string{`"code":-32001`, "never touched: " + base + "/sub/a.go"},
+		},
+		{
+			name: "pathed read then bare write",
+			send: func(t *testing.T, d *decisionBridge) ([]byte, bool) {
+				d.enforcingGate(audCFrame(t, 1, "read_file", `{"path":"`+base+`/sub/a.go"}`))
+				return d.enforcingGate(audCFrame(t, 2, "write_file", `{"path":"a.go","content":"y"}`))
+			},
+			wantBlock: false,
+		},
+	}
+	runAudCCases(t, cases)
+}
+
+func runAudCCases(t *testing.T, cases []audCCase) {
+	t.Helper()
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			home := audCEnv(t)

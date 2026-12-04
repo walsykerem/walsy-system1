@@ -165,13 +165,11 @@ func canonicalState(s string) string {
 	dec := json.NewDecoder(strings.NewReader(s))
 	dec.UseNumber()
 	if err := dec.Decode(&v); err != nil {
-		c := "raw:" + encString(s)
-		return c + "\x00" + foldAlias(c)
+		return "raw:" + encString(s)
 	}
 	var b strings.Builder
 	encodeCanon(stripVolatile(v), &b)
-	c := "v1:" + b.String()
-	return c + "\x00" + foldAlias(c)
+	return "v1:" + b.String()
 }
 
 // --- decision cache -------------------------------------------------------

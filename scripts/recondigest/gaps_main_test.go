@@ -12,7 +12,7 @@ import (
 // helper below runs main against a minimal valid report.
 func TestGapScriptMain(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "report.json")
-	if err := os.WriteFile(p, []byte(`{"digest":"abc123","kind":"macho"}`), 0o600); err != nil {
+	if err := os.WriteFile(p, []byte(`{"digest":"abc123","kind":"macho","target":{"file_sha256":"abc123"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(os.Args[0], "-test.run=^TestGapScriptMainHelper$")

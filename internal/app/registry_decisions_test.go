@@ -7,11 +7,11 @@ import (
 	"testing"
 )
 
-// assertRegistryCount56 pins the exact registry size (shared by the decision
+// assertRegistryCount58 pins the exact registry size (shared by the decision
 // and sweep tests). Exact, not a floor: a dropped requirement is a data bug,
 // and a new one should be a deliberate change to this count. FA11 added
 // standalone model + route items next to reasoning.model_route (58).
-func assertRegistryCount56(t *testing.T, items map[string]decisionItem) {
+func assertRegistryCount58(t *testing.T, items map[string]decisionItem) {
 	t.Helper()
 	if len(items) != 58 {
 		t.Fatalf("registry has %d items, want exactly 58", len(items))
@@ -22,7 +22,7 @@ func assertRegistryCount56(t *testing.T, items map[string]decisionItem) {
 // admission rule, and a gate=false item cannot reach a model call.
 func TestDecisionRegistry(t *testing.T) {
 	items := loadDecisionItems()
-	assertRegistryCount56(t, items)
+	assertRegistryCount58(t, items)
 	destructive, ok := decisionItemFor("intake.destructive")
 	if !ok || !destructive.Irreversible {
 		t.Fatalf("intake.destructive missing or not irreversible: %+v", destructive)

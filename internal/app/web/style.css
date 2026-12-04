@@ -129,7 +129,7 @@ form.form, .form { display: grid; gap: 12px; }
   font: inherit; font-size: 13px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase;
   color: var(--ink); background: var(--white); border: var(--b); border-radius: 0; box-shadow: var(--bshadow); cursor: pointer;
 }
-.btn:not(:disabled):hover { background: var(--accent); transform: translate(-2px, -2px); box-shadow: 4px 4px 0 var(--ink); }
+.btn:not(:disabled):hover { background: var(--accent); color: #000; transform: translate(-2px, -2px); box-shadow: 4px 4px 0 var(--ink); }
 .btn:not(:disabled):active { transform: translate(2px, 2px); box-shadow: 0 0 0 var(--ink); }
 .btn:disabled { opacity: .5; pointer-events: none; background: var(--bg); color: var(--muted); border-color: var(--muted); box-shadow: none; transform: none; }
 .btn-primary, .btn-run { background: var(--accent); color: #000; }
@@ -147,7 +147,7 @@ form.form, .form { display: grid; gap: 12px; }
   font: inherit; font-size: 12px; font-weight: 700; text-transform: uppercase; cursor: pointer;
 }
 .btn-remove { background: var(--accent); color: #000; }
-.btn-up:not(:disabled):hover, .btn-down:not(:disabled):hover, .btn-remove:not(:disabled):hover { background: var(--accent); }
+.btn-up:not(:disabled):hover, .btn-down:not(:disabled):hover, .btn-remove:not(:disabled):hover { background: var(--accent); color: #000; }
 .btn-up:disabled, .btn-down:disabled, .btn-remove:disabled { opacity: .5; pointer-events: none; background: var(--bg); color: var(--muted); border-color: var(--muted); box-shadow: none; }
 
 /* ---- chips / steps / winner ---- */
@@ -185,7 +185,7 @@ body:has(.sheet-backdrop:target) { overflow: hidden; }
 .sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px; background: var(--ink); color: var(--bg); border-bottom: var(--b); }
 .sheet-title { margin: 0; font-size: 16px; overflow-wrap: anywhere; font-weight: 800; letter-spacing: 1px; text-transform: uppercase; }
 .sheet-close { min-width: 32px; min-height: 32px; padding: 2px 10px; background: var(--bg); color: var(--ink); border: 2px solid var(--bg); font: inherit; font-size: 18px; line-height: 1; cursor: pointer; }
-.sheet-close:hover { background: var(--accent); }
+.sheet-close:hover { background: var(--accent); color: #000; }
 .sheet-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 16px; }
 /* iframe hosts: the scroll lives inside the iframe document, not here. */
 .sheet-body:has(.sheet-frame) { display: flex; padding: 0; overflow: hidden; }
@@ -225,7 +225,7 @@ body.sheet-document .sheet-body { height: 100vh; height: 100dvh; max-height: 100
 .model-group { padding: 10px; background: var(--white); border: var(--b); }
 .group-title { margin: 0 0 8px; font-size: 13px; font-weight: 800; text-transform: uppercase; }
 .model-toggle { display: inline-flex; align-items: center; min-height: 32px; margin: 0 6px 6px 0; padding: 6px 12px; background: var(--white); color: var(--ink); border: var(--b); border-radius: 0; box-shadow: var(--bshadow); font: inherit; font-size: 12px; font-weight: 700; text-transform: uppercase; cursor: pointer; overflow-wrap: anywhere; }
-.model-toggle:not(:disabled):hover { background: var(--accent); }
+.model-toggle:not(:disabled):hover { background: var(--accent); color: #000; }
 .model-toggle.selected { background: var(--ink); color: var(--bg); }
 .model-toggle:disabled { opacity: .5; pointer-events: none; background: var(--bg); color: var(--muted); border-color: var(--muted); }
 
@@ -243,10 +243,11 @@ body.sheet-document .sheet-body { height: 100vh; height: 100dvh; max-height: 100
   border: var(--b); border-left-width: 6px;
   box-shadow: var(--shadow);
   font-size: 13px; font-weight: 700; overflow-wrap: anywhere;
-  /* 1280ms hold + 220ms fade = 1500ms total; JS removes at the same moment. */
+  /* Hold = requested lifetime minus the fade, so CSS and the JS removal at
+     data-toast-ms end together. 5000ms is the no-parameter fallback. */
   animation-name: toast-out;
   animation-duration: 220ms;
-  animation-delay: 1280ms;
+  animation-delay: calc(var(--ms, 5000ms) - 220ms);
   animation-timing-function: linear;
   animation-fill-mode: forwards;
 }

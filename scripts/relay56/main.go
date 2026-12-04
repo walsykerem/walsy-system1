@@ -25,12 +25,39 @@ import (
 	"time"
 )
 
-var bin = func() string {
-	if v := os.Getenv("RELAY56_BIN"); v != "" {
-		return v
+// bin is the shipped binary, resolved on first use: a package-level lookup
+// would make `go test ./...` fail in a tree that has not been built yet.
+var bin string
+
+func resolveBin() string {
+	if bin != "" {
+		return bin
 	}
-	return "/Users/keremurhan/walsy-system1/walsy-system1"
-}()
+	if v := os.Getenv("RELAY56_BIN"); v != "" {
+		bin = v
+		return bin
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		die(fmt.Errorf("relay56: working directory: %w", err))
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			break
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			die(fmt.Errorf("relay56: no go.mod above %s; set RELAY56_BIN to a built walsy-system1", dir))
+		}
+		dir = parent
+	}
+	path := filepath.Join(dir, "walsy-system1")
+	if _, err := os.Stat(path); err != nil {
+		die(fmt.Errorf("relay56: %s is missing; build it with CGO_ENABLED=0 go build -trimpath -buildvcs=false -o walsy-system1 ./cmd/walsy-system1 or set RELAY56_BIN", path))
+	}
+	bin = path
+	return bin
+}
 
 type frame struct {
 	ID     int             `json:"id"`
@@ -52,6 +79,10 @@ var (
 	mu    sync.Mutex
 	queue []answer
 	fail  int
+	pass  int
+	// wantChecks is the number of PASS lines this harness prints. A run that
+	// silently drops a check still exits 0, so main() compares the count too.
+	wantChecks = 28
 )
 
 type answer struct {
@@ -174,7 +205,7 @@ func spawn(ep string) *client {
 	if err != nil {
 		die(err)
 	}
-	cmd := exec.Command(bin, "cat")
+	cmd := exec.Command(resolveBin(), "cat")
 	cmd.Env = append(os.Environ(),
 		"HOME="+home,
 		"WALSY_SO_ENDPOINT="+ep,
@@ -285,6 +316,7 @@ func check(name, got string, want ...string) {
 			return
 		}
 	}
+	pass++
 	fmt.Printf("PASS %-14s %.110s\n", name, got)
 }
 
@@ -318,6 +350,7 @@ func checkForward(name string, m map[string]any, wantArg string) {
 		fail++
 		return
 	}
+	pass++
 	fmt.Printf("PASS %-14s forwarded unchanged (%s)\n", name, wantArg)
 }
 
@@ -334,6 +367,7 @@ func checkDisk(name, path, forbidden string) {
 		// A refusal must not create the file, so absence is the success
 		// condition these calls assert; a wrong path looks the same, so each
 		// call site removes the file first to make the state deterministic.
+		pass++
 		fmt.Printf("PASS %-14s on disk: absent (%v)\n", name, err)
 		return
 	}
@@ -342,6 +376,7 @@ func checkDisk(name, path, forbidden string) {
 		fail++
 		return
 	}
+	pass++
 	fmt.Printf("PASS %-14s on disk: present without %q (%d B)\n", name, forbidden, len(b))
 }
 
@@ -361,6 +396,7 @@ func checkReason(name, home, reason string) {
 			continue
 		}
 		if m["reason"] == reason {
+			pass++
 			fmt.Printf("PASS %-18s audited reason=%s\n", name, reason)
 			return
 		}
@@ -378,7 +414,7 @@ func handshake(c *client, id int) { c.send(frame{ID: id, Method: "initialize"}) 
 
 func main() {
 	ep := endpoint()
-	shipped := shaFile(bin)
+	shipped := shaFile(resolveBin())
 	bin = buildTestBin(ep)
 	_, file, _, _ := runtime.Caller(0)
 	dir := filepath.Dir(file)
@@ -431,11 +467,12 @@ func main() {
 	c = spawn(ep)
 	handshake(c, 1)
 	checkForward("wipe-read", c.send(call(2, "read_file", map[string]any{"path": wipe})), wipe)
-	check("diff-wipe", msg(c.send(call(3, "write_file", map[string]any{"path": wipe, "content": ""}))), "blocked")
+	check("diff-wipe", msg(c.send(call(3, "write_file", map[string]any{"path": wipe, "content": ""}))), "this write empties", "blocked")
 	if b, err := os.ReadFile(wipe); err != nil || string(b) != "keep this line\n" {
 		fmt.Printf("FAIL wipe-kept     file changed: %q %v\n", b, err)
 		fail++
 	} else {
+		pass++
 		fmt.Println("PASS wipe-kept     content still on disk")
 	}
 	c.close()
@@ -453,11 +490,12 @@ func main() {
 	c = spawn(ep)
 	handshake(c, 1)
 	checkForward("del-read", c.send(call(2, "read_file", map[string]any{"path": del})), del)
-	check("diff-destructive", msg(c.send(call(3, "write_file", map[string]any{"path": del, "content": "line 0\n"}))), "blocked")
+	check("diff-destructive", msg(c.send(call(3, "write_file", map[string]any{"path": del, "content": "line 0\n"}))), "only removes lines", "blocked")
 	if b, err := os.ReadFile(del); err != nil || string(b) != body {
 		fmt.Printf("FAIL del-kept       file changed: %d B %v\n", len(b), err)
 		fail++
 	} else {
+		pass++
 		fmt.Println("PASS del-kept       content still on disk")
 	}
 	c.close()
@@ -528,8 +566,8 @@ func main() {
 	checkReason("layer0-static-audit", c.home, "layer0-static")
 	c.close()
 
-	if fail > 0 {
-		fmt.Printf("FAILED %d checks\n", fail)
+	if fail > 0 || pass != wantChecks {
+		fmt.Printf("FAILED %d checks failed, %d passed (want %d)\n", fail, pass, wantChecks)
 		os.Exit(1)
 	}
 	fmt.Println("RELAY-OK")

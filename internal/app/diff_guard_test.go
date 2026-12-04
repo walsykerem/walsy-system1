@@ -1,10 +1,13 @@
 package app
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // A destructive shell command is refused on a command tool even without a
@@ -87,5 +90,128 @@ func TestOldContentOnDisk(t *testing.T) {
 	}
 	if v := diffSecurityCheck(p, oldContentOnDisk(p), ""); v.Code != "diff-wipe" {
 		t.Fatalf("emptying write on real file = %+v want diff-wipe", v)
+	}
+	t.Run("symlink", func(t *testing.T) {
+		target := filepath.Join(dir, "target.txt")
+		if err := os.WriteFile(target, []byte("keep\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(dir, "link.txt")
+		if err := os.Symlink(target, link); err != nil {
+			t.Skipf("symlink unsupported: %v", err)
+		}
+		got := oldContentOnDisk(link)
+		if got != "keep\n" {
+			t.Fatalf("symlink = %q want target bytes", got)
+		}
+		if v := diffSecurityCheck(link, got, ""); v.Code != "diff-wipe" {
+			t.Fatalf("emptying write on symlink = %+v want diff-wipe", v)
+		}
+	})
+	// The path comes from tool arguments, so it can name a FIFO or a huge file.
+	// Neither may stall the gate or read past the cap into memory.
+	t.Run("bounds", func(t *testing.T) {
+		dir := t.TempDir()
+		fifo := filepath.Join(dir, "pipe")
+		if err := syscall.Mkfifo(fifo, 0600); err != nil {
+			t.Skipf("mkfifo unsupported: %v", err)
+		}
+		done := make(chan string, 1)
+		go func() { done <- oldContentOnDisk(fifo) }()
+		select {
+		case got := <-done:
+			if got != "" {
+				t.Fatalf("fifo = %q want empty", got)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("oldContentOnDisk blocked on FIFO")
+		}
+		big := filepath.Join(dir, "big")
+		if err := os.WriteFile(big, bytes.Repeat([]byte("x"), 4<<20+2), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if got := oldContentOnDisk(big); got != "" {
+			t.Fatalf("oversized = %d bytes want empty", len(got))
+		}
+	})
+}
+
+// A command tool is refused on every destructive arm the regex claims to cover
+// (rm -rf, mkfs, dd of=, shred, truncate -s 0); the refusal names its reason and
+// never becomes a model call. A non-command tool, or an ordinary command, passes.
+func TestArgsDestructiveCheck(t *testing.T) {
+	destructive := []string{
+		`{"command":"rm -rf /tmp/x"}`,
+		`{"command":"mkfs.ext4 /dev/sda1"}`,
+		`{"command":"dd if=/dev/zero of=/dev/sda"}`,
+		`{"command":"shred -u secrets.txt"}`,
+		`{"command":"truncate -s 0 data.db"}`,
+		`{"command":"rm -r -f /tmp/x"}`,
+		`{"command":"rm -f -r /tmp/x"}`,
+		`{"command":"dd if=/dev/zero of=/dev/sda bs=1M"}`,
+		// Array-shaped argv: the words carry no shell whitespace between them,
+		// so the raw bytes never contain "rm -rf" and the decoded pass must
+		// join them before the shape scan runs.
+		`{"command":["rm","-rf","/"]}`,
+		`{"command":["rm","-rf","/tmp/x"]}`,
+		`{"argv":["rm","-r","-f","/tmp/x"]}`,
+		// Tab/form-feed escapes decode to shell whitespace upstream while the
+		// raw bytes spell "\t" (inert to \s), so the escaped form must be scanned.
+		`{"command":"rm\t-rf /tmp/x"}`,
+		`{"command":"rm\f-rf /tmp/x"}`,
+	}
+	for _, args := range destructive {
+		v := argsDestructiveCheck("bash", []byte(args))
+		if !v.Refuse || v.Code != "diff-dangerous-command" || v.Steer == "" {
+			t.Errorf("argsDestructiveCheck(bash, %s) = %+v, want refusal", args, v)
+		}
+	}
+	for _, c := range []struct{ tool, args string }{
+		{"write_file", `{"command":"rm -rf /tmp/x"}`},  // body mentions rm, not a command tool
+		{"write_file", `{"content":["rm","-rf","/"]}`}, // same shape, not a command tool
+		{"bash", `{"command":"go test ./..."}`},
+		{"bash", `{"command":["go","test","./..."]}`},
+		{"bash", `{"command":"grep -rn rm ./internal"}`},
+	} {
+		if v := argsDestructiveCheck(c.tool, []byte(c.args)); v.Refuse {
+			t.Errorf("argsDestructiveCheck(%s, %s) refused: %+v", c.tool, c.args, v)
+		}
+	}
+}
+
+// A credential shape in raw arguments is refused with "diff-secret" and a steer
+// that names the fix without echoing the secret back into the transcript.
+func TestArgsSecretCheck(t *testing.T) {
+	refused := []struct{ name, args, secret string }{
+		{"pem key", `{"body":"-----BEGIN RSA PRIVATE KEY-----\nMIIE"}`, "PRIVATE KEY"},
+		{"aws key id", `{"env":"AKIAIOSFODNN7EXAMPLE"}`, "AKIAIOSFODNN7EXAMPLE"},
+		{"github token", `{"token":"ghp_abcdefghijklmnopqrstuvwx"}`, "ghp_abcdefghijklmnopqrstuvwx"},
+		{"slack token", `{"token":"xoxb-1234567890-abcdef"}`, "xoxb-1234567890-abcdef"},
+		{"jwt", `{"auth":"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"}`, "eyJhbGciOiJIUzI1NiJ9"},
+		{"stripe key", `{"key":"sk_live_1234567890abc"}`, "sk_live_1234567890abc"},
+		{"password assign", `{"password":"correcthorse"}`, "correcthorse"},
+	}
+	for _, c := range refused {
+		v := argsSecretCheck([]byte(c.args))
+		if !v.Refuse || v.Code != "diff-secret" {
+			t.Errorf("%s: argsSecretCheck = %+v, want diff-secret", c.name, v)
+			continue
+		}
+		if v.Steer == "" {
+			t.Errorf("%s: refusal carried no next action", c.name)
+		}
+		if strings.Contains(v.Steer, c.secret) {
+			t.Errorf("%s: steer echoed the secret: %s", c.name, v.Steer)
+		}
+	}
+	for _, args := range []string{
+		`{"command":"go test ./..."}`,
+		`{"password":"$DB_PASS"}`,
+		`{"api_key":"<from key store>"}`,
+		`{"note":"rotate the token in the key store"}`,
+	} {
+		if v := argsSecretCheck([]byte(args)); v.Refuse {
+			t.Errorf("argsSecretCheck(%s) refused: %+v", args, v)
+		}
 	}
 }

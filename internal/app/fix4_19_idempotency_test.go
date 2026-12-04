@@ -45,4 +45,14 @@ func TestFix4_19ToolsCallReplayIsIdempotent(t *testing.T) {
 	if strings.Contains(first, "test-key") {
 		t.Fatal("reply leaked key material")
 	}
+	t.Run("dynamic_tools_not_cached", func(t *testing.T) {
+		for _, p := range []string{`{"name":"system1_status"}`, `{"name":"system1_audit"}`} {
+			if replayableTool([]byte(p)) {
+				t.Fatalf("dynamic tool was replay cached: %s", p)
+			}
+		}
+		if !replayableTool([]byte(`{"name":"system1_decide"}`)) {
+			t.Fatal("system1_decide lost replay cache")
+		}
+	})
 }

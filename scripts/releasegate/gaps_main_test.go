@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -34,13 +35,22 @@ func gapMainStdout(t *testing.T, fn func()) string {
 }
 
 // main returns on the PASS path, so it runs in-process against a loopback
-// stub: repo release.tag/CHANGELOG are read from the real tree, everything
-// external is env-driven.
+// stub. The root is a fixture, not the checkout: checkEvidence now fails a
+// recorded transcript that no longer matches the tree it describes, so a
+// test that pointed at the real evidence would only assert that evidence is
+// current, which is verify.sh's job.
 func TestGapScriptMain(t *testing.T) {
-	t.Chdir("../..")
+	root := t.TempDir()
+	for name, body := range map[string]string{"release.tag": "0.1.0\n", "CHANGELOG.md": "# 0.1.0\n"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeEvidence(t, root)
+	t.Chdir(root)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"answers":{"final":{"type":"choice","choice":"complete","confidence":0.9}}}`)
+		io.WriteString(w, `{"model":"clef","answers":{"final":{"type":"choice","choice":"complete","confidence":0.9}}}`)
 	}))
 	defer srv.Close()
 	t.Setenv("WALSY_SO_ENDPOINT", srv.URL)

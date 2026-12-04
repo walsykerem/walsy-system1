@@ -184,7 +184,10 @@ func TestW29_FA9DeadlineAndEndpoint(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			atomic.AddInt32(&hits, 1)
 			postedAt <- time.Now()
-			time.Sleep(250 * time.Millisecond)
+			// The answer must arrive far later than the shipped deadline, so the
+			// budget below stays a real "did it give up" check even when the race
+			// detector adds tens of milliseconds (a 250ms answer left only 30ms).
+			time.Sleep(time.Second)
 			_, _ = io.WriteString(w, w29_validSO)
 		}))
 		defer srv.Close()
@@ -203,8 +206,8 @@ func TestW29_FA9DeadlineAndEndpoint(t *testing.T) {
 		}
 		// Measure from the POST, not from process start: the deadline is about
 		// how long the binary waits for SO once it has actually asked.
-		if waited := time.Since(<-postedAt); waited > 220*time.Millisecond {
-			t.Errorf("FA9 BROKEN: binary waited %v after SO POST for a 250ms answer; want <=220ms (~150ms deadline)", waited)
+		if waited := time.Since(<-postedAt); waited > 400*time.Millisecond {
+			t.Errorf("FA9 BROKEN: binary waited %v after SO POST for a 1s answer; want <=400ms (~150ms deadline)", waited)
 		}
 	})
 }
@@ -264,6 +267,25 @@ func TestW29_FA10BudgetAdmission(t *testing.T) {
 		}
 	})
 
+	t.Run("nameless_tools_call_spends", func(t *testing.T) {
+		w29_base(t)
+		t.Setenv("WALSY_ROUTER_RETRY_BUDGET", "1")
+		w29_stub(t, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, w29_validSO)
+		})
+		nameless := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{` + explicitCaps + `}}`)
+		d := newDecisionBridge()
+		if _, blocked := d.enforcingGate(nameless); blocked {
+			t.Fatal("nameless tools/call was blocked on first spend")
+		}
+		if left := routerBudgetLeft(); left != 0 {
+			t.Fatalf("budget after nameless call = %d, want 0", left)
+		}
+		resp, blocked := d.enforcingGate(nameless)
+		if !blocked || !strings.Contains(string(resp), "router tool budget spent") {
+			t.Fatalf("second nameless call resp=%q blocked=%v", resp, blocked)
+		}
+	})
 	t.Run("denied_frame_does_not_spend", func(t *testing.T) {
 		w29_base(t)
 		t.Setenv("WALSY_ROUTER_RETRY_BUDGET", "2")
@@ -288,6 +310,10 @@ func TestW29_FA10BudgetAdmission(t *testing.T) {
 		w29_base(t)
 		t.Setenv("WALSY_ROUTER_BREAKER_THRESHOLD", "32")
 		t.Setenv("WALSY_ROUTER_BREAKER_COOLDOWN", "1h")
+		// The ring must still gate slow calls when the threshold is set below the
+		// observed latency; the shipped default (200ms) sits above soTimeout's
+		// 150ms so a healthy answer never opens it (M5).
+		t.Setenv("WALSY_ROUTER_LATENCY_THRESHOLD_MS", "100")
 		routerReset()
 		var hits int32
 		w29_stub(t, func(w http.ResponseWriter, r *http.Request) {

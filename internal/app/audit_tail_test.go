@@ -38,9 +38,24 @@ type audEAuditPayload struct {
 	Events []json.RawMessage `json:"events"`
 }
 
+// audESOEnvOff pins the System One environment off for one test. The serving
+// frame audits its own gate rows into HOME, and routerAuditMaxBytes equals
+// maxHTTPFrame, so any inherited EVREN_API_KEY both creates the audit file the
+// fail-closed arm asserts absent and rotates a just-over-limit fixture away
+// before the tail read. A reply no longer waits for advisory work either, so
+// drain in-flight writers before HOME moves.
+func audESOEnvOff(t *testing.T) {
+	t.Helper()
+	advisoryWG.Wait()
+	for _, k := range []string{"EVREN_API_KEY", "WALSY_SO_APPROVER", "WALSY_SO_MODE", "WALSY_SO_ENDPOINT"} {
+		t.Setenv(k, "")
+	}
+}
+
 // The live audit file can pass the rotate-by-size check and still grow past
-// maxToolsFrame; the newest error must remain the first event returned.
+// maxHTTPFrame; the newest error must remain the first event returned.
 func TestAuditTailNewestErrorAfterLimit(t *testing.T) {
+	audESOEnvOff(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	dir := filepath.Join(home, routerDir)
@@ -50,9 +65,9 @@ func TestAuditTailNewestErrorAfterLimit(t *testing.T) {
 	path := filepath.Join(dir, routerAuditName)
 	ok := `{"event":"relay_frame","status":"ok","mode":"initialize"}` + "\n"
 	errLine := `{"event":"relay_frame","status":"error_-32001","code":-32001,"mode":"tools/call"}` + "\n"
-	raw := strings.Repeat(ok, maxToolsFrame/len(ok)+1) + errLine
-	if len(raw) <= maxToolsFrame {
-		t.Fatalf("fixture %d bytes must exceed %d", len(raw), maxToolsFrame)
+	raw := strings.Repeat(ok, maxHTTPFrame/len(ok)+1) + errLine
+	if len(raw) <= maxHTTPFrame {
+		t.Fatalf("fixture %d bytes must exceed %d", len(raw), maxHTTPFrame)
 	}
 	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
@@ -85,6 +100,7 @@ func TestAuditTailNewestErrorAfterLimit(t *testing.T) {
 // The audit tool behind the JSON-RPC entry must treat a missing file as empty
 // and refuse a path that is not a regular file.
 func TestAuditToolFailsClosed(t *testing.T) {
+	audESOEnvOff(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	dir := filepath.Join(home, routerDir)

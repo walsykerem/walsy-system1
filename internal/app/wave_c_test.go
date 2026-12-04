@@ -184,6 +184,55 @@ func TestSkipReceiptNamesLayer0(t *testing.T) {
 	if !receiptWorthy(routeResult{Decision: decPin, Reason: "so-admit"}) {
 		t.Fatal("a real SO admit was not receipt-worthy")
 	}
+
+	// M4: a relayed pass chains as pass, a refusal as deny; every non-admit
+	// is never chained as a deny.
+	d = &decisionBridge{chain: &receiptChain{}}
+	d.emitReceiptDetailed(passResult("so-degraded", true), "tools/call", "read_file",
+		receiptDetails{Force: true})
+	d.emitReceiptDetailed(routeResult{Decision: decDeny, Reason: "unread-write"},
+		"tools/call", "write_file", receiptDetails{Force: true})
+	lines := w03_receiptLines(t, home)
+	if len(lines) != 2 {
+		t.Fatalf("want 2 chained receipts, got %d", len(lines))
+	}
+	var relayed, refused receipt
+	if err := json.Unmarshal([]byte(lines[0]), &relayed); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &refused); err != nil {
+		t.Fatal(err)
+	}
+	if relayed.AdmitDeny != "pass" || relayed.Outcome != "so-degraded" {
+		t.Fatalf("relayed abstain chained as %q/%q", relayed.AdmitDeny, relayed.Outcome)
+	}
+	if refused.AdmitDeny != "deny" {
+		t.Fatalf("refusal chained as %q", refused.AdmitDeny)
+	}
+
+	// H2: AdmitDeny, Outcome, Item, GateKey and LatencyMS are signed, so a
+	// tampered receipt no longer verifies.
+	d = &decisionBridge{chain: &receiptChain{}}
+	d.oraclePin = []byte("h2-signing-pin")
+	signed := receipt{Event: "decision", Decision: decPin, Reason: "so-admit", AdmitDeny: "admit",
+		Outcome: "so-admit", Item: "read_file", GateKey: "aabb", LatencyMS: 42}
+	signed.Signature = d.receiptSignature(signed)
+	if !d.receiptSignatureValid(signed) {
+		t.Fatal("freshly signed receipt did not verify")
+	}
+	for _, tamper := range []func(r *receipt){
+		func(r *receipt) { r.AdmitDeny = "deny" },
+		func(r *receipt) { r.Outcome = "so-no" },
+		func(r *receipt) { r.Item = "write_file" },
+		func(r *receipt) { r.GateKey = "ccdd" },
+		func(r *receipt) { r.LatencyMS = 1 },
+	} {
+		bad := signed
+		tamper(&bad)
+		if d.receiptSignatureValid(bad) {
+			t.Fatalf("tampered receipt still verified: %+v", bad)
+		}
+	}
 }
 
 // TestFA6CacheHitAndNegative covers B11 N16 TTLs, the 8-way split and the

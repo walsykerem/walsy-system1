@@ -35,18 +35,33 @@ func TestSimGapTransportOversizedFrameNoPartialForward(t *testing.T) {
 
 // serveUnix must arm a read deadline on every accepted connection, including
 // wrapper conns, so a silent client cannot pin one of the 64 slots forever.
+// It must not arm the shared write deadline: that would drop replies after 30s.
 type simGapDeadlineConn struct {
 	net.Conn
-	mu       sync.Mutex
-	deadline time.Time
-	set      bool
+	mu            sync.Mutex
+	deadline      time.Time
+	set           bool
+	setDeadlineAt []time.Time
+}
+
+func (c *simGapDeadlineConn) SetReadDeadline(t time.Time) error {
+	c.mu.Lock()
+	c.deadline, c.set = t, true
+	c.mu.Unlock()
+	return c.Conn.SetReadDeadline(t)
 }
 
 func (c *simGapDeadlineConn) SetDeadline(t time.Time) error {
 	c.mu.Lock()
-	c.deadline, c.set = t, true
+	c.setDeadlineAt = append(c.setDeadlineAt, t)
 	c.mu.Unlock()
 	return c.Conn.SetDeadline(t)
+}
+
+func (c *simGapDeadlineConn) writeDeadlineArmed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.setDeadlineAt) > 0
 }
 
 func (c *simGapDeadlineConn) snapshot() (time.Time, bool) {
@@ -98,12 +113,23 @@ func TestSimGapTransportUnixConnDeadlineArmed(t *testing.T) {
 	}
 
 	before := time.Now()
-	deadline, armed := accepted.snapshot()
+	var deadline time.Time
+	var armed bool
+	for {
+		deadline, armed = accepted.snapshot()
+		if armed || time.Since(before) > 3*time.Second {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
 	if !armed {
 		t.Fatal("serveUnix did not arm a connection deadline")
 	}
 	if d := deadline.Sub(before.Add(httpReadTimeout)); d < -2*time.Second || d > 2*time.Second {
 		t.Fatalf("connection deadline = %v, want ~now+%v", deadline, httpReadTimeout)
+	}
+	if accepted.writeDeadlineArmed() {
+		t.Fatal("serveUnix armed a shared write deadline")
 	}
 
 	c.Close()

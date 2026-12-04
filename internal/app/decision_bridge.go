@@ -35,16 +35,16 @@ var soConfigMu sync.RWMutex
 // poisoning the cache. Never log raw payload, secret, conf, token or cost.
 
 type decisionBridge struct {
-	mu               sync.Mutex
+	mu               sync.RWMutex
 	cache            *shardedCache
 	pin              *pin
 	keySet           bool
+	sessionID        string // Streamable HTTP session the pin belongs to
 	marker           sync.Once
 	guard            *writeGuard
 	preflight        *preflightCalibration
-	chainMu          sync.Mutex // guards chain and chainBad
+	chainMu          sync.Mutex // guards chain
 	chain            *receiptChain
-	chainBad         bool // loadReceiptChain failed closed: never append to a broken ledger
 	flight           *soFlightGroup
 	oraclePin        []byte // RAM-only sha256(endpoint||x00||key), set at session start
 	endpointSnapshot string // async receipts never read the mutable soEndpoint global
@@ -56,17 +56,67 @@ type decisionBridge struct {
 }
 
 func newDecisionBridge() *decisionBridge {
+	// The mutable SO globals are read under the config lock: a rotation, or a
+	// test writing them, must not race a bridge construction on a server
+	// goroutine that outlives the test that started it.
+	soConfigMu.RLock()
 	keySet := soAPIKey() != "" // presence only, never logged or forwarded to client
 	oraclePin := soOracleIdentity()
+	endpointSnapshot := soEndpoint
+	soConfigMu.RUnlock()
 	list, err := loadRegistry()
 	if err != nil {
 		list = bakedRegistry()
 	}
-	chain := loadReceiptChain()
-	chainBad := chain == nil // never substitute a fresh ledger for a broken one
 	return &decisionBridge{cache: newShardedCache(), pin: newPin(list), keySet: keySet,
-		guard: newWriteGuard(), preflight: newPreflightCalibration(), chain: chain, chainBad: chainBad,
-		flight: newSOFlightGroup(), oraclePin: oraclePin, endpointSnapshot: soEndpoint}
+		guard: newWriteGuard(), preflight: newPreflightCalibration(), chain: loadReceiptChain(),
+		flight: newSOFlightGroup(), oraclePin: oraclePin, endpointSnapshot: endpointSnapshot}
+}
+
+// refreshIdentityForSession re-reads the oracle pin and key presence from live
+// config at the start of a session. A request that names no session is its own
+// session and re-reads every time; a request that keeps its session id keeps
+// the pin it started with, so a key or endpoint rotated mid-session is caught
+// by the so-unpinned-oracle guard instead of silently changing identity.
+// shortcut: one pin per server, not one per session id; a client that
+// interleaves two sessions resets the pin between them. Upgrade to a session
+// map when a real multi-session client shows up.
+func (d *decisionBridge) refreshIdentityForSession(sid string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if sid != "" && sid == d.sessionID {
+		return
+	}
+	d.sessionID = sid
+	soConfigMu.RLock()
+	d.keySet = soAPIKey() != ""
+	d.oraclePin = soOracleIdentity()
+	d.endpointSnapshot = soEndpoint
+	soConfigMu.RUnlock()
+}
+
+// identityEndpoint and identityPin read the session identity under the same
+// lock refreshIdentityForSession writes it with: an in-flight advisory request
+// must never read a half-rotated pin.
+func (d *decisionBridge) identityEndpoint() string {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.endpointSnapshot
+}
+
+func (d *decisionBridge) identityPin() []byte {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.oraclePin
+}
+
+// pinIdentity returns the endpoint/key identity pinned at session start under
+// the same lock refreshIdentityForSession writes it, so a receipt emitted from
+// an advisory goroutine never reads a pin mid-rotation.
+func (d *decisionBridge) pinIdentity() (pin []byte, endpoint string) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.oraclePin, d.endpointSnapshot
 }
 
 // receiptChainWriteMu serialises the reload-and-append check so two bridges in
@@ -80,15 +130,15 @@ func (d *decisionBridge) appendChainReceipt(rec receipt) (string, error) {
 	defer receiptChainWriteMu.Unlock()
 	d.chainMu.Lock()
 	defer d.chainMu.Unlock()
-	if d.chainBad || d.chain == nil {
-		return "", errReceiptUnsafeFile
+	// Re-probe instead of latching: the ledger is a file an operator can fix,
+	// and a process-lifetime "bad" flag turned one unreadable read into an
+	// audit trail that never resumed. The reload happens inside appendReceipt
+	// under the same flock that guards the write, so the tail is verified once
+	// per append instead of twice (the second parse was pure O(n) waste on a
+	// chain that only grows).
+	if d.chain == nil {
+		d.chain = &receiptChain{}
 	}
-	disk := loadReceiptChain()
-	if disk == nil {
-		d.chainBad = true
-		return "", errReceiptUnsafeFile
-	}
-	d.chain = disk
 	return d.chain.appendReceipt(rec)
 }
 
@@ -179,22 +229,33 @@ func gateKeyBytes(request []byte, cap capabilityConfig) [32]byte {
 }
 
 // foldKeyState drops only exact polite/filler tokens from state text so a
-// rephrased request reuses its cell. Meaning-bearing words are never dropped.
+// rephrased request reuses its cell. Meaning-bearing words are never dropped:
+// a demonstrative (this/that) selects its referent, so it stays in the key.
 var keyStateFillers = map[string]bool{
 	"please": true, "kindly": true, "just": true, "simply": true,
-	"this": true, "that": true, "same": true, "the": true, "a": true, "an": true,
+	"the": true, "a": true, "an": true,
 }
 
 func foldKeyState(obj map[string]any) {
-	if s, ok := obj["state"].(string); ok {
-		words := strings.Fields(s)
-		out := words[:0]
-		for _, w := range words {
-			if !keyStateFillers[w] {
-				out = append(out, w)
+	// "request" is decision content too (buildState's fallback, route.go:357),
+	// so it folds like "state" or a padded rephrase misses its own cell.
+	for _, field := range [2]string{"state", "request"} {
+		if s, ok := obj[field].(string); ok {
+			words := strings.Fields(s)
+			out := words[:0]
+			for i := 0; i < len(words); i++ {
+				// "this same" is one redundant collocation: drop the pair without
+				// erasing which referent a lone "this"/"that" names.
+				if i+1 < len(words) && words[i] == "this" && words[i+1] == "same" {
+					i++
+					continue
+				}
+				if !keyStateFillers[words[i]] {
+					out = append(out, words[i])
+				}
 			}
+			obj[field] = strings.Join(out, " ")
 		}
-		obj["state"] = strings.Join(out, " ")
 	}
 	if params, ok := obj["params"].(map[string]any); ok {
 		foldKeyState(params)
@@ -236,8 +297,14 @@ func buildSOStateDetailed(request string) (string, error) {
 	}
 	// Make the state gate-shaped so SO is reachable; never invent content.
 	// A bare static word (ping, status, ...) is left untouched so Layer 0
-	// answers it for free instead of paying for a model call.
+	// answers it for free instead of paying for a model call. When "state" is
+	// absent the prompt lives under "request" (buildState's fallback,
+	// route.go:357); read it here too, or the synthesized prefix shadows it and
+	// the decision is made on empty text.
 	s, _ := obj["state"].(string)
+	if s == "" {
+		s, _ = obj["request"].(string)
+	}
 	if !isLabelShaped(s) && !staticShortCircuit(s) {
 		obj["state"] = "decide: " + s
 	}
@@ -309,11 +376,9 @@ func cacheResult(r routeResult) cachedDecision {
 		// a coarse bucket, so a hit can rebuild it for toolsDecide like an admit.
 		return cachedDecision{Abstain: true, Reason: r.Reason, ConfBucket: confBucket(r.LastDecision.Conf), Label: label, Steer: r.Steer}
 	}
-	label := r.Label
-	if label == "" {
-		label = r.LastDecision.Choice
-	}
-	return cachedDecision{Choice: "yes", ConfBucket: r.ConfBucket, Reason: "margin=1", Label: label, Steer: r.Steer}
+	// Label is stored verbatim, never synthesized: a hit must expose exactly
+	// the label the live admit exposed. The typed choice stays in Choice.
+	return cachedDecision{Choice: "yes", ConfBucket: r.ConfBucket, Reason: "margin=1", Label: r.Label, Steer: r.Steer}
 }
 
 // bucketConf maps the stored allowlisted bucket back to its lower bound, so a
@@ -342,19 +407,21 @@ func cachedResult(c cachedDecision) routeResult {
 		return routeResult{Decision: decPass, Reason: c.Reason, Abstained: true, ConfBucket: c.ConfBucket, Label: label, Steer: c.Steer,
 			LastDecision: soDecision{Choice: label, Conf: bucketConf(c.ConfBucket)}}
 	}
-	label := c.Label
-	if label == "" {
-		label = c.Choice
+	last := c.Label
+	if last == "" {
+		last = c.Choice
 	}
 	return routeResult{Decision: decPin, Reason: "cache-hit", Covered: true,
-		ConfBucket: c.ConfBucket, Label: label, Steer: c.Steer,
-		LastDecision: soDecision{Choice: label, Conf: bucketConf(c.ConfBucket)}}
+		ConfBucket: c.ConfBucket, Label: c.Label, Steer: c.Steer,
+		LastDecision: soDecision{Choice: last, Conf: bucketConf(c.ConfBucket)}}
 }
 
 // passesKeyConfRule enforces the rule already embedded in the cache key:
 // conf >= 0.8 and, when the endpoint supplies probabilities, margin >= 0.10.
 func passesKeyConfRule(d soDecision) bool {
-	if d.Conf < 0.8 {
+	// Written as a positive test so a NaN confidence fails closed: NaN<0.8 is
+	// false, which used to let an unparseable answer into the key store.
+	if !(d.Conf >= 0.8) {
 		return false
 	}
 	return !d.MarginKnown || d.Margin >= 0.10
@@ -411,11 +478,14 @@ func (d *decisionBridge) cacheKey(request []byte, cap capabilityConfig, gen uint
 
 // cacheKeyFromBase binds an already-computed gate key to engine identity.
 func (d *decisionBridge) cacheKeyFromBase(base [32]byte, gen uint64) [32]byte {
+	d.mu.Lock()
+	pin, endpoint := d.oraclePin, d.endpointSnapshot
+	d.mu.Unlock()
 	h := sha256.New()
 	_, _ = h.Write(base[:])
 	_ = binary.Write(h, binary.BigEndian, gen)
-	_, _ = h.Write(d.oraclePin)
-	_, _ = h.Write([]byte(d.endpointSnapshot)) // a shared cache must not mix endpoints
+	_, _ = h.Write(pin)
+	_, _ = h.Write([]byte(endpoint)) // a shared cache must not mix endpoints
 	var out [32]byte
 	copy(out[:], h.Sum(nil))
 	return out
@@ -440,11 +510,11 @@ func (d *decisionBridge) decideWithKey(request []byte, base *[32]byte) routeResu
 		})
 	}
 	if !keySet {
-		// Advisory fails open; enforcing must not pass a frame it never judged.
+		// No credential means nothing to judge with: even enforcing relays the frame, so the route result and audit row say pass/no-key.
 		if soMode() == soModeEnforcing {
 			recordDecisionReason("no-key")
-			return routeResult{Decision: decDeny, Reason: "no-key", Covered: true, Abstained: true,
-				Steer: withSteer("blocked", "no classifier credential in enforcing mode")}
+			return routeResult{Decision: decPass, Reason: "no-key", Covered: true, Abstained: true,
+				Steer: withSteer("advisory", "configure the relay's model key, or decide locally.")}
 		}
 		return passResult("no-key", false)
 	}
@@ -506,8 +576,13 @@ func (d *decisionBridge) decideWithKey(request []byte, base *[32]byte) routeResu
 	// reversible so conf 0.79 on a new state abstains (FA4). Upgrade: per-item
 	// hysteresis thresholds from the registry.
 	if r.Reason == "so-low-conf" && r.LastDecision.Conf >= 0.75 && d.holdStrongFor(gen) {
+		// Carry the label and steer route() just derived: an admitted decision
+		// that cannot say what it admitted is downstream noise. The bucket stays
+		// honest too: confBucket(0.79) is "" because a sub-cut answer carries no
+		// verdict, and fabricating "0.8" here made the receipt claim a
+		// confidence the model never gave (metric.go:35-37).
 		r = routeResult{Decision: decPin, Reason: "so-admit-hysteresis", Covered: true,
-			ConfBucket: confBucket(0.8), LastDecision: r.LastDecision}
+			ConfBucket: r.ConfBucket, Label: r.Label, Steer: r.Steer, LastDecision: r.LastDecision}
 	}
 	// FA11: reason-coded ranking trace only; no raw confidence or probabilities.
 	if r.LastDecision.Choice != "" {
@@ -576,7 +651,12 @@ func unwrapParams(raw []byte, f frame) []byte {
 		if json.Unmarshal(raw, &env) == nil && len(env["params"]) > 0 {
 			var p map[string]any
 			params := []byte(env["params"])
-			if json.Unmarshal(params, &p) == nil {
+			// UseNumber keeps integers exact: float64 collapses anything past 2^53,
+			// so two different ids would re-marshal to the same gate key and
+			// report a false cache hit.
+			dec := json.NewDecoder(bytes.NewReader(params))
+			dec.UseNumber()
+			if dec.Decode(&p) == nil {
 				p["method"] = f.Method
 				if b, err := json.Marshal(p); err == nil {
 					return b
@@ -614,7 +694,13 @@ func safeDecideFrameDetailed(d *decisionBridge, raw []byte) (r routeResult, dec 
 				r = passResult("so-flight-panic", true)
 			}
 			dec = soDecision{}
-			routerAudit("gate", "reason", "so-flight-panic", "status", "fail-closed")
+			// The status must name what actually happened: enforcing refuses,
+			// every other mode passes through.
+			if soMode() == soModeEnforcing {
+				routerAudit("gate", "reason", "so-flight-panic", "status", "fail-closed")
+			} else {
+				routerAudit("gate", "reason", "so-flight-panic", "status", "fail-open")
+			}
 		}
 	}()
 	r, dec = d.decideFrameDetailed(raw)
@@ -645,14 +731,9 @@ func (d *decisionBridge) decideFrameDetailedInner(raw []byte) (routeResult, soDe
 		Item:      safeReceiptField(tool),
 		Phase:     safeReceiptField(jsonStringField(f.Params, "phase")),
 		Choice:    safeReceiptField(r.LastDecision.Choice),
-		AdmitDeny: "deny",
-		Outcome:   safeReceiptField(r.Reason),
 		LatencyMS: r.LastDecision.LatencyMS,
 		FrameID:   safeReceiptField(receiptFrameID(f)),
 		TS:        time.Now().UTC().Format(time.RFC3339),
-	}
-	if r.Decision == decPin {
-		det.AdmitDeny = "admit"
 	}
 	// A degraded advisory exception must be on the ledger before the caller
 	// reads it; every other receipt stays off the reply path.
@@ -661,9 +742,9 @@ func (d *decisionBridge) decideFrameDetailedInner(raw []byte) (routeResult, soDe
 }
 
 type receiptDetails struct {
-	Event, GateKey, Item, Phase, Choice, AdmitDeny, Outcome, FrameID, TS string
-	LatencyMS                                                            int64
-	Force                                                                bool // outbound receipts are recorded even for local passes
+	Event, GateKey, Item, Phase, Choice, Outcome, FrameID, TS string
+	LatencyMS                                                 int64
+	Force                                                     bool // outbound receipts are recorded even for local passes
 }
 
 func safeReceiptField(s string) string {
@@ -715,24 +796,30 @@ func (d *decisionBridge) emitReceipt(r routeResult, method, tool string) {
 }
 
 func (d *decisionBridge) emitReceiptDetailed(r routeResult, method, tool string, det receiptDetails) {
-	d.chainMu.Lock()
-	chainBad, chainNil := d.chainBad, d.chain == nil
-	d.chainMu.Unlock()
-	if chainBad || chainNil || (!det.Force && !receiptWorthy(r)) {
-		return
-	}
-	if strings.EqualFold(strings.TrimSpace(readSOConfig()["skip_receipts"]), "true") {
+	if !det.Force && !receiptWorthy(r) {
 		return
 	}
 	event := det.Event
 	if event == "" {
 		event = "decision"
 	}
+	// M4: admit/deny is derived from the decision, never from the caller, so a
+	// relayed pass can never be chained as a refusal.
+	admit := decPass
+	outcome := det.Outcome
+	if outcome == "" {
+		outcome = safeReceiptField(r.Reason)
+	}
+	if r.Decision == decPin {
+		admit = "admit"
+	} else if r.Decision == decDeny {
+		admit = decDeny
+	}
 	rec := receipt{
 		Event: event, Decision: r.Decision, Reason: r.Reason,
 		Method: method, Tool: tool, Bucket: r.ConfBucket,
 		Source: "so", GateKey: det.GateKey, Item: det.Item, Phase: det.Phase,
-		Choice: det.Choice, AdmitDeny: det.AdmitDeny, Outcome: det.Outcome,
+		Choice: det.Choice, AdmitDeny: admit, Outcome: outcome,
 		LatencyMS: det.LatencyMS, FrameID: det.FrameID, TS: det.TS,
 	}
 	// N8.2: advisory degraded exceptions are signed and time-bounded. The
@@ -740,23 +827,45 @@ func (d *decisionBridge) emitReceiptDetailed(r routeResult, method, tool string,
 	if r.Reason == "so-degraded" && soMode() != soModeEnforcing {
 		rec.ExpiresAt = time.Now().Add(30 * time.Minute).Unix()
 		rec.Signature = d.receiptSignature(rec)
+		// H2: never chain a signed record whose accountability fields disagree
+		// with its own signature (a field order or split-brain bug).
+		if !d.receiptSignatureValid(rec) {
+			routerAudit("receipt", "status", "dropped", "reason", "signature-mismatch")
+			return
+		}
 	}
-	if fp := healthFingerprintWithEndpoint(d.endpointSnapshot); fp != nil {
+	if fp := healthFingerprintWithEndpoint(d.identityEndpoint()); fp != nil {
 		rec.ItemsSHA256, _ = fp["items_sha256"].(string)
 		rec.ReceiptSHA256, _ = fp["receipt_sha256"].(string)
 		rec.BuildSHA, _ = fp["build_sha"].(string)
 	}
-	_, _ = d.appendChainReceipt(rec)
+	// A dropped receipt is a silent hole in the audit trail, so it gets a row
+	// of its own instead of vanishing.
+	if _, err := d.appendChainReceipt(rec); err != nil {
+		routerAudit("receipt", "status", "dropped", "reason", "chain-unreadable")
+	}
 }
 
 func (d *decisionBridge) receiptSignature(rec receipt) string {
-	m := hmac.New(sha256.New, d.oraclePin)
+	m := hmac.New(sha256.New, d.identityPin())
 	for _, part := range []string{rec.Event, rec.Decision, rec.Reason, rec.Method, rec.Tool,
-		rec.Bucket, rec.FrameID, rec.TS, strconv.FormatInt(rec.ExpiresAt, 10)} {
+		rec.Bucket, rec.FrameID, rec.TS, rec.AdmitDeny, rec.Outcome, rec.Item, rec.GateKey,
+		strconv.FormatInt(rec.LatencyMS, 10), strconv.FormatInt(rec.ExpiresAt, 10)} {
 		_, _ = m.Write([]byte(part))
 		_, _ = m.Write([]byte{0})
 	}
 	return hex.EncodeToString(m.Sum(nil))
+}
+
+// receiptSignatureValid recomputes the HMAC over the accountability fields, so
+// a receipt whose AdmitDeny, Outcome, Item, GateKey or LatencyMS was altered
+// after signing is rejected rather than trusted.
+func (d *decisionBridge) receiptSignatureValid(rec receipt) bool {
+	if rec.Signature == "" {
+		return false
+	}
+	want := d.receiptSignature(rec)
+	return hmac.Equal([]byte(rec.Signature), []byte(want))
 }
 
 // decideFull routes one request through the hub and also returns the raw SO
@@ -817,7 +926,20 @@ func rpcError(id json.RawMessage, code int, msg string) []byte {
 // session budget block; a missing router policy still fails open.
 func (d *decisionBridge) enforcingGate(request []byte) ([]byte, bool) {
 	f, err := decodeFrame(request)
-	if err != nil || (f.Method != "initialize" && f.Method != "tools/call") {
+	if err != nil {
+		// A frame the relay cannot decode cannot be gated. decodeFrame rejects
+		// duplicate keys case-insensitively and trailing data, while upstream
+		// JSON parsers keep the last value, so a crafted duplicate
+		// "method":"tools/call" (or one hidden inside arguments) would have been
+		// forwarded unjudged and bypassed every guard below. Advisory mode stays
+		// byte-for-byte relay; the HTTP transport already answers this body 400.
+		if soMode() == soModeEnforcing {
+			routerAudit("gate", "reason", "frame-undecodable", "status", "denied")
+			return rpcError(nil, -32700, "parse error: frame not gated in enforcing mode"), true
+		}
+		return nil, false
+	}
+	if f.Method != "initialize" && f.Method != "tools/call" {
 		return nil, false
 	}
 	tool := toolName(f.Params)
@@ -842,15 +964,14 @@ func (d *decisionBridge) enforcingGate(request []byte) ([]byte, bool) {
 	// that prevents a second, earlier guard here.
 	// Endpoint/key identity pinned at session start; drift fails closed only
 	// in enforcing mode. Advisory mode never consults the pin.
-	if soMode() == soModeEnforcing && (d.keySet != (soAPIKey() != "") || string(soOracleIdentity()) != string(d.oraclePin)) {
+	d.mu.Lock()
+	keySet, pin := d.keySet, d.oraclePin
+	d.mu.Unlock()
+	if soMode() == soModeEnforcing && (keySet != (soAPIKey() != "") || string(soOracleIdentity()) != string(pin)) {
 		routerAudit("gate", "reason", "so-unpinned-oracle", "method", f.Method)
 		return block("blocked: decision unavailable (so-unpinned-oracle)")
 	}
 	if f.Method == "tools/call" {
-		if reason, blocked := d.guard.check(tool, toolArgs(f.Params)); blocked {
-			routerAudit("writeguard", "tool", tool, "reason", reason)
-			return block("blocked: " + reason)
-		}
 		args := toolArgs(f.Params)
 		// The raw-args scan always runs, so metadata alongside a file body
 		// (e.g. api_key next to content) cannot escape the diff-only path, and a
@@ -874,21 +995,33 @@ func (d *decisionBridge) enforcingGate(request []byte) ([]byte, bool) {
 	if soMode() == "enforcing" && !allowed {
 		return block("blocked: tool denied by router policy")
 	}
-	// Single latency charge lives in gate.go:336 routerBudgetSpendLatency.
-	beforeCalls, _ := logsView()
-	r, _, panicked := safeDecideFrameDetailed(d, request)
-	routerAudit("decision", "method", f.Method, "decision", r.Decision, "reason", r.Reason)
-	afterCalls, logEntries := logsView()
-	soOutage := afterCalls.Calls > beforeCalls.Calls && len(logEntries) > 0 &&
-		logEntries[0].Kind == "systemone" &&
-		(logEntries[0].Outcome == "so-degraded" || strings.HasPrefix(logEntries[0].Outcome, "http_"))
-	// GOV-1: an unlogged decision panic in enforcing mode is a refusal, not
-	// advice to relay on. A logged HTTP/outage so-degraded refusal also blocks;
-	// bad_json and timeout keep the documented fail-open path.
-	if soMode() == soModeEnforcing && panicked {
-		return block("blocked: " + r.Reason)
+	// Only a call that passed every refusal may license a later write. Checking
+	// earlier let a refused call record a path as touched.
+	if f.Method == "tools/call" {
+		if reason, blocked := d.guard.check(tool, toolArgs(f.Params)); blocked {
+			routerAudit("writeguard", "tool", tool, "reason", reason)
+			return block("blocked: " + reason)
+		}
 	}
-	if soMode() == soModeEnforcing && r.Decision == decDeny && r.Reason == "so-degraded" && soOutage {
+	// No SO latency charge: askSOQ keeps its own attempt counter, and charging
+	// the tool-call retry budget for oracle slowness refused the next call.
+	r, _, _ := safeDecideFrameDetailed(d, request)
+	routerAudit("decision", "method", f.Method, "decision", r.Decision, "reason", r.Reason)
+	// GOV-1: enforcing mode relays nothing the gate refused. Any deny - an SO
+	// outage, a local guard (open breaker / full POST cap) or a decision panic -
+	// is a refusal, and guessing at it from the log ring let guard denials slip
+	// through. A missing key never reaches here as a deny: route() reports that
+	// as a pass with nothing to judge with, so the frame relays unjudged.
+	// Bad JSON and timeouts never reach here as a deny either: route() keeps them
+	// a typed abstain and a fail-open pass respectively.
+	if soMode() == soModeEnforcing && r.Reason == "so-budget" {
+		// The budget guard refused before any POST; report the budget, not a
+		// generic guard label.
+		routerAudit("budget", "tool", tool, "budget", "exhausted",
+			"count", strconv.Itoa(routerBudgetCap()))
+		return block(budgetSteer(routerBudgetCap()))
+	}
+	if soMode() == soModeEnforcing && r.Decision == decDeny {
 		return block("blocked: " + r.Reason)
 	}
 	// Enforcing only, and only when the decision is not an admit: an admitted
@@ -898,7 +1031,7 @@ func (d *decisionBridge) enforcingGate(request []byte) ([]byte, bool) {
 	}
 	// Spend only after the decision and any enforcing refusal: an admitted or
 	// steered tool call is the budget boundary, not every policy check.
-	if f.Method == "tools/call" && tool != "" {
+	if f.Method == "tools/call" {
 		if _, max, spent := routerBudgetSpend(); !spent {
 			routerAudit("budget", "tool", tool, "budget", "exhausted",
 				"count", strconv.Itoa(max))
@@ -935,11 +1068,12 @@ var steerFailOpen = map[string]bool{
 	// SO outage is advice, never an enforcing verdict: the relay continues.
 	"so-degraded": true, "invalid-response": true,
 	"transient": true, "permanent": true, "unknown": true,
-	"no-key": true, "no-state": true, "layer0-opt-in": true,
+	"no-key": true, "no-state": true, "layer0-opt-in": true, // advisory steer, never a block
 	"layer0-scope": true, "layer0-gate": true, "layer0-static": true,
 	"layer0-shape": true, "registry-local": true,
 	"so-admit": true, "so-no": true, "so-other": true, "cache-hit": true,
 	"so-low-conf": true, // low confidence is advice, never an enforcing block
+	"timeout":     true, // a bounded SO timeout stays fail-open, never a refusal
 	"ok":          true, "ledger-complete": true,
 }
 
@@ -1017,10 +1151,9 @@ func scrubbedMirror(request []byte) []byte {
 }
 
 func mirrorCanary(mirrorURL string, request []byte) {
+	// Caller holds soConfigMu.RLock; taking it again deadlocks behind a writer.
 	body := scrubbedMirror(request)
 	go func() {
-		soConfigMu.RLock()
-		defer soConfigMu.RUnlock()
 		req, err := http.NewRequest(http.MethodPost, mirrorURL, bytes.NewReader(body))
 		if err != nil {
 			return
@@ -1038,6 +1171,10 @@ func mirrorCanary(mirrorURL string, request []byte) {
 // maxStdioFrame bounds one stdio frame so an unterminated or oversized frame
 // cannot buffer without bound. It matches the HTTP body bound.
 const maxStdioFrame = maxHTTPFrame
+
+// errFrameTooLarge marks a frame that passed the byte cap. The frame is
+// dropped; nothing is buffered and no reply is produced.
+var errFrameTooLarge = errors.New("frame too large")
 
 // readFrame reads one newline-terminated frame, capped at maxStdioFrame bytes.
 // A frame past the cap is dropped with errFrameTooLarge rather than buffered.
@@ -1065,24 +1202,65 @@ func idleReadDeadline(r io.Reader) (time.Time, bool) {
 	if _, ok := r.(*os.File); ok {
 		return time.Time{}, false
 	}
-	if _, ok := r.(interface{ SetDeadline(time.Time) error }); !ok {
+	if !readDeadlineCapable(r) {
 		return time.Time{}, false
 	}
 	return time.Now().Add(httpReadTimeout), true
+}
+
+// readDeadlineCapable accepts interval-capable reads: SetReadDeadline is enough
+// on its own, SetDeadline remains the fallback for net.Conn-style readers.
+func readDeadlineCapable(r io.Reader) bool {
+	switch r.(type) {
+	case interface{ SetReadDeadline(time.Time) error }, interface{ SetDeadline(time.Time) error }:
+		return true
+	}
+	return false
+}
+
+// armReadDeadline prefers the read-only setter so arming a socket never trims
+// the write side of the same connection.
+func armReadDeadline(r io.Reader, d time.Time) {
+	if c, ok := r.(interface{ SetReadDeadline(time.Time) error }); ok {
+		_ = c.SetReadDeadline(d)
+		return
+	}
+	if c, ok := r.(interface{ SetDeadline(time.Time) error }); ok {
+		_ = c.SetDeadline(d)
+	}
 }
 
 // bridgeStdio is the fail-safe stdio interceptor. Advisory client frames are
 // forwarded byte-for-byte before any decision work; enforcing frames are
 // gated first. Initialize results get the MCP marker added.
 func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, upstreamOut io.Reader) {
-	soConfigMu.RLock()
 	d := newDecisionBridge()
-	soConfigMu.RUnlock()
-	// clientOut has two writers: the enforcing block reply (client-reader
-	// goroutine) and the forwarded upstream frame (main goroutine). Interleaved
-	// writes larger than PIPE_BUF would corrupt the JSON-RPC framing, so both
-	// writes are serialized.
-	var outMu sync.Mutex
+	// One goroutine owns clientOut: enforcing refusals and upstream replies
+	// both go through clientReplies, so no writes interleave after an EOF
+	// abandons a stdin-blocked reader.
+	clientReplies := make(chan []byte, 64)
+	stopWriting := make(chan struct{})
+	writerDone := make(chan struct{})
+	go func() {
+		defer close(writerDone)
+		for {
+			select {
+			case resp := <-clientReplies:
+				_, _ = clientOut.Write(resp)
+			case <-stopWriting:
+				for {
+					select {
+					case resp := <-clientReplies:
+						_, _ = clientOut.Write(resp)
+					default:
+						return
+					}
+				}
+			}
+		}
+	}()
+	abandon := make(chan struct{})
+	ready := make(chan struct{}, 1)
 	// Advisory decision work runs on one worker off the read loop, so a slow
 	// SO call never stalls the frames behind it. Enforcing gating stays inline
 	// because a refusal must be answered before the frame is forwarded.
@@ -1103,29 +1281,44 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer close(advCh) // this goroutine is the only sender
 		br := bufio.NewReader(clientIn)
+	readLoop:
 		for {
+			select {
+			case <-abandon:
+				break readLoop
+			default:
+			}
 			// Refresh per frame so a long-lived socket session with traffic is
 			// never cut at t+30s; stdio gets no deadline at all (long idle).
-			if c, ok := clientIn.(interface{ SetDeadline(time.Time) error }); ok {
-				if deadline, arm := idleReadDeadline(clientIn); arm {
-					_ = c.SetDeadline(deadline)
-				}
+			if deadline, arm := idleReadDeadline(clientIn); arm {
+				armReadDeadline(clientIn, deadline)
 			}
 			frame, err := readFrame(br)
 			if len(frame) > 0 {
 				relayLog("client", frame)
+				select {
+				case ready <- struct{}{}:
+				default:
+				}
 				enforcing := soMode() == "enforcing"
 				if enforcing {
 					soConfigMu.RLock()
 					resp, blocked := d.enforcingGate(frame)
 					soConfigMu.RUnlock()
 					if blocked {
-						outMu.Lock()
-						_, _ = clientOut.Write(resp)
-						outMu.Unlock()
+						select {
+						case clientReplies <- resp:
+						default: // queue first so an EOF abandon cannot drop it
+							select {
+							case clientReplies <- resp:
+							case <-abandon:
+								break readLoop
+							}
+						}
 						if err != nil {
-							break
+							break readLoop
 						}
 						continue
 					}
@@ -1140,7 +1333,7 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 				}
 			}
 			if err != nil {
-				break
+				break readLoop
 			}
 		}
 		halfCloseWriter(upstreamIn)
@@ -1149,10 +1342,8 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 	for {
 		// Mirror the client read loop: a silent socket must not hold one of the
 		// 64 unix-transport slots forever; a stdio session stays exempt.
-		if c, ok := upstreamOut.(interface{ SetDeadline(time.Time) error }); ok {
-			if deadline, arm := idleReadDeadline(upstreamOut); arm {
-				_ = c.SetDeadline(deadline)
-			}
+		if deadline, arm := idleReadDeadline(upstreamOut); arm {
+			armReadDeadline(upstreamOut, deadline)
 		}
 		frame, err := readFrame(br)
 		if len(frame) > 0 {
@@ -1162,17 +1353,39 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 			out := d.inspectServer(frame)
 			d.inspectServerResponse(out, enforcing)
 			soConfigMu.RUnlock()
-			outMu.Lock()
-			_, _ = clientOut.Write(out)
-			outMu.Unlock()
+			clientReplies <- out
 		}
 		if err != nil {
 			break
 		}
 	}
-	<-done // don't return until client frames are fully forwarded
-	close(advCh)
-	<-advDone
+	// shortcut: a caller-owned stdin can stay open after its upstream dies.
+	// Wait for a finite reader to drain; for a stream, every frame it has
+	// already read resets a short quiet window, then abandon. The writer
+	// goroutine owns clientOut, so an abandoned reader cannot race it.
+	if _, finite := clientIn.(interface{ Len() int }); finite {
+		<-done
+	} else {
+	waitClient:
+		for {
+			select {
+			case <-done:
+				break waitClient
+			case <-ready:
+				continue
+			case <-time.After(100 * time.Millisecond):
+				break waitClient
+			}
+		}
+	}
+	close(abandon)
+	close(stopWriting)
+	<-writerDone
+	select {
+	case <-done: // advCh closed by the same goroutine before done
+		<-advDone
+	default: // a stream reader may still be blocked on caller-owned stdin
+	}
 }
 
 func (d *decisionBridge) inspectClient(frame []byte) {

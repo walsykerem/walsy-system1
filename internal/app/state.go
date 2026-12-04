@@ -13,7 +13,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -116,6 +118,13 @@ func stateDir() (string, error) {
 	return stateRootIfSafe(dir)
 }
 
+// openStateRead opens a private state file without following a symlink a
+// same-uid writer could swap in after the Lstat check, and without parking on
+// a FIFO swapped in the same window: fstat rejects the non-regular inode.
+func openStateRead(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+}
+
 // readStateFile applies the same trust boundary as loadRegistryFrom.
 // A missing file is an empty state, not an error. Paths stay out of errors.
 func readStateFile(path string) ([]byte, error) {
@@ -135,11 +144,17 @@ func readStateFile(path string) ([]byte, error) {
 	if st.Mode().Perm() != 0600 {
 		return nil, fmt.Errorf("state file mode rejected")
 	}
-	f, err := os.Open(path)
+	f, err := openStateRead(path)
 	if err != nil {
+		if errors.Is(err, syscall.ELOOP) {
+			return nil, fmt.Errorf("state file symlink rejected")
+		}
 		return nil, fmt.Errorf("state file read failed")
 	}
 	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0600 {
+		return nil, fmt.Errorf("state file mode rejected")
+	}
 	data, err := io.ReadAll(io.LimitReader(f, maxStateFileBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("state file read failed")
@@ -182,6 +197,12 @@ func removeStateFile(path string) error {
 
 // writeStateFile promotes a 0600 temp file, never following an existing symlink.
 func writeStateFile(path string, data []byte) error {
+	// readStateFile rejects an over-cap file, so a write past the same ceiling
+	// would leave state permanently unreadable. Refuse at the one write choke
+	// point instead of bricking every later load.
+	if len(data) > maxStateFileBytes {
+		return fmt.Errorf("state file too large")
+	}
 	dir, err := stateDir()
 	if err != nil {
 		return err
@@ -361,8 +382,20 @@ func saveCombo(steps []stateStep) error {
 	}
 	var b strings.Builder
 	for _, s := range steps {
-		if s.Provider == "" || isDemoName(s.Provider) || (s.Model != "" && !validModel(s.Model)) {
-			continue
+		// loadCombo drops names this long, so writing one would silently lose the
+		// step on the next read. Refuse instead of persisting a liar.
+		if len(s.Provider) > maxProviderNameLen {
+			return fmt.Errorf("combo provider name too long")
+		}
+		// A continue here would write a combo the reader disagrees with: the step
+		// vanishes on the next load with no error. Refuse and name the reason.
+		switch {
+		case s.Provider == "":
+			return fmt.Errorf("combo step has no provider")
+		case isDemoName(s.Provider):
+			return fmt.Errorf("combo step names a demo provider")
+		case s.Model != "" && !validModel(s.Model):
+			return fmt.Errorf("combo model rejected")
 		}
 		b.WriteString(s.Provider)
 		b.WriteByte('\t')
@@ -376,6 +409,10 @@ func saveCombo(steps []stateStep) error {
 	return writeStateFile(filepath.Join(dir, "combo.txt"), []byte(b.String()))
 }
 
+// keyListMu serializes read-modify-write key edits; writeStateFile only makes
+// each individual write atomic.
+var keyListMu sync.Mutex
+
 func keyFilePath(name string) (string, error) {
 	dir, err := stateDir()
 	if err != nil {
@@ -386,6 +423,8 @@ func keyFilePath(name string) (string, error) {
 }
 
 func saveKey(name, key string) error {
+	keyListMu.Lock()
+	defer keyListMu.Unlock()
 	path, err := keyFilePath(name)
 	if err != nil {
 		return err
@@ -423,12 +462,21 @@ func loadKeys(name string) ([]string, error) {
 	return keys, nil
 }
 
-func keyCount(name string) int {
+// keyCountErr keeps "no key stored" apart from "the key store is unreadable".
+// loadKeys rejects symlinks, non-0600 modes and oversize files, so reporting
+// its error as a count of zero told the operator to re-paste a key that was
+// never the problem.
+func keyCountErr(name string) (int, error) {
 	keys, err := loadKeys(name)
 	if err != nil {
-		return 0
+		return 0, err
 	}
-	return len(keys)
+	return len(keys), nil
+}
+
+func keyCount(name string) int {
+	n, _ := keyCountErr(name)
+	return n
 }
 
 func keySlots(name string) []int {
@@ -448,6 +496,8 @@ var (
 )
 
 func addKey(name, key string) error {
+	keyListMu.Lock()
+	defer keyListMu.Unlock()
 	if key == "" || !validKey(key) {
 		return fmt.Errorf("invalid key")
 	}
@@ -467,6 +517,8 @@ func addKey(name, key string) error {
 }
 
 func removeKeyAt(name string, index int) error {
+	keyListMu.Lock()
+	defer keyListMu.Unlock()
 	keys, err := loadKeys(name)
 	if err != nil {
 		return err
@@ -493,7 +545,9 @@ func writeKeyList(name string, keys []string) error {
 }
 
 // --- System One configuration -------------------------------------------
-// config.txt holds explicit opt-ins only. It never holds secrets.
+// config.txt holds explicit opt-ins only. It may also hold the release gate's
+// `evren_api_key`, which scripts/releasegate reads plainly, so do not treat
+// this file as secret-free.
 
 const (
 	soModeAdvisory  = "advisory"
@@ -513,16 +567,28 @@ func soConfigPath() (string, error) {
 }
 
 // readSOConfig parses key=value lines. Malformed lines and comments are
-// ignored; a missing or rejected file is an empty config (fail-open).
+// ignored; a missing file is an empty config (fail-open default).
 func readSOConfig() map[string]string {
+	out, _ := readSOConfigStrict()
+	return out
+}
+
+// readSOConfigStrict is readSOConfig with the read error kept, so a mode
+// decision never mistakes "cannot read the config" for "no config".
+func readSOConfigStrict() (map[string]string, error) {
 	out := map[string]string{}
 	path, err := soConfigPath()
 	if err != nil {
-		return out
+		// HF13: an unusable state root must fail closed via the caller's
+		// cfgErr path, not read as "no config" and downgrade to advisory.
+		return out, err
 	}
 	data, err := readStateFile(path)
 	if err != nil {
-		return out
+		// A file that exists but fails the trust boundary (symlink, wrong mode,
+		// oversized) may have declared enforcing; guessing advisory would
+		// silently downgrade it, so the caller must fail closed.
+		return out, err
 	}
 	for _, line := range strings.Split(string(data), "\n") {
 		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
@@ -539,7 +605,7 @@ func readSOConfig() map[string]string {
 		}
 		out[key] = strings.TrimSpace(f[1])
 	}
-	return out
+	return out, nil
 }
 
 var soConfigKeyFlatten = strings.NewReplacer("-", "", "_", "", " ", "")
@@ -550,11 +616,11 @@ var soConfigKeyFlatten = strings.NewReplacer("-", "", "_", "", " ", "")
 func soConfigSecurityError() error {
 	path, err := soConfigPath()
 	if err != nil {
-		return nil
+		return err
 	}
 	data, err := readStateFile(path)
 	if err != nil {
-		return nil
+		return err
 	}
 	raw := string(data)
 	if strings.HasPrefix(raw, "\ufeff") {
@@ -586,6 +652,7 @@ func soConfigSecurityError() error {
 			continue
 		}
 		if flat := soConfigKeyFlatten.Replace(strings.ToLower(key)); flat == "somode" || flat == "approver" ||
+			key == "skip_receipts" ||
 			strings.HasPrefix(key, "so_") && key != "so_go_confidence" {
 			return fmt.Errorf("unknown security key")
 		}
@@ -602,12 +669,15 @@ func validSOMode(v string) bool {
 // callers; only main.go uses this check before any serve loop begins.
 func soModeStartupError() error {
 	envMode := strings.ToLower(strings.TrimSpace(os.Getenv("WALSY_SO_MODE")))
-	if !validSOMode(envMode) {
-		if err := soConfigSecurityError(); err != nil {
-			return fmt.Errorf("config.txt rejected: %v (mode fails closed to enforcing)", err)
-		}
+	// Checked regardless of the env mode: a malformed committed config must be
+	// reported at startup, not hidden by a valid env override.
+	if err := soConfigSecurityError(); err != nil {
+		return fmt.Errorf("config.txt rejected: %v (mode fails closed to enforcing)", err)
 	}
-	cfg := readSOConfig()
+	cfg, cfgErr := readSOConfigStrict()
+	if cfgErr != nil {
+		return fmt.Errorf("config.txt unreadable: %v (fix its mode or symlink; refusing to start)", cfgErr)
+	}
 	fileMode := strings.ToLower(strings.TrimSpace(cfg["so_mode"]))
 	mode := fileMode
 	if validSOMode(envMode) {
@@ -628,19 +698,33 @@ func soModeStartupError() error {
 	return nil
 }
 
+// soModeAuditLast is the last enforcing state audited by soMode, so a page
+// render does not append a duplicate approver row per request.
+var (
+	soModeAuditMu   sync.Mutex
+	soModeAuditLast string
+)
+
 // soMode resolves the active mode. Env overrides the file; unknown values are
 // ignored at both layers. Rejected security config fails closed to enforcing
 // and is audited; config is reread on every call so a flip needs no restart.
 // Selecting enforcing requires a named approver from WALSY_SO_APPROVER or
 // config.txt; without one the flip is audited as denied.
 func soMode() string {
-	cfg := readSOConfig()
+	cfg, cfgErr := readSOConfigStrict()
+	if cfgErr != nil {
+		routerAudit("so_config", "outcome", "rejected", "reason", "unreadable")
+		return soModeEnforcing
+	}
 	var v string
-	if e := strings.ToLower(strings.TrimSpace(os.Getenv("WALSY_SO_MODE"))); validSOMode(e) {
-		v = e
-	} else if err := soConfigSecurityError(); err != nil {
+	// The security shape of the file is checked before the env override: a
+	// committed BOM or duplicate so_mode must not hide behind a valid env mode.
+	if err := soConfigSecurityError(); err != nil {
 		routerAudit("so_config", "outcome", "rejected", "reason", "invalid")
 		return soModeEnforcing
+	}
+	if e := strings.ToLower(strings.TrimSpace(os.Getenv("WALSY_SO_MODE"))); validSOMode(e) {
+		v = e
 	} else if f := strings.ToLower(strings.TrimSpace(cfg["so_mode"])); validSOMode(f) {
 		v = f
 	}
@@ -649,11 +733,22 @@ func soMode() string {
 		if name == "" {
 			name = strings.TrimSpace(cfg["approver"])
 		}
-		if name == "" {
-			routerAudit("so_mode", "mode", "enforcing", "outcome", "denied")
-		} else {
-			routerAudit("so_mode", "mode", "enforcing", "approver", name)
+		// soMode runs on every page render; audit the enforcing state once per
+		// change instead of appending the same row per request.
+		soModeAuditMu.Lock()
+		if name != soModeAuditLast {
+			soModeAuditLast = name
+			if name == "" {
+				routerAudit("so_mode", "mode", "enforcing", "outcome", "denied")
+			} else {
+				routerAudit("so_mode", "mode", "enforcing", "approver", name)
+			}
 		}
+		soModeAuditMu.Unlock()
+	} else {
+		soModeAuditMu.Lock()
+		soModeAuditLast = ""
+		soModeAuditMu.Unlock()
 	}
 	if v == "" {
 		return soModeAdvisory
@@ -796,6 +891,18 @@ func savePrompts(ps []Prompt) error {
 	if err != nil {
 		return err
 	}
+	// loadPrompts reads a corrupt prompts.json as "no prompts", so writing here
+	// would destroy the operator's text without a word. Keep the bytes first.
+	if old, rerr := readStateFile(path); rerr == nil && len(old) > 0 {
+		var probe []Prompt
+		if json.Unmarshal(old, &probe) != nil {
+			bak := path + ".corrupt-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+			if err := os.Rename(path, bak); err != nil {
+				return fmt.Errorf("prompts unreadable and backup failed")
+			}
+			routerAudit("prompts", "status", "backed-up", "reason", "unreadable")
+		}
+	}
 	return writeStateFile(path, b)
 }
 
@@ -867,6 +974,7 @@ type capabilityConfig struct {
 	Phase      string
 }
 
-// soCapability is the explicit opt-in surface. Defaults stay off; a client
-// must send every capability flag with a model-before phase to enter SO.
+// soCapability is a constant zero set: no config file turns SO capabilities
+// on. The per-frame client opt-ins (need_label, no_scratch, safe, reversible,
+// phase "before-model") are what the enforcing gate checks.
 func soCapability() capabilityConfig { return capabilityConfig{} }

@@ -430,12 +430,12 @@ func TestGapE2EMCPDecisionAuditReceipt(t *testing.T) {
 	})
 	rows := gapE2EAuditRows(t, home)
 	if !gapE2EHasAudit(rows, func(r gapE2EAuditRow) bool {
-		return r.Event == "relay_frame" && r.Mode == "tools/call"
+		return r.Event == "relay_frame" && r.Method == "tools/call"
 	}) {
 		t.Fatal("audit has no client relay_frame for tools/call")
 	}
 	if !gapE2EHasAudit(rows, func(r gapE2EAuditRow) bool {
-		return r.Event == "relay_frame" && r.Mode == "response" && r.Status == "ok"
+		return r.Event == "relay_frame" && r.Method == "response" && r.Status == "ok"
 	}) {
 		t.Fatal("audit has no server relay_frame response")
 	}

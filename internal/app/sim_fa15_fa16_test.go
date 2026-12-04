@@ -20,7 +20,9 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const (
@@ -312,6 +314,10 @@ func TestSimFA15FrameEquivalenceTransports(t *testing.T) {
 // no real build overwrites the repository binary.
 func TestSimFA15VerifyScriptHarness(t *testing.T) {
 	home := faW32Env(t)
+	// The opt-in stages need a real artifact and approval; an ambient 1 would
+	// make this harness depend on the caller's shell.
+	t.Setenv("WALSY_VERIFY_LRECON", "0")
+	t.Setenv("WALSY_VERIFY_RELEASE", "0")
 	root, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -337,6 +343,26 @@ func TestSimFA15VerifyScriptHarness(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(fakeRoot, "internal", "app", "sample.go"), []byte("package app\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// verify.sh fails rather than skips a source tree it cannot find, so the
+	// fake repo carries one file in every tree the scan globs name.
+	for _, tree := range []struct{ dir, file, body string }{
+		{filepath.Join("internal", "app", "web"), "sample.js", "var x = 1;\n"},
+		{filepath.Join("cmd", "walsy-system1"), "main.go", "package main\n"},
+		{filepath.Join("scripts", "asciiscan"), "main.go", "package main\n"},
+		{"scripts", "sample_test.go", "package scripts\n"},
+	} {
+		if err := os.MkdirAll(filepath.Join(fakeRoot, tree.dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(fakeRoot, tree.dir, tree.file), []byte(tree.body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Stage 4 greps the test files for the count it records, so the tree needs
+	// one; verify.sh is still stubbed here and never compiles it.
+	if err := os.WriteFile(filepath.Join(fakeRoot, "internal", "app", "sample_test.go"), []byte("package app\n\nfunc TestSample() {}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	// Stage 8 verifies a real detached signature. Copy the signed artifact so
@@ -389,7 +415,7 @@ func TestSimFA15VerifyScriptHarness(t *testing.T) {
 		t.Fatalf("FA15 verify.sh failed: %v: %s", err, out)
 	}
 	text := string(out)
-	if !strings.Contains(text, "== 10/10 verdict ==") || !strings.HasSuffix(strings.TrimSpace(text), "PASS") {
+	if !strings.Contains(text, "== 10/10 verdict ==") || !strings.Contains(text, "PASS 8/10, skipped: 5 9") {
 		t.Fatalf("FA15 verify.sh did not keep 10 stages and PASS: %s", text)
 	}
 	log, err := os.ReadFile(logPath)
@@ -397,7 +423,7 @@ func TestSimFA15VerifyScriptHarness(t *testing.T) {
 		t.Fatal(err)
 	}
 	stages := string(log)
-	for _, want := range []string{"CGO_ENABLED=0|build -trimpath -buildvcs=false", "CGO_ENABLED=1|test -race -count=1 ./...", "vet ./..."} {
+	for _, want := range []string{"CGO_ENABLED=0|build -trimpath -buildvcs=false", "CGO_ENABLED=1|test -race -count=1 -timeout 60m ./...", "vet ./..."} {
 		if !strings.Contains(stages, want) {
 			t.Fatalf("FA15 verify.sh weakened a gate %q: %s", want, stages)
 		}
@@ -491,4 +517,109 @@ func TestSimFA16StableReleaseGate(t *testing.T) {
 	if got["stable_release"] != false {
 		t.Fatalf("FA16 missing M1 approval still released stable: %s", body)
 	}
+
+	// HF14b: a 30x from SO must not replay x-api-key to whatever host it names.
+	t.Run("redirect does not leak key", func(t *testing.T) {
+		var leaks atomic.Int32
+		evil := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("x-api-key") != "" {
+				leaks.Add(1)
+			}
+			_, _ = w.Write([]byte(faW32SOComplete))
+		}))
+		defer evil.Close()
+		gate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, evil.URL, http.StatusFound)
+		}))
+		defer gate.Close()
+		oldEndpoint, oldClient := soEndpoint, soClient
+		soEndpoint, soClient = gate.URL, gate.Client()
+		t.Cleanup(func() { soEndpoint, soClient = oldEndpoint, oldClient })
+		if soReleaseComplete() {
+			t.Fatal("HF14b BROKEN: SO redirect was followed instead of refused")
+		}
+		if n := leaks.Load(); n != 0 {
+			t.Fatalf("HF14b BROKEN: x-api-key replayed to the redirect target %d time(s)", n)
+		}
+	})
+
+	// HF4b: enforcing mode must give a slow-but-healthy SO the 5s budget, and
+	// the config lock must not be held across the network call.
+	t.Run("enforcing budget holds no lock", func(t *testing.T) {
+		t.Setenv("WALSY_SO_MODE", "enforcing")
+		entered := make(chan struct{}, 1)
+		release := make(chan struct{})
+		slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			entered <- struct{}{}
+			<-release
+			_, _ = w.Write([]byte(faW32SOComplete))
+		}))
+		defer slow.Close()
+		oldEndpoint := soEndpoint
+		soEndpoint = slow.URL
+		t.Cleanup(func() { soEndpoint = oldEndpoint })
+		done := make(chan bool, 1)
+		go func() { done <- soReleaseComplete() }()
+		select {
+		case <-entered:
+		case <-time.After(2 * time.Second):
+			close(release)
+			t.Fatal("HF4b: soReleaseComplete never called SO")
+		}
+		if !soConfigMu.TryLock() {
+			close(release)
+			<-done
+			t.Fatal("HF4b BROKEN: soConfigMu held across the SO network call")
+		}
+		soConfigMu.Unlock()
+		// Past the advisory 150ms cap, well inside the 5s enforcing budget.
+		time.Sleep(400 * time.Millisecond)
+		close(release)
+		if !<-done {
+			t.Fatal("HF4b BROKEN: slow-but-healthy SO read as incomplete under the enforcing budget")
+		}
+	})
+
+	// HF4c: /api/release writes no state, so the router's global write lock
+	// must not be held across its outbound SO call.
+	t.Run("handler holds no write lock", func(t *testing.T) {
+		t.Setenv("WALSY_SO_MODE", "enforcing")
+		entered := make(chan struct{}, 1)
+		unblock := make(chan struct{})
+		slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			entered <- struct{}{}
+			<-unblock
+			_, _ = w.Write([]byte(faW32SOComplete))
+		}))
+		defer slow.Close()
+		oldEndpoint, oldClient := soEndpoint, soClient
+		soEndpoint, soClient = slow.URL, slow.Client()
+		t.Cleanup(func() { soEndpoint, soClient = oldEndpoint, oldClient })
+		done := make(chan int, 1)
+		go func() {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/api/release", strings.NewReader(all))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Origin", "http://127.0.0.1:8080")
+			req.Host = "127.0.0.1:8080"
+			h.ServeHTTP(rec, req)
+			done <- rec.Code
+		}()
+		select {
+		case <-entered:
+		case <-time.After(2 * time.Second):
+			close(unblock)
+			t.Fatal("HF4c: /api/release never called SO")
+		}
+		if !stateMu.TryLock() {
+			close(unblock)
+			<-done
+			t.Fatal("HF4c BROKEN: stateMu held across the /api/release SO call")
+		}
+		stateMu.Unlock()
+		close(unblock)
+		if code := <-done; code != http.StatusOK {
+			t.Fatalf("HF4c /api/release status %d", code)
+		}
+	})
 }

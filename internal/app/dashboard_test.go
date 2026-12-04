@@ -522,6 +522,24 @@ func TestProviderSheetAppendsKeys(t *testing.T) {
 	if len(keys) != 2 || keys[0] != "key-one" || keys[1] != "key-two" {
 		t.Fatalf("keys = %v, want both slots", keys)
 	}
+	// A refused key must leave the stored slots and the model list alone: the
+	// sheet used to rewrite models first and only then reject the duplicate.
+	if code := postJSONTest(t, s.URL+"/api/providers/sheet", sheetProviderRequest{Name: name, Models: []string{"kept/model"}}, &out); code != http.StatusOK {
+		t.Fatalf("seed models: status = %d body = %v", code, out)
+	}
+	if code := postJSONTest(t, s.URL+"/api/providers/sheet", sheetProviderRequest{Name: name, Key: "key-one", Models: []string{"new/model"}}, &out); code != http.StatusBadRequest {
+		t.Fatalf("duplicate key: status = %d, want 400; body = %v", code, out)
+	}
+	if keys, err = loadKeys(name); err != nil || len(keys) != 2 {
+		t.Fatalf("keys after duplicate = %v (err %v), want both slots", keys, err)
+	}
+	all, err := loadModels()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := all[name]; len(got) != 1 || got[0] != "kept/model" {
+		t.Fatalf("models after refused key = %v, want [kept/model]", got)
+	}
 }
 
 func TestParallelModelAddsAllPersist(t *testing.T) {
@@ -727,5 +745,37 @@ func TestKeytestWithoutStoredKeyIsNotInvalidKey(t *testing.T) {
 	}
 	if out.Status != http.StatusBadRequest || out.Result != "NO KEY STORED" || out.Winner != "" {
 		t.Fatalf("zero-key probe = %+v, want 400/NO KEY STORED/no winner", out)
+	}
+
+	// A key file that fails the trust boundary is not "no key" and not "bad
+	// key": answering either would blame the operator's credential for a
+	// storage fault.
+	path, err := keyFilePath("NO-KEY")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("sk-stored\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	bad := dashRequest(http.MethodPost, "/api/keytest", strings.NewReader(`{"provider":"NO-KEY","model":"m1"}`))
+	bad.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	NewDashboardHandler().ServeHTTP(rec, bad)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unreadable-key probe status = %d, want 200; body=%q", rec.Code, rec.Body.String())
+	}
+	out = struct {
+		Status int    `json:"status"`
+		Result string `json:"result"`
+		Winner string `json:"winner"`
+	}{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("unreadable-key probe body not JSON: %v %q", err, rec.Body.String())
+	}
+	if out.Status != http.StatusInternalServerError || out.Result != "STATE UNAVAILABLE" {
+		t.Fatalf("unreadable key probe = %+v, want 500/STATE UNAVAILABLE", out)
 	}
 }

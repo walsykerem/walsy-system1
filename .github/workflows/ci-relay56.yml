@@ -2,7 +2,7 @@ name: Relay56 hermetic harness
 
 on:
   push:
-    branches: [0.1.0-fix-9]
+    branches: [main]
   pull_request:
 
 permissions:
@@ -28,4 +28,8 @@ jobs:
           cat /tmp/relay56-transcript.txt
           grep -qx 'RELAY-OK' /tmp/relay56-transcript.txt
           ! grep -q 'FAIL' /tmp/relay56-transcript.txt
+          # One PASS line per check; 28 checks today. RELAY-OK alone would pass
+          # a transcript that silently skipped most of them.
+          pass_count="$(grep -c '^PASS ' /tmp/relay56-transcript.txt || true)"
+          [ "$pass_count" -eq 28 ] || { echo "expected 28 PASS lines, got $pass_count"; exit 1; }
           # shortcut: TRANSCRIPT.txt headers include a timestamp and a random loopback endpoint, so they are reported, not enforced; upgrade when the harness emits stable hashes.

@@ -12,8 +12,10 @@ import (
 func resetRouterForTest(t *testing.T) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
-	routerReset()
+	// routerReset drains advisory SO work (transport_http.go) before it clears
+	// policy state, so a late routerRecord cannot land in the next test.
 	t.Cleanup(routerReset)
+	routerReset()
 }
 
 func clearRouterEnv(t *testing.T, key string) {
@@ -59,6 +61,35 @@ func TestRouterAllowDeny(t *testing.T) {
 	routerReset()
 	if routerAllow("write_file") || !routerAllow("read_file") {
 		t.Fatal("config deny list ignored")
+	}
+
+	// A deny name that fails routerSafeField is dropped, so init must report it
+	// in one warning line instead of failing open silently.
+	if err := os.Remove(filepath.Join(home, routerDir, "config.txt")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WALSY_ROUTER_DENY", "read_file,bad tool")
+	routerReset()
+	// Policy init is lazy on the first allow/record call; capture that call so
+	// the dropped-name warning is observed exactly where production emits it.
+	_, errOut := gapMainCapture(t, func() { routerAllow("read_file") })
+	if !strings.Contains(errOut, "router deny entries dropped") || !strings.Contains(errOut, "bad tool") {
+		t.Fatalf("dropped deny entry not reported: %q", errOut)
+	}
+	if routerAllow("read_file") {
+		t.Fatal("safe deny entry lost after a dropped name")
+	}
+	if !routerAllow("bad tool") {
+		t.Fatal("dropped deny entry must not match raw")
+	}
+
+	// An unsafe-looking name is still matched raw against the operator deny
+	// list; returning allow there would silently skip an explicit denial.
+	routerMu.Lock()
+	routerState.deny["bad tool"] = true
+	routerMu.Unlock()
+	if routerAllow("bad tool") {
+		t.Fatal("unsafe deny-listed name allowed")
 	}
 }
 
@@ -113,6 +144,22 @@ func TestRouterAuditRedaction(t *testing.T) {
 	st, err := os.Stat(path)
 	if err != nil || st.Mode().Perm() != 0600 {
 		t.Fatalf("audit mode = %v err = %v", st, err)
+	}
+
+	// A symlink swapped at the audit path must not receive the append.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(os.Getenv("HOME"), routerDir, "audit-target")
+	if err := os.WriteFile(target, []byte("foreign"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+	routerAudit("call", "tool", "read_file", "status", "OK")
+	if raw, err := os.ReadFile(target); err != nil || string(raw) != "foreign" {
+		t.Fatalf("audit followed symlink: %q err=%v", raw, err)
 	}
 }
 

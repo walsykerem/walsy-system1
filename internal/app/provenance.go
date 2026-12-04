@@ -57,7 +57,10 @@ var healthBuildSHA = buildInfoValue("vcs.revision")
 // healthFingerprint is the reproducible provenance surface. It never carries
 // a key, raw prompt text, raw confidence or full endpoint credentials.
 func healthFingerprint() map[string]any {
-	return healthFingerprintWithEndpoint(soEndpoint)
+	soConfigMu.RLock()
+	endpoint := soEndpoint
+	soConfigMu.RUnlock()
+	return healthFingerprintWithEndpoint(endpoint)
 }
 
 // healthFingerprintWithEndpoint lets async receipt writers use an endpoint
@@ -92,13 +95,10 @@ func healthFingerprintWithEndpoint(endpoint string) map[string]any {
 	}
 
 	return map[string]any{
-		"ok":           true,
-		"build_sha":    healthBuildSHA,
-		"vcs_modified": buildInfoValue("vcs.modified") == "true",
-		"items_sha256": hex.EncodeToString(items[:]),
-		// shortcut: digest is the detached-signature surface until the shipped
-		// .sig artifact exists; swap to a verified signature when verify.sh lands.
-		"items_signature":  hex.EncodeToString(items[:]),
+		"ok":               true,
+		"build_sha":        healthBuildSHA,
+		"vcs_modified":     buildInfoValue("vcs.modified") == "true",
+		"items_sha256":     hex.EncodeToString(items[:]),
 		"receipt_sha256":   hex.EncodeToString(h.Sum(nil)),
 		"so_mode":          soMode(),
 		"so_endpoint_host": host,

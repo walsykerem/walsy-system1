@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 )
 
 type recon struct {
@@ -39,18 +40,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	digest := r.Digest
+	// target.file_sha256 is the hash lrecon computed over the whole file; a
+	// top-level digest is only reported metadata and can be anything, so a
+	// report without the file hash has nothing to compare a manifest against.
+	digest := r.Target.FileSHA256
 	if digest == "" {
-		digest = r.Target.FileSHA256
+		fmt.Fprintln(stderr, "recondigest: report has no target.file_sha256")
+		return 1
 	}
-	if digest == "" {
-		digest = r.UUID
-	}
-	if digest == "" {
-		fmt.Fprintln(stderr, "recondigest: no digest in report")
+	// An empty kind would print a metadata line that states nothing.
+	kind := strings.TrimSpace(r.Kind)
+	if kind == "" {
+		fmt.Fprintln(stderr, "recondigest: report has no kind")
 		return 1
 	}
 	fmt.Fprintln(stdout, "lrecon digest:", digest)
-	fmt.Fprintln(stdout, "lrecon kind:", r.Kind)
+	fmt.Fprintln(stdout, "lrecon kind:", kind)
 	return 0
 }

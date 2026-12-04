@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -53,13 +54,43 @@ type receipt struct {
 // A cross-process lock covers load, hash, write and head update; the on-disk
 // tail is authoritative. Directory 0700, file 0600; symlinks are refused.
 type receiptChain struct {
-	mu     sync.Mutex
-	head   []byte
-	seq    int
-	frames map[string]bool // FrameIDs already chained by an inbound decision receipt
+	mu       sync.Mutex
+	head     []byte
+	seq      int
+	frames   map[string]bool // FrameIDs already chained by an inbound decision receipt
+	diskInfo os.FileInfo     // store stamp behind the cached head
 }
 
 var errReceiptUnsafeFile = errors.New("receipt.chain is not a regular file")
+
+// receiptStoreStamp names the exact store inode/bytes behind a cached head.
+func receiptStoreStamp() (os.FileInfo, error) {
+	path, err := receiptStorePath()
+	if err != nil {
+		return nil, err
+	}
+	st, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+		return nil, errReceiptUnsafeFile
+	}
+	return st, nil
+}
+
+func sameReceiptStamp(a, b os.FileInfo) bool {
+	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+}
+
+func stampReceiptChain(c *receiptChain) *receiptChain {
+	if c != nil {
+		if st, err := receiptStoreStamp(); err == nil {
+			c.diskInfo = st
+		}
+	}
+	return c
+}
 
 // syncReceiptDir makes newly created ledger directory entries survive a crash.
 // It is a var only so the focused test can count calls without a new dependency.
@@ -91,18 +122,20 @@ func withReceiptLock(fn func() error) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
-	if st, err := os.Lstat(path); err == nil {
-		if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
-			return errReceiptUnsafeFile
-		}
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	// Validate the descriptor we actually opened: an Lstat-then-open pair would
+	// let a symlink swapped in between be followed. O_NOFOLLOW refuses a symlink
+	// at the path outright, O_NONBLOCK keeps a FIFO from blocking the open, and
+	// fstat then proves the locked inode is regular.
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
+	if st, err := f.Stat(); err != nil {
+		return err
+	} else if !st.Mode().IsRegular() {
+		return errReceiptUnsafeFile
+	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
 		return err
 	}
@@ -203,22 +236,73 @@ func loadReceiptChainLocked() *receiptChain {
 	if err != nil {
 		return nil
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := readReceiptStore(path)
 	if err != nil {
 		if os.IsNotExist(err) && !populated {
 			return &receiptChain{}
 		}
 		return nil
 	}
-	// A kill during a line write leaves an unterminated tail. It can never be
-	// a valid receipt: cut back to the last complete line under the lock.
+	// A kill during a line write leaves an unterminated tail. A complete final
+	// record missing only its newline is still a valid receipt, so keep and
+	// terminate it; only a tail that does not parse is cut back to the last
+	// complete line (under the lock).
 	if len(raw) > 0 && raw[len(raw)-1] != '\n' {
+		if c := verifyReceiptChain(raw, populated); c != nil {
+			if err := terminateReceiptLine(path); err != nil {
+				return nil
+			}
+			return stampReceiptChain(c)
+		}
 		cut := bytes.LastIndexByte(raw, '\n') + 1
-		if err := os.Truncate(path, int64(cut)); err != nil {
+		if cut == 0 {
+			// A populated store with no newline proves nothing, and truncating
+			// it to zero would destroy the evidence: fail closed, bytes intact.
+			return nil
+		}
+		// O_NOFOLLOW: a symlink planted at the store path must not turn a torn
+		// tail repair into a truncate of some other same-uid file. O_NONBLOCK:
+		// a FIFO swapped in here must fail the open, never hang it.
+		f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+		if err != nil {
+			return nil
+		}
+		err = f.Truncate(int64(cut))
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
 			return nil
 		}
 		raw = raw[:cut]
 	}
+	return stampReceiptChain(verifyReceiptChain(raw, populated))
+}
+
+// readReceiptStore opens the store without following a symlink and proves the
+// opened inode is a regular file before reading it.
+func readReceiptStore(path string) ([]byte, error) {
+	// O_NONBLOCK keeps a FIFO planted at the store path from blocking startup;
+	// the fstat below then rejects the non-regular inode.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, errReceiptUnsafeFile
+	}
+	return io.ReadAll(f)
+}
+
+// verifyReceiptChain parses and hash-chains raw under the caller's lock. raw may
+// end without a trailing newline. It returns nil (fail closed) for any malformed,
+// truncated or rolled-back store.
+func verifyReceiptChain(raw []byte, populated bool) *receiptChain {
 	// A zero-length store is only a fresh chain if no prior append ever
 	// completed. A populated chain truncated in place must not reset to seq 1.
 	// Whitespace-only content is never a valid chain.
@@ -265,15 +349,51 @@ func loadReceiptChainLocked() *receiptChain {
 		// The line is written before the sidecar is updated, so a crash in
 		// between leaves the sidecar exactly one line behind. That is an
 		// interrupted append, not a rollback: the next append rewrites the
-		// sidecar. Any other mismatch (deleted or rewritten tail) fails closed.
+		// sidecar. A torn sidecar (empty or partial hex) is likewise a crash
+		// artifact, so repair it from the verified head instead of poisoning
+		// the ledger forever. Any other mismatch fails closed.
 		switch {
 		case rec == hex.EncodeToString(prev):
 		case len(digests) >= 2 && rec == hex.EncodeToString(digests[len(digests)-2]):
+		case !validReceiptDigest(rec):
+			var sum [32]byte
+			copy(sum[:], prev)
+			if err := writeReceiptHead(hp, sum); err != nil {
+				return nil
+			}
 		default:
 			return nil
 		}
 	}
 	return &receiptChain{head: prev, seq: len(lines), frames: frames}
+}
+
+// validReceiptDigest reports whether s is a complete lowercase hex SHA-256.
+func validReceiptDigest(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
+}
+
+// terminateReceiptLine appends the newline a crash may have dropped so the next
+// append cannot splice two JSON objects onto one line.
+func terminateReceiptLine(path string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil {
+		return err
+	} else if !st.Mode().IsRegular() {
+		return errReceiptUnsafeFile
+	}
+	if _, err := f.Write([]byte("\n")); err != nil {
+		return err
+	}
+	return f.Sync()
 }
 
 // receiptNonce returns a fresh crypto/rand nonce. Failure fails closed: callers
@@ -294,7 +414,14 @@ func (c *receiptChain) appendReceipt(r receipt) (string, error) {
 	defer c.mu.Unlock()
 	var out string
 	err := withReceiptLock(func() error {
-		disk := loadReceiptChainLocked()
+		// Reload under the lock only when the store changed; another process may
+		// have written between appends, but a stable stamp reuses the head.
+		disk := c
+		if c.diskInfo == nil {
+			disk = loadReceiptChainLocked()
+		} else if st, err := receiptStoreStamp(); err != nil || !sameReceiptStamp(c.diskInfo, st) {
+			disk = loadReceiptChainLocked()
+		}
 		if disk == nil {
 			return errReceiptUnsafeFile
 		}
@@ -337,11 +464,18 @@ func (c *receiptChain) appendReceipt(r receipt) (string, error) {
 		} else {
 			return err
 		}
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
 		if err != nil {
 			return err
 		}
 		defer f.Close()
+		// The Lstat above names the store, but a FIFO swapped in after it would
+		// block this open; the descriptor, not the path, is what gets written.
+		if st, err := f.Stat(); err != nil {
+			return err
+		} else if !st.Mode().IsRegular() {
+			return errReceiptUnsafeFile
+		}
 		if err := f.Chmod(0600); err != nil {
 			return err
 		}
@@ -356,6 +490,11 @@ func (c *receiptChain) appendReceipt(r receipt) (string, error) {
 			if err := syncReceiptDir(filepath.Dir(path)); err != nil {
 				return err
 			}
+		}
+		if st, err := receiptStoreStamp(); err == nil {
+			c.diskInfo = st
+		} else {
+			c.diskInfo = nil
 		}
 		// The line is durable now: advance before the sidecar steps, or a later
 		// failure reuses this seq and breaks every later append.
@@ -386,6 +525,11 @@ func (c *receiptChain) appendReceipt(r receipt) (string, error) {
 	return out, err
 }
 
+// syncReceiptHeadFile flushes the head temp file before it is renamed into
+// place. A var so the focused test can prove the durability step runs without
+// simulating a power loss.
+var syncReceiptHeadFile = func(f *os.File) error { return f.Sync() }
+
 // writeReceiptHead replaces the sidecar atomically; a kill during a rewrite
 // must not leave a torn digest that looks like a rollback.
 func writeReceiptHead(path string, sum [32]byte) error {
@@ -408,6 +552,12 @@ func writeReceiptHead(path string, sum [32]byte) error {
 		f.Close()
 		return err
 	}
+	// Flush the digest before the rename: without this a crash can expose an
+	// empty head file, which would poison the chain as a rollback forever.
+	if err := syncReceiptHeadFile(f); err != nil {
+		f.Close()
+		return err
+	}
 	if err := f.Close(); err != nil {
 		return err
 	}
@@ -420,7 +570,11 @@ func writeReceiptHead(path string, sum [32]byte) error {
 	return nil
 }
 
-// canonicalJSON returns a byte-stable JSON encoding (sorted keys via encoding/json).
+// canonicalJSON returns the byte-stable encoding that chainHash commits to: a
+// plain encoding/json marshal of the receipt struct. Field order (not key
+// sorting) defines the canonical form, and HTML escaping stays on. Changing
+// either would silently invalidate every stored chain, so only add fields at
+// the end if that is ever unavoidable.
 func canonicalJSON(v any) ([]byte, error) { return json.Marshal(v) }
 
 // chainHash computes sha256(prev || canonicalJSON(receipt)).

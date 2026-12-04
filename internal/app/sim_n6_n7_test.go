@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"unicode/utf8"
 )
@@ -205,14 +206,17 @@ func TestSimN7(t *testing.T) {
 		t.Setenv("EVREN_API_KEY", "sim-key-a")
 		origEndpoint := soEndpoint
 		defer func() { soEndpoint = origEndpoint }()
-		const pinned = "https://oracle-a.example/v1/systemone"
+		// HF2: EVREN_API_KEY only owns the baked endpoint, so pin against the
+		// built-in base and drift the endpoint path/key, not the host.
+		pinned := soEndpointDefaultBase
 		soEndpoint = pinned
 		d := newDecisionBridge()
 		if len(d.oraclePin) != sha256.Size {
 			t.Fatalf("oracle pin length = %d, want %d", len(d.oraclePin), sha256.Size)
 		}
 
-		soEndpoint = "https://oracle-b.example/v1/systemone"
+		// Reserved TLD: the pin check must refuse before any network attempt.
+		soEndpoint = "https://drifted.example/v1/systemome"
 		resp, blocked := d.enforcingGate(gateFrame("initialize", 1))
 		if !blocked {
 			t.Error("unknown endpoint was not blocked in enforcing mode")
@@ -242,9 +246,18 @@ func TestSimN7(t *testing.T) {
 		}
 
 		t.Setenv("WALSY_SO_MODE", "advisory")
-		soEndpoint = "https://oracle-b.example/v1/systemone"
+		var driftHits int32
+		drift := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			atomic.AddInt32(&driftHits, 1)
+			_, _ = io.WriteString(w, `{}`)
+		}))
+		t.Cleanup(drift.Close)
+		soEndpoint = drift.URL + "/v1/systemome"
 		if _, blocked := d.enforcingGate(gateFrame("initialize", 3)); blocked {
 			t.Error("advisory mode blocked an oracle drift")
+		}
+		if atomic.LoadInt32(&driftHits) == 0 {
+			t.Error("advisory drift never reached the drifted oracle")
 		}
 	})
 }

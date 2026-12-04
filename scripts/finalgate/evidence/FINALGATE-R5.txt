@@ -1,3 +1,4 @@
+# SUPERSEDED by FINALGATE-R9.txt (round 9 re-ran every claim, 24/24). Kept as the round-5 record; verbatim verdicts below are unchanged.
 K1   done    0.8753
 K2   done    0.8599
 K3   done    0.8483

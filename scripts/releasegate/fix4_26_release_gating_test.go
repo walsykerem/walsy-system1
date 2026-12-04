@@ -35,9 +35,9 @@ func TestFix4_26ReleaseGateBlocks(t *testing.T) {
 		wantCode              int
 		wantErr               string
 	}{
-		{"no approval", "", `{"answers":{"final":{"type":"choice","choice":"complete","confidence":0.9}}}`, 1, "approval requires both"},
-		{"low confidence", "fix4-26-approver", `{"answers":{"final":{"type":"choice","choice":"complete","confidence":0.5}}}`, 1, "not complete"},
-		{"approved high confidence", "fix4-26-approver", `{"answers":{"final":{"type":"choice","choice":"complete","confidence":0.9}}}`, 0, ""},
+		{"no approval", "", `{"model":"clef","answers":{"final":{"type":"choice","choice":"complete","confidence":0.9}}}`, 1, "approval requires both"},
+		{"low confidence", "fix4-26-approver", `{"model":"clef","answers":{"final":{"type":"choice","choice":"complete","confidence":0.5}}}`, 1, "not complete"},
+		{"approved high confidence", "fix4-26-approver", `{"model":"clef","answers":{"final":{"type":"choice","choice":"complete","confidence":0.9}}}`, 0, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

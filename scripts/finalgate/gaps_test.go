@@ -31,13 +31,16 @@ func TestGapScriptAskParsesVerdictAndHeaders(t *testing.T) {
 		name, reply, wantErr, want string
 		status                     int
 		conf                       float64
+		readErr                    bool
 	}{
-		{"done", `{"answers":{"claim":{"choice":"done","confidence":0.93}}}`, "", "done", 200, 0.93},
-		{"missing label is returned", `{"answers":{"claim":{"choice":"missing","confidence":0.4}}}`, "", "missing", 200, 0.4},
-		{"http error", `boom`, "http 503", "", 503, 0},
-		{"malformed json", `{not json`, "invalid character", "", 200, 0},
-		{"no answer", `{"answers":{}}`, "no label", "", 200, 0},
-		{"empty choice", `{"answers":{"claim":{"choice":"","confidence":0.9}}}`, "no label", "", 200, 0},
+		{"done", `{"model":"clef","answers":{"claim":{"choice":"done","confidence":0.93}}}`, "", "done", 200, 0.93, false},
+		{"missing label is returned", `{"model":"clef","answers":{"claim":{"choice":"missing","confidence":0.4}}}`, "", "missing", 200, 0.4, false},
+		{"http error", `boom`, "http 503", "", 503, 0, false},
+		{"malformed json", `{not json`, "invalid character", "", 200, 0, false},
+		{"no answer", `{"model":"clef","answers":{}}`, "no label", "", 200, 0, false},
+		{"empty choice", `{"model":"clef","answers":{"claim":{"choice":"","confidence":0.9}}}`, "no label", "", 200, 0, false},
+		// A body that ends in a read error must not pass as a shorter reply.
+		{"read error after body", `{"model":"clef","answers":{"claim":{"choice":"done","confidence":0.93}}}`, "unexpected EOF", "", 200, 0, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -49,9 +52,13 @@ func TestGapScriptAskParsesVerdictAndHeaders(t *testing.T) {
 				got.ctype = r.Header.Get("Content-Type")
 				b, _ := io.ReadAll(r.Body)
 				_ = json.Unmarshal(b, &got.body)
+				body := io.Reader(strings.NewReader(tc.reply))
+				if tc.readErr {
+					body = io.MultiReader(strings.NewReader(tc.reply), gapFailReader{})
+				}
 				return &http.Response{
 					StatusCode: tc.status,
-					Body:       io.NopCloser(strings.NewReader(tc.reply)),
+					Body:       io.NopCloser(body),
 					Header:     make(http.Header),
 				}, nil
 			})
@@ -97,6 +104,11 @@ func TestGapScriptAskParsesVerdictAndHeaders(t *testing.T) {
 		})
 	}
 }
+
+// gapFailReader errors on its first Read, after the valid bytes before it.
+type gapFailReader struct{}
+
+func (gapFailReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
 
 // key() has two sources; neither was pinned, and a stray real key would make
 // the ask test depend on the developer's HOME.

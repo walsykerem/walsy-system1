@@ -142,6 +142,18 @@ func n89ReceiptMap(t *testing.T, line []byte) map[string]any {
 	return m
 }
 
+// n89ExceptionBound checks the receipt's own fields, not mere key presence: an
+// empty signature or an expired/absent TTL must not read as a signed exception.
+func n89ExceptionBound(m map[string]any) (bool, bool) {
+	sig, _ := m["signature"].(string)
+	_, sigErr := hex.DecodeString(sig)
+	signed := len(sig) == 64 && sigErr == nil && sig != "0000000000000000000000000000000000000000000000000000000000000000"
+	exp, ok := m["expires_at"].(float64)
+	now := time.Now().Unix()
+	ttl := ok && int64(exp) > now && int64(exp) <= now+31*60
+	return signed, ttl
+}
+
 func n89Has(m map[string]any, names ...string) bool {
 	for _, n := range names {
 		if _, ok := m[n]; ok {
@@ -243,11 +255,10 @@ func TestSimN8(t *testing.T) {
 	if len(recs) > 0 {
 		last = n89ReceiptMap(t, recs[len(recs)-1])
 	}
-	signed := n89Has(last, "signature", "sig", "hmac", "sign")
-	ttl := n89Has(last, "ttl", "expires", "expires_at", "expiry", "valid_until", "exp")
+	signed, ttl := n89ExceptionBound(last)
 	switch {
 	case signed && ttl:
-		n89Add(t, &out, "N8.2", "WORKS", "advisory fail-open exception carries signature and TTL")
+		n89Add(t, &out, "N8.2", "WORKS", "advisory fail-open exception carries a hex signature and a live TTL")
 	case len(recs) > 0:
 		n89Add(t, &out, "N8.2", "PARTIAL", fmt.Sprintf("advisory fail-open receipted but signed=%v ttl=%v; keys=%v", signed, ttl, receiptKeys(last)))
 	default:
@@ -261,10 +272,13 @@ func TestSimN8(t *testing.T) {
 	if rcSet != 0 {
 		t.Fatalf("binary rejected an explicit advisory mode: rc=%d", rcSet)
 	}
-	if rcUnset != 0 && strings.Contains(strings.ToLower(msgUnset), "mode") {
-		n89Add(t, &out, "N8.3", "WORKS", "mode unset -> startup refused")
+	// Any nonzero exit that mentions "mode" would pass a weak check: assert the
+	// refusal contract itself and that the refusal is not a panic trace.
+	refusal := strings.Contains(msgUnset, "WALSY_SO_MODE unset or invalid")
+	if rcUnset != 0 && refusal && !strings.Contains(msgUnset, "panic:") {
+		n89Add(t, &out, "N8.3", "WORKS", "mode unset -> startup refused with the documented WALSY_SO_MODE error")
 	} else {
-		n89Add(t, &out, "N8.3", "BROKEN", fmt.Sprintf("mode unset -> binary exited rc=%d (explicit mode rc=%d); no startup refusal", rcUnset, rcSet))
+		n89Add(t, &out, "N8.3", "BROKEN", fmt.Sprintf("mode unset -> rc=%d refusal=%v clean=%v (explicit mode rc=%d)", rcUnset, refusal, !strings.Contains(msgUnset, "panic:"), rcSet))
 	}
 
 	t.Logf("N8 OVERALL: %s", n89Overall(out))

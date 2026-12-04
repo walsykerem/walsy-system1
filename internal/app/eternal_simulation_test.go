@@ -324,6 +324,9 @@ func (h *eternalHarness) runScenario(t *testing.T, sc eternalScenario) (eternalT
 	return tr, nil
 }
 
+// eternalScenarioFiles pins which scenario files must still exist; the
+// scenarios themselves are derived from the index and driven through the real
+// decision loop, so this catalogue checks presence, not each file's body.
 var eternalScenarioFiles = [...]string{
 	"fix4_01_sim_test.go",
 	"fix4_02_sim_test.go",

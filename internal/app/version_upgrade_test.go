@@ -129,6 +129,40 @@ func TestUpgradePackageVersionCleanup(t *testing.T) {
 		}
 	})
 
+	t.Run("failed version write is replayable", func(t *testing.T) {
+		dir := seed(t, "1.0")
+		// A directory where VERSION should be makes the atomic rename fail,
+		// which is the interrupted-upgrade case: new package installed, VERSION
+		// still stale, old package still present.
+		if err := os.Remove(filepath.Join(dir, "VERSION")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(filepath.Join(dir, "VERSION"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := upgradePackage(dir, "1.0", "1.1e", install); err == nil {
+			t.Fatal("upgrade succeeded despite an unwritable VERSION")
+		}
+		if !exists(t, filepath.Join(dir, "pkg-1.1e", "current.txt")) {
+			t.Fatal("new package not installed before the version write")
+		}
+		if !exists(t, filepath.Join(dir, "pkg-1.0", "old.txt")) {
+			t.Fatal("old package deleted before the version was recorded")
+		}
+		if err := os.Remove(filepath.Join(dir, "VERSION")); err != nil {
+			t.Fatal(err)
+		}
+		if err := upgradePackage(dir, "1.0", "1.1e", install); err != nil {
+			t.Fatalf("retry after the blocker was removed: %v", err)
+		}
+		if got := installedVersion(t, dir); got != "1.1e" {
+			t.Fatalf("VERSION = %q, want 1.1e", got)
+		}
+		if exists(t, filepath.Join(dir, "pkg-1.0")) {
+			t.Fatal("old package survived a successful replay")
+		}
+	})
+
 	t.Run("failed install keeps state consistent", func(t *testing.T) {
 		dir := seed(t, "1.0")
 		wantErr := errors.New("install failed")
