@@ -605,10 +605,10 @@ func TestRcpWriteReceiptHeadFsyncsBeforeRename(t *testing.T) {
 	}
 }
 
-// (Fix 1) An empty or torn sidecar is a crash artifact, not a rollback. The
-// verified chain must load and the sidecar must be repaired; a full-length
-// wrong digest is still a real rollback and must fail closed.
-func TestRcpTornHeadRecoversWithoutPoisoning(t *testing.T) {
+// A malformed or empty sidecar must fail closed. It cannot be told apart from a
+// store truncated to a valid prefix, so the head must never be replaced from the
+// store. A full-length wrong digest is likewise a rollback.
+func TestRcpMalformedHeadFailsClosed(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	c := loadReceiptChain()
 	if c == nil {
@@ -625,32 +625,20 @@ func TestRcpTornHeadRecoversWithoutPoisoning(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, torn := range []string{"", head[:10], head[:63], strings.Repeat("z", 64)} {
-		if err := os.WriteFile(hp, []byte(torn), 0600); err != nil {
+	for _, bad := range []string{"", head[:10], head[:63], strings.Repeat("z", 64), strings.Repeat("0", 64)} {
+		if err := os.WriteFile(hp, []byte(bad), 0600); err != nil {
 			t.Fatal(err)
 		}
-		got := loadReceiptChain()
-		if got == nil {
-			t.Fatalf("torn head %q poisoned the ledger", torn)
-		}
-		if got.seq != 3 || hex.EncodeToString(got.head) != head {
-			t.Fatalf("torn head %q: seq/head = %d/%s want 3/%s",
-				torn, got.seq, hex.EncodeToString(got.head), head)
+		if got := loadReceiptChain(); got != nil {
+			t.Fatalf("malformed head %q loaded as a valid chain", bad)
 		}
 		rec, err := os.ReadFile(hp)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.TrimSpace(string(rec)) != head {
-			t.Fatalf("torn head %q not repaired: %q", torn, strings.TrimSpace(string(rec)))
+		if string(rec) != bad {
+			t.Fatalf("malformed head %q was rewritten to %q", bad, string(rec))
 		}
-	}
-
-	if err := os.WriteFile(hp, []byte(strings.Repeat("0", 64)+"\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if loadReceiptChain() != nil {
-		t.Fatal("full-length mismatched head loaded as a valid chain")
 	}
 }
 

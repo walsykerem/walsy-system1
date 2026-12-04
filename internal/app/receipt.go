@@ -349,32 +349,17 @@ func verifyReceiptChain(raw []byte, populated bool) *receiptChain {
 		// The line is written before the sidecar is updated, so a crash in
 		// between leaves the sidecar exactly one line behind. That is an
 		// interrupted append, not a rollback: the next append rewrites the
-		// sidecar. A torn sidecar (empty or partial hex) is likewise a crash
-		// artifact, so repair it from the verified head instead of poisoning
-		// the ledger forever. Any other mismatch fails closed.
+		// sidecar. Any other mismatch, including a malformed or empty sidecar,
+		// fails closed: a malformed head cannot be distinguished from a store
+		// truncated to a valid prefix, so it must not be replaced.
 		switch {
 		case rec == hex.EncodeToString(prev):
 		case len(digests) >= 2 && rec == hex.EncodeToString(digests[len(digests)-2]):
-		case !validReceiptDigest(rec):
-			var sum [32]byte
-			copy(sum[:], prev)
-			if err := writeReceiptHead(hp, sum); err != nil {
-				return nil
-			}
 		default:
 			return nil
 		}
 	}
 	return &receiptChain{head: prev, seq: len(lines), frames: frames}
-}
-
-// validReceiptDigest reports whether s is a complete lowercase hex SHA-256.
-func validReceiptDigest(s string) bool {
-	if len(s) != 64 {
-		return false
-	}
-	_, err := hex.DecodeString(s)
-	return err == nil
 }
 
 // terminateReceiptLine appends the newline a crash may have dropped so the next
