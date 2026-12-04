@@ -254,6 +254,12 @@ func loadReceiptChainLocked() *receiptChain {
 			}
 			return stampReceiptChain(c)
 		}
+		// The tail is a complete record but the chain failed for another reason
+		// (stale head, seq/prev mismatch, edited body): that is tampering
+		// evidence, so fail closed without rewriting a single byte.
+		if lastReceiptLineParses(raw) {
+			return nil
+		}
 		cut := bytes.LastIndexByte(raw, '\n') + 1
 		if cut == 0 {
 			// A populated store with no newline proves nothing, and truncating
@@ -366,6 +372,19 @@ func verifyReceiptChain(raw []byte, populated bool) *receiptChain {
 		}
 	}
 	return &receiptChain{head: prev, seq: len(lines), frames: frames}
+}
+
+// lastReceiptLineParses reports whether the unterminated tail after the last
+// newline is a complete JSON receipt. A torn tail fails; a whole record that
+// merely lost its newline parses. Used to tell an interrupted write apart from
+// an integrity failure, which must never rewrite the store.
+func lastReceiptLineParses(raw []byte) bool {
+	tail := raw
+	if i := bytes.LastIndexByte(raw, '\n'); i >= 0 {
+		tail = raw[i+1:]
+	}
+	var r receipt
+	return len(tail) > 0 && json.Unmarshal(tail, &r) == nil
 }
 
 // validReceiptDigest reports whether s is a complete lowercase hex SHA-256.

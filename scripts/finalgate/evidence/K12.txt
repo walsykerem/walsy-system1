@@ -3,20 +3,20 @@
 == 3/10 go build ==
 == 4/10 go test -race ==
 ?   	walsy-system1/cmd/walsy-system1	[no test files]
-ok  	walsy-system1/internal/app	255.551s
-ok  	walsy-system1/scripts	68.011s
-ok  	walsy-system1/scripts/asciiscan	2.980s
-ok  	walsy-system1/scripts/finalgate	6.774s
-ok  	walsy-system1/scripts/recondigest	3.591s
-ok  	walsy-system1/scripts/relay56	9.898s
-ok  	walsy-system1/scripts/releasegate	4.464s
-app test functions: 763
+ok  	walsy-system1/internal/app	285.003s
+ok  	walsy-system1/scripts	108.015s
+ok  	walsy-system1/scripts/asciiscan	4.031s
+ok  	walsy-system1/scripts/finalgate	6.935s
+ok  	walsy-system1/scripts/recondigest	5.365s
+ok  	walsy-system1/scripts/relay56	11.610s
+ok  	walsy-system1/scripts/releasegate	5.141s
+app test functions: 772
 == 5/10 lrecon digest ==
-lrecon digest: 3dbb285b04e8e9848d62cf01fb6d03238a45587745e7e716561ccf08d0f97d79
+lrecon digest: 7c311cf256a5293f95d86bb584bf8d744fb3cac2b1999e3039ff94b0efde76ab
 lrecon kind: macho
 lrecon digest matches manifest
 == 6/10 non-ascii scan ==
-ascii clean: 250 files
+ascii clean: 254 files
 == 7/10 subpackage vet ==
 == 8/10 decision_items checksum ==
 internal/app/decision_items.json: OK

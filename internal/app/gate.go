@@ -250,12 +250,15 @@ func promotionOK() bool {
 	return false
 }
 
-// soAPIKey resolves the SO provider key generically: a stored key on the
-// provider whose base matches soEndpoint, then that provider's env var. The
-// legacy EVREN_API_KEY env path stays for existing callers. Values never leave
-// this process except as the x-api-key header.
-func soAPIKey() string {
-	if k := os.Getenv("EVREN_API_KEY"); k != "" && envKeyOwnsEndpoint("EVREN_API_KEY", soEndpoint) {
+// soAPIKey resolves the key for the configured endpoint.
+func soAPIKey() string { return soAPIKeyFor(soEndpoint) }
+
+// soAPIKeyFor resolves the SO provider key generically: a stored key on the
+// provider whose base matches base, then that provider's env var. The legacy
+// EVREN_API_KEY env path stays for existing callers. Values never leave this
+// process except as the x-api-key header.
+func soAPIKeyFor(base string) string {
+	if k := os.Getenv("EVREN_API_KEY"); k != "" && envKeyOwnsEndpoint("EVREN_API_KEY", base) {
 		// M1: a bare env assignment has no named approver. Record the gap;
 		// router_policy.go must allow the "approver" key to persist the name.
 		approver := strings.TrimSpace(os.Getenv("WALSY_SO_APPROVER"))
@@ -269,19 +272,12 @@ func soAPIKey() string {
 		}
 		return k
 	}
-	host := ""
-	if u, err := url.Parse(soEndpoint); err == nil {
-		host = u.Hostname()
-	}
-	if host == "" {
-		return ""
-	}
 	list, err := loadRegistry()
 	if err != nil {
 		list = bakedRegistry()
 	}
 	for _, pr := range list {
-		if u, err := url.Parse(pr.Base); err != nil || !strings.EqualFold(u.Hostname(), host) {
+		if !sameSOEndpoint(pr.Base, base) {
 			continue
 		}
 		if keys, err := loadKeys(pr.Name); err == nil {
@@ -520,7 +516,8 @@ func soPool() []soCandidate {
 			return nil
 		}
 		// FA9: an explicit override still honours the latency-aware endpoint list.
-		return []soCandidate{{Name: "systemone", Base: soSelectEndpoint(), Key: soAPIKey(), Model: soProbeModel}}
+		selected := soSelectEndpoint()
+		return []soCandidate{{Name: "systemone", Base: selected, Key: soAPIKeyFor(selected), Model: soProbeModel}}
 	}
 	out := make([]soCandidate, 0, 4)
 	steps, serr := loadCombo()

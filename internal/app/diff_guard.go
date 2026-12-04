@@ -34,6 +34,10 @@ var diffSecretPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{12,}`),                   // prefixed client secret / key
 }
 
+// diffEnvRef matches a value that IS an environment reference, so a hash that
+// merely starts with "$" is still refused.
+var diffEnvRef = regexp.MustCompile(`^\$(?:\{[^}]*\}|[A-Z_][A-Z0-9_]*)$`)
+
 // diffSecretAssign matches a credential key assigned a quoted or bare literal.
 var diffSecretAssign = regexp.MustCompile(`(?i)\\?["']?\b(password|passwd|pwd|secret|api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|token|aws_secret_access_key|aws_access_key_id)\b\\?["']?\s*[:=]\s*("([^"]*)"|'([^']*)'|([^\s,;#]{6,}))`)
 
@@ -265,10 +269,15 @@ func literalSecretKind(key, val string) string {
 	lower := strings.ToLower(v)
 	// Env refs are prefixes. A placeholder is skipped only when it IS the whole
 	// value: a real secret containing "your"/"$"/"example" must not ride along.
-	for _, p := range []string{"$", "os.", "env.", "process.env", "{{", "<"} {
+	for _, p := range []string{"os.", "env.", "process.env", "{{", "<"} {
 		if strings.HasPrefix(lower, p) {
 			return ""
 		}
+	}
+	// A leading $ alone is not an env ref: bcrypt ($2a$...), argon2 and random
+	// literals start with one. Only ${...} and $UPPER_CASE are references.
+	if diffEnvRef.MatchString(v) {
+		return ""
 	}
 	if placeholderValues[lower] {
 		return ""

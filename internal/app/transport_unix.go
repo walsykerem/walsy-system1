@@ -181,6 +181,7 @@ func serveUnix(l net.Listener, dial func() (net.Conn, error)) {
 				}
 				return
 			}
+			defer up.Close()
 			bridgeStdio(c, c, up, up)
 		}()
 	}
