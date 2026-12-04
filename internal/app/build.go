@@ -13,14 +13,13 @@ import (
 	"time"
 )
 
-// Six cross-compile pairs plus a native special case.
+// Four cross-compile pairs plus a native special case. Windows targets are not
+// offered: the receipt and guard paths use unix-only syscalls.
 var buildTargets = map[string][2]string{
-	"darwin/arm64":  {"darwin", "arm64"},
-	"darwin/amd64":  {"darwin", "amd64"},
-	"linux/amd64":   {"linux", "amd64"},
-	"linux/arm64":   {"linux", "arm64"},
-	"windows/amd64": {"windows", "amd64"},
-	"windows/arm64": {"windows", "arm64"},
+	"darwin/arm64": {"darwin", "arm64"},
+	"darwin/amd64": {"darwin", "amd64"},
+	"linux/amd64":  {"linux", "amd64"},
+	"linux/arm64":  {"linux", "arm64"},
 }
 
 const (

@@ -54,13 +54,43 @@ type receipt struct {
 // A cross-process lock covers load, hash, write and head update; the on-disk
 // tail is authoritative. Directory 0700, file 0600; symlinks are refused.
 type receiptChain struct {
-	mu     sync.Mutex
-	head   []byte
-	seq    int
-	frames map[string]bool // FrameIDs already chained by an inbound decision receipt
+	mu       sync.Mutex
+	head     []byte
+	seq      int
+	frames   map[string]bool // FrameIDs already chained by an inbound decision receipt
+	diskInfo os.FileInfo     // store stamp behind the cached head
 }
 
 var errReceiptUnsafeFile = errors.New("receipt.chain is not a regular file")
+
+// receiptStoreStamp names the exact store inode/bytes behind a cached head.
+func receiptStoreStamp() (os.FileInfo, error) {
+	path, err := receiptStorePath()
+	if err != nil {
+		return nil, err
+	}
+	st, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+		return nil, errReceiptUnsafeFile
+	}
+	return st, nil
+}
+
+func sameReceiptStamp(a, b os.FileInfo) bool {
+	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+}
+
+func stampReceiptChain(c *receiptChain) *receiptChain {
+	if c != nil {
+		if st, err := receiptStoreStamp(); err == nil {
+			c.diskInfo = st
+		}
+	}
+	return c
+}
 
 // syncReceiptDir makes newly created ledger directory entries survive a crash.
 // It is a var only so the focused test can count calls without a new dependency.
@@ -222,7 +252,7 @@ func loadReceiptChainLocked() *receiptChain {
 			if err := terminateReceiptLine(path); err != nil {
 				return nil
 			}
-			return c
+			return stampReceiptChain(c)
 		}
 		cut := bytes.LastIndexByte(raw, '\n') + 1
 		if cut == 0 {
@@ -246,7 +276,7 @@ func loadReceiptChainLocked() *receiptChain {
 		}
 		raw = raw[:cut]
 	}
-	return verifyReceiptChain(raw, populated)
+	return stampReceiptChain(verifyReceiptChain(raw, populated))
 }
 
 // readReceiptStore opens the store without following a symlink and proves the
@@ -384,7 +414,14 @@ func (c *receiptChain) appendReceipt(r receipt) (string, error) {
 	defer c.mu.Unlock()
 	var out string
 	err := withReceiptLock(func() error {
-		disk := loadReceiptChainLocked()
+		// Reload under the lock only when the store changed; another process may
+		// have written between appends, but a stable stamp reuses the head.
+		disk := c
+		if c.diskInfo == nil {
+			disk = loadReceiptChainLocked()
+		} else if st, err := receiptStoreStamp(); err != nil || !sameReceiptStamp(c.diskInfo, st) {
+			disk = loadReceiptChainLocked()
+		}
 		if disk == nil {
 			return errReceiptUnsafeFile
 		}
@@ -453,6 +490,11 @@ func (c *receiptChain) appendReceipt(r receipt) (string, error) {
 			if err := syncReceiptDir(filepath.Dir(path)); err != nil {
 				return err
 			}
+		}
+		if st, err := receiptStoreStamp(); err == nil {
+			c.diskInfo = st
+		} else {
+			c.diskInfo = nil
 		}
 		// The line is durable now: advance before the sidecar steps, or a later
 		// failure reuses this seq and breaks every later append.

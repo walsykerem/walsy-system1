@@ -91,6 +91,23 @@ func TestOldContentOnDisk(t *testing.T) {
 	if v := diffSecurityCheck(p, oldContentOnDisk(p), ""); v.Code != "diff-wipe" {
 		t.Fatalf("emptying write on real file = %+v want diff-wipe", v)
 	}
+	t.Run("symlink", func(t *testing.T) {
+		target := filepath.Join(dir, "target.txt")
+		if err := os.WriteFile(target, []byte("keep\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(dir, "link.txt")
+		if err := os.Symlink(target, link); err != nil {
+			t.Skipf("symlink unsupported: %v", err)
+		}
+		got := oldContentOnDisk(link)
+		if got != "keep\n" {
+			t.Fatalf("symlink = %q want target bytes", got)
+		}
+		if v := diffSecurityCheck(link, got, ""); v.Code != "diff-wipe" {
+			t.Fatalf("emptying write on symlink = %+v want diff-wipe", v)
+		}
+	})
 	// The path comes from tool arguments, so it can name a FIFO or a huge file.
 	// Neither may stall the gate or read past the cap into memory.
 	t.Run("bounds", func(t *testing.T) {
@@ -129,6 +146,9 @@ func TestArgsDestructiveCheck(t *testing.T) {
 		`{"command":"dd if=/dev/zero of=/dev/sda"}`,
 		`{"command":"shred -u secrets.txt"}`,
 		`{"command":"truncate -s 0 data.db"}`,
+		`{"command":"rm -r -f /tmp/x"}`,
+		`{"command":"rm -f -r /tmp/x"}`,
+		`{"command":"dd if=/dev/zero of=/dev/sda bs=1M"}`,
 		// Array-shaped argv: the words carry no shell whitespace between them,
 		// so the raw bytes never contain "rm -rf" and the decoded pass must
 		// join them before the shape scan runs.

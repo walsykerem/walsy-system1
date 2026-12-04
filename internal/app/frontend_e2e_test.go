@@ -632,7 +632,7 @@ func TestE2EFrontendSheetBackgroundInert(t *testing.T) {
 		t.Fatal("setBackgroundInert helper missing")
 	}
 	for _, want := range []string{
-		`querySelectorAll('header.topbar, main.grid > *')`,
+		`querySelectorAll('header.topbar, main.grid > *, .toasts')`,
 		`closest('.sheet-backdrop')`,
 		`setAttribute('inert', '')`,
 		`removeAttribute('inert')`,
@@ -640,6 +640,13 @@ func TestE2EFrontendSheetBackgroundInert(t *testing.T) {
 		if !strings.Contains(fn, want) {
 			t.Errorf("setBackgroundInert missing %q", want)
 		}
+	}
+	cold := strings.Index(home, "setBackgroundInert(t);")
+	if cold < 0 {
+		t.Fatal("home has no cold-load inert call")
+	}
+	if !strings.Contains(home[cold:cold+240], "c.focus({ preventScroll: true })") {
+		t.Error("cold-loaded sheet does not focus its close button")
 	}
 }
 

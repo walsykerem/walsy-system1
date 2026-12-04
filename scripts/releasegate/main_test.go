@@ -110,7 +110,7 @@ func writeEvidence(t *testing.T, root string) {
 	// Every cited file carries the anchors and the shape checkEvidence
 	// requires, so a fixture is a plausible transcript rather than a stub.
 	bodies := []string{
-		transcript.String() + "AGGREGATE 0.9000 mean over 24 claims\nVERDICT COMPLETE 24/24\n",
+		transcript.String() + "AGGREGATE 0.9000 mean over 24 claims, min 0.9000, open 0\nVERDICT COMPLETE 24/24\n",
 		"== 1/10 gofmt ==\napp test functions: 0\nlrecon digest: " + fixtureDigest + "\nPASS 10/10\nEXIT=0\n",
 		"=== RUN   TestEveryDecisionPointSteers\n--- PASS: TestEveryDecisionPointSteers (0.12s)\nPASS\nok  \twalsy-system1\t0.513s\n",
 		"=== RUN   TestEveryDecisionPointLive\n--- PASS: TestEveryDecisionPointLive (10.02s)\nPASS\nok  \twalsy-system1\t10.430s\n",
@@ -505,7 +505,7 @@ func TestRunRejectsBadVerdictSchemaAndModel(t *testing.T) {
 func TestShippedEvidenceSatisfiesGate(t *testing.T) {
 	root, err := findRoot()
 	if err != nil {
-		t.Skipf("repo root not found: %v", err)
+		t.Fatalf("repo root not found: %v", err)
 	}
 	if err := checkEvidence(root); err != nil {
 		t.Fatalf("shipped evidence rejected: %v", err)

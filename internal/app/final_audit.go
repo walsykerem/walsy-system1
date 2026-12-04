@@ -214,6 +214,13 @@ func deniesWork(s string) bool {
 			return true
 		}
 	}
+	// Hyphenated negators are denials too: "un-verified" must not become
+	// evidence merely because verified sits on a word boundary after "-".
+	for _, w := range []string{"verified", "tested", "checked", "resolved", "reproduced", "proved", "validated", "measured", "confirmed", "fixed"} {
+		if strings.Contains(s, "-"+w) {
+			return true
+		}
+	}
 	return false
 }
 

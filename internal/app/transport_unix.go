@@ -27,6 +27,7 @@ func lockUnixSocket(path string) (*os.File, error) {
 		_ = f.Close()
 		return nil, fmt.Errorf("socket lock is not a regular file: %s", lockPath)
 	}
+	_ = f.Chmod(0600)
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		owner, _ := io.ReadAll(f)
 		_ = f.Close()
@@ -143,7 +144,10 @@ func serveUnix(l net.Listener, dial func() (net.Conn, error)) {
 		}
 		// Bound a silent client so a stalled frame cannot pin a slot forever.
 		// Same 30s budget as the HTTP path; each connection gets its own clock.
-		_ = c.SetDeadline(time.Now().Add(httpReadTimeout))
+		// SetReadDeadline leaves the write side free: the decision bridge
+		// refreshes reads per frame, so a shared write clock would silently cut
+		// off replies after 30s on a long-lived session.
+		_ = c.SetReadDeadline(time.Now().Add(httpReadTimeout))
 		handlers.Add(1)
 		go func() {
 			defer handlers.Done()

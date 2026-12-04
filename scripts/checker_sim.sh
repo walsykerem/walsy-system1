@@ -10,7 +10,7 @@ trap 'rm -rf "$tmp"' EXIT
 export TMPDIR="$tmp"
 export HOME="$tmp/home"
 mkdir -p "$HOME"
-export GOCACHE="${GOCACHE:-$tmp/gocache}"
+export GOCACHE="$tmp/gocache"
 export CGO_ENABLED=0
 
 pass=0
@@ -24,7 +24,7 @@ sk() { echo "SKIP $1"; skips=$((skips + 1)); }
 # fix8). The floor catches mass deletion, not small edits.
 # Count the repo's own sources, not `go test -list ./...`: that output silently
 # shrinks to the packages that happen to compile (24 vs 516 under contention).
-n="$(grep -h '^func Test' internal/app/*_test.go | wc -l | tr -d ' ')"
+n="$(grep -h '^func Test' internal/app/*_test.go 2>/dev/null | wc -l | tr -d ' ')" || n=0
 if [ "$n" -ge 758 ]; then ok "tests>=758 ($n)"; else no "tests>=758 ($n)"; fi
 
 # 2. Cache dir wiped on both stdin transports, persistent state untouched.

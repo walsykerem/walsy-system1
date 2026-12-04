@@ -20,7 +20,7 @@
       <a class="topbar-link" href="#logs">LOGS</a>
     </nav>
   </header>
-  {{if .DecisionReadOnly}}<p class="mode-banner sr-only" role="status">KARAR YUZEYI SALT-OKUNUR / {{.SOMode}} / READ-ONLY DECISION SURFACE (dashboard mutations enabled)</p>{{end}}
+  {{if .DecisionReadOnly}}<p class="mode-banner sr-only" role="status">READ-ONLY DECISION SURFACE / {{.SOMode}} (dashboard mutations enabled)</p>{{end}}
   <p class="so-status sr-only" aria-label="walsy-system1 read-only status">
     <span class="denial-alarm" role="status">SO -32001 DENIAL ALARM (armed)</span>
     <span class="so-health" data-mode="{{.SOMode}}">SO HEALTH: {{.SOMode}} / DEGRADED MONITORED</span>
@@ -251,14 +251,6 @@
           <input type="hidden" name="target" value="linux/arm64">
           <button class="btn" type="submit">LINUX/ARM64</button>
         </form>
-        <form method="post" action="/ui/build-target">
-          <input type="hidden" name="target" value="windows/amd64">
-          <button class="btn" type="submit">WINDOWS/AMD64</button>
-        </form>
-        <form method="post" action="/ui/build-target">
-          <input type="hidden" name="target" value="windows/arm64">
-          <button class="btn" type="submit">WINDOWS/ARM64</button>
-        </form>
       </div>
       <form method="post" action="/ui/build-target">
         <input type="hidden" name="target" value="native">
@@ -334,7 +326,7 @@
     // stays in the dialog; closing the sheet restores normal tab order.
     function setBackgroundInert(open) {
       var keep = open && open.closest('.sheet-backdrop');
-      document.querySelectorAll('header.topbar, main.grid > *').forEach(function (el) {
+      document.querySelectorAll('header.topbar, main.grid > *, .toasts').forEach(function (el) {
         if (keep && el !== keep && !keep.contains(el) && !el.contains(keep)) {
           el.setAttribute('inert', '');
         } else {
@@ -405,6 +397,10 @@
     var t = location.hash && document.getElementById(decodeURIComponent(location.hash.slice(1)));
     if (t) loadSheetFrame(t);
     setBackgroundInert(t);
+    if (t) {
+      var c = t.querySelector('.sheet-close');
+      if (c) c.focus({ preventScroll: true });
+    }
     // Back/forward can restore this document from the browser's bfcache with
     // the lists it had before the last write; no request is made, so no header
     // helps. A restore is the one case where a full reload is the cheap fix.
@@ -437,7 +433,7 @@
       if (btn) btn.addEventListener('click', function (e) {
         e.preventDefault(); e.stopPropagation(); t.remove();
       });
-      var ms = Number(t.getAttribute('data-toast-ms')) || 1500;
+      var ms = Number(t.getAttribute('data-toast-ms')) || 5000;
       setTimeout(function () { t.remove(); }, ms);
     }
     document.querySelectorAll('.toast').forEach(wireToast);
@@ -453,7 +449,7 @@
       var t = document.createElement('div');
       var kind = 'toast-';
       t.className = 'toast ' + kind + (ok ? 'ok' : 'error');
-      t.setAttribute('data-toast-ms', '1500');
+      t.setAttribute('data-toast-ms', '5000');
       var btn = document.createElement('button');
       btn.type = 'button'; btn.className = 'toast-close';
       btn.setAttribute('aria-label', 'Dismiss notification');

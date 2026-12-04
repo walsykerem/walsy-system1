@@ -773,3 +773,20 @@ func TestGrdEscapedSecretInArgs(t *testing.T) {
 	}
 	grdRunCases(t, cases)
 }
+
+// A refused write must not leave its path marked as touched: the guard that
+// licenses later writes runs only after the secret/diff/router refusals pass.
+func TestGrdRefusedWriteDoesNotPrimeGuard(t *testing.T) {
+	home := audCEnv(t)
+	d := newDecisionBridge()
+	p := filepath.Join(home, "secret.txt")
+	secret := `{"path":` + grdJSON(p) + `,"content":"` + grdFakeAWS + `"}`
+	wire, blocked := grdWire(t, d, 1, "write_file", secret)
+	if !blocked || !strings.Contains(wire, "keep the secret in the environment") {
+		t.Fatalf("secret write was not refused: blocked=%v wire=%s", blocked, wire)
+	}
+	wire, blocked = grdWire(t, d, 2, "write_file", `{"path":`+grdJSON(p)+`,"content":"ok"}`)
+	if !blocked || !strings.Contains(wire, "never touched") {
+		t.Fatalf("refused call primed the write guard: blocked=%v wire=%s", blocked, wire)
+	}
+}

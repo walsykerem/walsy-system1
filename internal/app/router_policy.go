@@ -212,6 +212,27 @@ func (b *routerBreaker) latencyMedian() time.Duration {
 	return samples[len(samples)/2]
 }
 
+// routerEvictLocked drops the oldest breaker not holding a probe lease.
+// shortcut: when every entry is halfOpen the table may hold cap+1 briefly,
+// rather than dropping the new record; upgrade when a strict cap is required.
+func routerEvictLocked() {
+	if len(routerState.breakers) < routerMaxBreakers {
+		return
+	}
+	oldest, oldestAt := "", time.Time{}
+	for k, v := range routerState.breakers {
+		if v.halfOpen {
+			continue
+		}
+		if oldest == "" || v.last.Before(oldestAt) {
+			oldest, oldestAt = k, v.last
+		}
+	}
+	if oldest != "" {
+		delete(routerState.breakers, oldest)
+	}
+}
+
 // routerRecord feeds the circuit breaker. Success closes the breaker. An
 // optional observed latency above the threshold opens it after a short run of
 // slow samples, without spending retry budget.
@@ -224,26 +245,12 @@ func routerRecord(tool string, ok bool, observed ...time.Duration) {
 		return
 	}
 	b, tracked := routerState.breakers[name]
-	// Bounded breaker table: tool names come from client frames, so a flood of
-	// distinct names must not grow the map (and the ring behind each entry)
-	// without limit. Past the cap the least recently touched entry is evicted,
-	// so a flood cannot permanently freeze the breaker for later tools.
-	if !tracked && len(routerState.breakers) >= routerMaxBreakers {
-		oldest, oldestAt := "", time.Time{}
-		for k, v := range routerState.breakers {
-			if v.halfOpen {
-				continue // an outstanding probe keeps its lease
-			}
-			if oldest == "" || v.last.Before(oldestAt) {
-				oldest, oldestAt = k, v.last
-			}
-		}
-		if oldest == "" {
-			return
-		}
-		delete(routerState.breakers, oldest)
-	}
 	now := time.Now()
+	ensureRoom := func() {
+		if !tracked && len(routerState.breakers) >= routerMaxBreakers {
+			routerEvictLocked()
+		}
+	}
 	if len(observed) > 0 && observed[0] > 0 {
 		// A fast answer supersedes stale slow samples before they can reopen
 		// the circuit; otherwise a recovered candidate stays marked dead
@@ -270,6 +277,7 @@ func routerRecord(tool string, ok bool, observed ...time.Duration) {
 		if !b.halfOpen && b.slowStreak >= routerState.threshold {
 			b.failures = routerState.threshold
 			b.last, b.halfOpen = now, false
+			ensureRoom()
 			routerState.breakers[name] = b
 			return
 		}
@@ -282,6 +290,7 @@ func routerRecord(tool string, ok bool, observed ...time.Duration) {
 		} else {
 			// Keep b.last: it is also the latency circuit's open time.
 			b.failures, b.halfOpen = 0, false
+			ensureRoom()
 			routerState.breakers[name] = b
 		}
 		return
@@ -297,6 +306,7 @@ func routerRecord(tool string, ok bool, observed ...time.Duration) {
 	}
 	b.last = now
 	b.halfOpen = false
+	ensureRoom()
 	routerState.breakers[name] = b
 }
 

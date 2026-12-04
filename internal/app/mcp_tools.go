@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 )
@@ -27,7 +28,10 @@ func runToolsServer(in io.Reader, out io.Writer) {
 	br := bufio.NewReader(in)
 	enc := json.NewEncoder(out)
 	d := newDecisionBridge()
-	// shortcut: full cache resets at 1024 keys; raise when sessions outlive that.
+	// shortcut: replay cache covers only the idempotent system1_decide tool;
+	// dynamic status/audit replies stay live. A transient first reply is
+	// replayed too, so a retry never reapplies the same client id. Full
+	// reset at 1024 keys.
 	const replayMax = 1024
 	replies := make(map[string]map[string]any, replayMax)
 	serve := func(line []byte) {
@@ -42,8 +46,8 @@ func runToolsServer(in io.Reader, out io.Writer) {
 			return
 		}
 		idemKey := ""
-		if req.Method == "tools/call" {
-			idemKey = string(req.ID) + "\x00" + string(req.Params)
+		if req.Method == "tools/call" && replayableTool(req.Params) {
+			idemKey = string(req.ID) + "\x00" + strconv.FormatUint(d.pin.generation(), 10) + "\x00" + string(req.Params)
 			if cached, ok := replies[idemKey]; ok {
 				_ = enc.Encode(cached)
 				return
@@ -73,6 +77,15 @@ func runToolsServer(in io.Reader, out io.Writer) {
 			return
 		}
 	}
+}
+
+// replayableTool names the only tool whose repeated frame must reuse its first
+// reply; other tools read live state and must not return a cached answer.
+func replayableTool(params json.RawMessage) bool {
+	var call struct {
+		Name string `json:"name"`
+	}
+	return json.Unmarshal(params, &call) == nil && call.Name == "system1_decide"
 }
 
 // toolsGateFrame lifts the declared system1_decide inputs out of arguments so

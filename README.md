@@ -17,8 +17,9 @@ With `-transport http` and an empty `-listen`, the port comes from the
 (`127.0.0.1:0`); the chosen address is reported in the existing stderr metric.
 
 The dashboard's BUILD TARGET panel cross-compiles a static `CGO_ENABLED=0`
-binary for darwin/arm64, darwin/amd64, linux/amd64, linux/arm64, windows/amd64
-or windows/arm64 into `dist/`. Until a target is saved, it uses this machine's
+binary for darwin/arm64, darwin/amd64, linux/amd64 or linux/arm64 into `dist/`.
+Windows targets are not offered: the receipt and guard paths use unix-only
+syscalls. Until a target is saved, it uses this machine's
 OS/architecture (native). MCP wiring is unchanged: the client launches this
 binary directly, so the correct binary for that machine must be installed.
 

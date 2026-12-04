@@ -323,7 +323,9 @@ func TestRtrBreakerRace(t *testing.T) {
 	})
 }
 
-// Mixed-health ordering: dead candidates are demoted, live ones rank by score.
+// Helper-level mixed-health ordering: dead candidates are demoted and live
+// ones rank by score. Live combo failover uses probeComboStep's breaker skip
+// plus comboOrder's cost/weight order; this helper is not on that path.
 func TestRtrRouteOrderMixedHealth(t *testing.T) {
 	rtr_setup(t)
 	t.Setenv("WALSY_ROUTER_BREAKER_THRESHOLD", "2")

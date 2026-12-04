@@ -13,11 +13,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/signal"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 )
 
@@ -1183,8 +1181,10 @@ func serveDashboardContext(ctx context.Context, ln net.Listener) error {
 
 // startDashboardWithMCP serves the dashboard next to an MCP transport, so the
 // system comes up with the MCP server and goes down with it. Port "0" lets the
-// OS pick a free loopback port; a busy explicit port is not fatal.
-func startDashboardWithMCP(port string) {
+// OS pick a free loopback port; a busy explicit port is not fatal. The caller
+// owns the lifecycle context: a signal handler here would swallow SIGTERM for
+// every transport that has no handler of its own.
+func startDashboardWithMCP(ctx context.Context, port string) {
 	port = strings.TrimPrefix(port, ":")
 	if port == "" {
 		port = "0"
@@ -1197,9 +1197,7 @@ func startDashboardWithMCP(port string) {
 	addr := ln.Addr().String()
 	mcpDashboardAddr.Store(addr)
 	emitMetric(metric{Seq: 1, PID: os.Getpid(), Decision: "passthrough", Reason: "shadow", Passthrough: true, ListenAddr: addr})
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	go func() {
-		defer stop()
 		if err := serveDashboardContext(ctx, ln); err != nil && err != http.ErrServerClosed {
 			fmt.Fprintln(os.Stderr, "dashboard:", err)
 		}

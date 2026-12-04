@@ -62,3 +62,26 @@ func TestNotifyEOFClosesOnceUnderRace(t *testing.T) {
 		t.Fatal("gone not closed after EOF")
 	}
 }
+
+// Upstream EOF must end the relay even while client stdin stays open; otherwise
+// runStdio waits forever on a dead upstream.
+func TestRelayStdioReturnsOnUpstreamEOF(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	clientIn, clientWriter := io.Pipe()
+	defer clientWriter.Close()
+	upstreamReader, upstreamWriter := io.Pipe()
+	var clientOut, upstreamIn bytes.Buffer
+	returned := make(chan struct{})
+	go func() {
+		relayStdio(clientIn, &clientOut, &upstreamIn, upstreamReader)
+		close(returned)
+	}()
+	if err := upstreamWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-returned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("relay did not return after upstream EOF")
+	}
+}

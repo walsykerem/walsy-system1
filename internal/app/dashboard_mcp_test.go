@@ -1,10 +1,15 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -13,18 +18,18 @@ import (
 // port that is already served must not take the MCP server down with it.
 func TestMCPDashboardComesUpWithTheTransport(t *testing.T) {
 	port := freeLoopbackPort(t)
-	startDashboardWithMCP(port)
+	startDashboardWithMCP(context.Background(), port)
 	waitForDashboard(t, port)
 
 	// A second start on the same port is a no-op: the first keeps serving.
-	startDashboardWithMCP(port)
+	startDashboardWithMCP(context.Background(), port)
 	waitForDashboard(t, port)
 }
 
 // Port 0 lets the OS pick a free loopback port; system1_status reports it so
 // the client can find the dashboard even with no fixed port.
 func TestMCPDashboardReportsChosenFreePort(t *testing.T) {
-	startDashboardWithMCP("0")
+	startDashboardWithMCP(context.Background(), "0")
 	addr, ok := mcpDashboardAddr.Load().(string)
 	if !ok || addr == "" || strings.HasSuffix(addr, ":0") {
 		t.Fatalf("chosen dashboard addr = %q", addr)
@@ -78,4 +83,64 @@ func waitForDashboard(t *testing.T, port string) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("dashboard did not answer on 127.0.0.1:%s", port)
+}
+
+// A dashboard alongside a non-stdio transport must not own the process signal
+// handlers: SIGTERM has to kill the whole process, not only the dashboard.
+func TestDashboardDoesNotSwallowSignalForOtherTransports(t *testing.T) {
+	if os.Getenv("WALSY_DASH_SIGNAL_CHILD") == "1" {
+		ln, err := net.Listen("tcp", "127.0.0.1:"+os.Getenv("WALSY_DASH_SIGNAL_MCP_PORT"))
+		if err != nil {
+			os.Exit(2)
+		}
+		defer ln.Close()
+		startDashboardWithMCP(context.Background(), os.Getenv("WALSY_DASH_SIGNAL_DASH_PORT"))
+		if err := os.WriteFile(os.Getenv("WALSY_DASH_SIGNAL_READY"), []byte("ready"), 0600); err != nil {
+			os.Exit(3)
+		}
+		select {}
+	}
+
+	dashPort := freeLoopbackPort(t)
+	mcpPort := freeLoopbackPort(t)
+	ready := filepath.Join(t.TempDir(), "ready")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestDashboardDoesNotSwallowSignalForOtherTransports$")
+	cmd.Env = append(os.Environ(),
+		"WALSY_DASH_SIGNAL_CHILD=1",
+		"WALSY_DASH_SIGNAL_DASH_PORT="+dashPort,
+		"WALSY_DASH_SIGNAL_MCP_PORT="+mcpPort,
+		"WALSY_DASH_SIGNAL_READY="+ready,
+	)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("signal child did not become ready")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("SIGTERM left the transport listener alive")
+	}
+	conn, err := net.DialTimeout("tcp", "127.0.0.1:"+mcpPort, 200*time.Millisecond)
+	if err == nil {
+		conn.Close()
+		t.Fatal("listener still bound after child exit")
+	}
 }

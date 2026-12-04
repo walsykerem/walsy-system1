@@ -972,10 +972,6 @@ func (d *decisionBridge) enforcingGate(request []byte) ([]byte, bool) {
 		return block("blocked: decision unavailable (so-unpinned-oracle)")
 	}
 	if f.Method == "tools/call" {
-		if reason, blocked := d.guard.check(tool, toolArgs(f.Params)); blocked {
-			routerAudit("writeguard", "tool", tool, "reason", reason)
-			return block("blocked: " + reason)
-		}
 		args := toolArgs(f.Params)
 		// The raw-args scan always runs, so metadata alongside a file body
 		// (e.g. api_key next to content) cannot escape the diff-only path, and a
@@ -998,6 +994,14 @@ func (d *decisionBridge) enforcingGate(request []byte) ([]byte, bool) {
 		"allow", strconv.FormatBool(allowed))
 	if soMode() == "enforcing" && !allowed {
 		return block("blocked: tool denied by router policy")
+	}
+	// Only a call that passed every refusal may license a later write. Checking
+	// earlier let a refused call record a path as touched.
+	if f.Method == "tools/call" {
+		if reason, blocked := d.guard.check(tool, toolArgs(f.Params)); blocked {
+			routerAudit("writeguard", "tool", tool, "reason", reason)
+			return block("blocked: " + reason)
+		}
 	}
 	// No SO latency charge: askSOQ keeps its own attempt counter, and charging
 	// the tool-call retry budget for oracle slowness refused the next call.
@@ -1027,7 +1031,7 @@ func (d *decisionBridge) enforcingGate(request []byte) ([]byte, bool) {
 	}
 	// Spend only after the decision and any enforcing refusal: an admitted or
 	// steered tool call is the budget boundary, not every policy check.
-	if f.Method == "tools/call" && tool != "" {
+	if f.Method == "tools/call" {
 		if _, max, spent := routerBudgetSpend(); !spent {
 			routerAudit("budget", "tool", tool, "budget", "exhausted",
 				"count", strconv.Itoa(max))
@@ -1147,10 +1151,9 @@ func scrubbedMirror(request []byte) []byte {
 }
 
 func mirrorCanary(mirrorURL string, request []byte) {
+	// Caller holds soConfigMu.RLock; taking it again deadlocks behind a writer.
 	body := scrubbedMirror(request)
 	go func() {
-		soConfigMu.RLock()
-		defer soConfigMu.RUnlock()
 		req, err := http.NewRequest(http.MethodPost, mirrorURL, bytes.NewReader(body))
 		if err != nil {
 			return
@@ -1199,10 +1202,32 @@ func idleReadDeadline(r io.Reader) (time.Time, bool) {
 	if _, ok := r.(*os.File); ok {
 		return time.Time{}, false
 	}
-	if _, ok := r.(interface{ SetDeadline(time.Time) error }); !ok {
+	if !readDeadlineCapable(r) {
 		return time.Time{}, false
 	}
 	return time.Now().Add(httpReadTimeout), true
+}
+
+// readDeadlineCapable accepts interval-capable reads: SetReadDeadline is enough
+// on its own, SetDeadline remains the fallback for net.Conn-style readers.
+func readDeadlineCapable(r io.Reader) bool {
+	switch r.(type) {
+	case interface{ SetReadDeadline(time.Time) error }, interface{ SetDeadline(time.Time) error }:
+		return true
+	}
+	return false
+}
+
+// armReadDeadline prefers the read-only setter so arming a socket never trims
+// the write side of the same connection.
+func armReadDeadline(r io.Reader, d time.Time) {
+	if c, ok := r.(interface{ SetReadDeadline(time.Time) error }); ok {
+		_ = c.SetReadDeadline(d)
+		return
+	}
+	if c, ok := r.(interface{ SetDeadline(time.Time) error }); ok {
+		_ = c.SetDeadline(d)
+	}
 }
 
 // bridgeStdio is the fail-safe stdio interceptor. Advisory client frames are
@@ -1210,11 +1235,32 @@ func idleReadDeadline(r io.Reader) (time.Time, bool) {
 // gated first. Initialize results get the MCP marker added.
 func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, upstreamOut io.Reader) {
 	d := newDecisionBridge()
-	// clientOut has two writers: the enforcing block reply (client-reader
-	// goroutine) and the forwarded upstream frame (main goroutine). Interleaved
-	// writes larger than PIPE_BUF would corrupt the JSON-RPC framing, so both
-	// writes are serialized.
-	var outMu sync.Mutex
+	// One goroutine owns clientOut: enforcing refusals and upstream replies
+	// both go through clientReplies, so no writes interleave after an EOF
+	// abandons a stdin-blocked reader.
+	clientReplies := make(chan []byte, 64)
+	stopWriting := make(chan struct{})
+	writerDone := make(chan struct{})
+	go func() {
+		defer close(writerDone)
+		for {
+			select {
+			case resp := <-clientReplies:
+				_, _ = clientOut.Write(resp)
+			case <-stopWriting:
+				for {
+					select {
+					case resp := <-clientReplies:
+						_, _ = clientOut.Write(resp)
+					default:
+						return
+					}
+				}
+			}
+		}
+	}()
+	abandon := make(chan struct{})
+	ready := make(chan struct{}, 1)
 	// Advisory decision work runs on one worker off the read loop, so a slow
 	// SO call never stalls the frames behind it. Enforcing gating stays inline
 	// because a refusal must be answered before the frame is forwarded.
@@ -1235,29 +1281,44 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer close(advCh) // this goroutine is the only sender
 		br := bufio.NewReader(clientIn)
+	readLoop:
 		for {
+			select {
+			case <-abandon:
+				break readLoop
+			default:
+			}
 			// Refresh per frame so a long-lived socket session with traffic is
 			// never cut at t+30s; stdio gets no deadline at all (long idle).
-			if c, ok := clientIn.(interface{ SetDeadline(time.Time) error }); ok {
-				if deadline, arm := idleReadDeadline(clientIn); arm {
-					_ = c.SetDeadline(deadline)
-				}
+			if deadline, arm := idleReadDeadline(clientIn); arm {
+				armReadDeadline(clientIn, deadline)
 			}
 			frame, err := readFrame(br)
 			if len(frame) > 0 {
 				relayLog("client", frame)
+				select {
+				case ready <- struct{}{}:
+				default:
+				}
 				enforcing := soMode() == "enforcing"
 				if enforcing {
 					soConfigMu.RLock()
 					resp, blocked := d.enforcingGate(frame)
 					soConfigMu.RUnlock()
 					if blocked {
-						outMu.Lock()
-						_, _ = clientOut.Write(resp)
-						outMu.Unlock()
+						select {
+						case clientReplies <- resp:
+						default: // queue first so an EOF abandon cannot drop it
+							select {
+							case clientReplies <- resp:
+							case <-abandon:
+								break readLoop
+							}
+						}
 						if err != nil {
-							break
+							break readLoop
 						}
 						continue
 					}
@@ -1272,7 +1333,7 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 				}
 			}
 			if err != nil {
-				break
+				break readLoop
 			}
 		}
 		halfCloseWriter(upstreamIn)
@@ -1281,10 +1342,8 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 	for {
 		// Mirror the client read loop: a silent socket must not hold one of the
 		// 64 unix-transport slots forever; a stdio session stays exempt.
-		if c, ok := upstreamOut.(interface{ SetDeadline(time.Time) error }); ok {
-			if deadline, arm := idleReadDeadline(upstreamOut); arm {
-				_ = c.SetDeadline(deadline)
-			}
+		if deadline, arm := idleReadDeadline(upstreamOut); arm {
+			armReadDeadline(upstreamOut, deadline)
 		}
 		frame, err := readFrame(br)
 		if len(frame) > 0 {
@@ -1294,17 +1353,39 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 			out := d.inspectServer(frame)
 			d.inspectServerResponse(out, enforcing)
 			soConfigMu.RUnlock()
-			outMu.Lock()
-			_, _ = clientOut.Write(out)
-			outMu.Unlock()
+			clientReplies <- out
 		}
 		if err != nil {
 			break
 		}
 	}
-	<-done // don't return until client frames are fully forwarded
-	close(advCh)
-	<-advDone
+	// shortcut: a caller-owned stdin can stay open after its upstream dies.
+	// Wait for a finite reader to drain; for a stream, every frame it has
+	// already read resets a short quiet window, then abandon. The writer
+	// goroutine owns clientOut, so an abandoned reader cannot race it.
+	if _, finite := clientIn.(interface{ Len() int }); finite {
+		<-done
+	} else {
+	waitClient:
+		for {
+			select {
+			case <-done:
+				break waitClient
+			case <-ready:
+				continue
+			case <-time.After(100 * time.Millisecond):
+				break waitClient
+			}
+		}
+	}
+	close(abandon)
+	close(stopWriting)
+	<-writerDone
+	select {
+	case <-done: // advCh closed by the same goroutine before done
+		<-advDone
+	default: // a stream reader may still be blocked on caller-owned stdin
+	}
 }
 
 func (d *decisionBridge) inspectClient(frame []byte) {

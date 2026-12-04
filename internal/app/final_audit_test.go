@@ -19,6 +19,7 @@ func TestFinalAudit(t *testing.T) {
 		{"verified risk", `{"risk":["api timeout"],"done":["verified api timeout"]}`, true},
 		{"risk with evidence verb", `{"risk":["api timeout"],"done":["reproduced and confirmed api timeout"]}`, true},
 		{"risk still open", `{"risk":["api timeout"],"done":["verified api timeout still open"]}`, false},
+		{"hyphenated denial is not evidence", `{"risk":["api timeout"],"done":["un-verified api timeout"]}`, false},
 		{"risk unresolved", `{"risk":["key leak"],"done":["confirmed key leak, unresolved"]}`, false},
 		{"risk no conclusion", `{"risk":["api timeout"],"done":["checked api timeout, no conclusion"]}`, false},
 		{"unreadable fails closed", `not json`, false},

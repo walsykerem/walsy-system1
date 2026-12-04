@@ -267,6 +267,25 @@ func TestW29_FA10BudgetAdmission(t *testing.T) {
 		}
 	})
 
+	t.Run("nameless_tools_call_spends", func(t *testing.T) {
+		w29_base(t)
+		t.Setenv("WALSY_ROUTER_RETRY_BUDGET", "1")
+		w29_stub(t, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, w29_validSO)
+		})
+		nameless := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{` + explicitCaps + `}}`)
+		d := newDecisionBridge()
+		if _, blocked := d.enforcingGate(nameless); blocked {
+			t.Fatal("nameless tools/call was blocked on first spend")
+		}
+		if left := routerBudgetLeft(); left != 0 {
+			t.Fatalf("budget after nameless call = %d, want 0", left)
+		}
+		resp, blocked := d.enforcingGate(nameless)
+		if !blocked || !strings.Contains(string(resp), "router tool budget spent") {
+			t.Fatalf("second nameless call resp=%q blocked=%v", resp, blocked)
+		}
+	})
 	t.Run("denied_frame_does_not_spend", func(t *testing.T) {
 		w29_base(t)
 		t.Setenv("WALSY_ROUTER_RETRY_BUDGET", "2")

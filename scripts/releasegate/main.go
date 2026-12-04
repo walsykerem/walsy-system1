@@ -47,8 +47,10 @@ type soResponse struct {
 	ID             string              `json:"id"`
 }
 
+const minClaimConfidence = 0.8
+
 func main() {
-	thr := flag.Float64("so-final-complete", 0.8, "minimum System One confidence")
+	thr := flag.Float64("so-final-complete", minClaimConfidence, "minimum System One confidence")
 	flag.Parse()
 	if err := run(*thr); err != nil {
 		fmt.Fprintln(os.Stderr, "release gate failed:", err)
@@ -153,6 +155,10 @@ func finalgateShape(root, body string) error {
 		if got[m[1]] {
 			return fmt.Errorf("evidence FINALGATE-R9.txt records claim K%s twice", m[1])
 		}
+		score, err := strconv.ParseFloat(m[2], 64)
+		if err != nil || score < minClaimConfidence {
+			return fmt.Errorf("evidence FINALGATE-R9.txt claim K%s confidence %s is below %v", m[1], m[2], minClaimConfidence)
+		}
 		got[m[1]] = true
 	}
 	for _, id := range want {
@@ -169,6 +175,13 @@ func finalgateShape(root, body string) error {
 	}
 	if v[1] != v[2] || v[1] != strconv.Itoa(len(want)) {
 		return fmt.Errorf("evidence FINALGATE-R9.txt verdict %s/%s does not close %d claims", v[1], v[2], len(want))
+	}
+	a := recordedAggregate.FindStringSubmatch(body)
+	if a == nil {
+		return errors.New("evidence FINALGATE-R9.txt lacks an AGGREGATE ... open n line")
+	}
+	if a[1] != "0" {
+		return fmt.Errorf("evidence FINALGATE-R9.txt records %s open claims", a[1])
 	}
 	return nil
 }
@@ -215,15 +228,16 @@ var evidenceAnchors = map[string][]string{
 }
 
 var (
-	recordedTests   = regexp.MustCompile(`(?m)^app test functions: ([0-9]+)$`)
-	recordedDigest  = regexp.MustCompile(`(?m)^lrecon digest: ([0-9a-f]{64})$`)
-	recordedExit    = regexp.MustCompile(`(?m)^EXIT=[0-9]+$`)
-	recordedPass    = regexp.MustCompile(`(?m)^PASS (?:10|([0-9]))/10(?:, skipped: ([0-9 ]+))?$`)
-	recordedSkip    = regexp.MustCompile(`(?m)^SKIP ([0-9]+)/10:`)
-	recordedClaim   = regexp.MustCompile(`(?m)^K([0-9]+)\s+done\s+([0-9]\.[0-9]{4})$`)
-	recordedVerdict = regexp.MustCompile(`(?m)^VERDICT COMPLETE ([0-9]+)/([0-9]+)$`)
-	recordedOK      = regexp.MustCompile(`(?m)^ok\s+\S+\s+\S+$`)
-	claimID         = regexp.MustCompile(`(?m)^\t\{"K([0-9]+)",`)
+	recordedTests     = regexp.MustCompile(`(?m)^app test functions: ([0-9]+)$`)
+	recordedDigest    = regexp.MustCompile(`(?m)^lrecon digest: ([0-9a-f]{64})$`)
+	recordedExit      = regexp.MustCompile(`(?m)^EXIT=[0-9]+$`)
+	recordedPass      = regexp.MustCompile(`(?m)^PASS (?:10|([0-9]))/10(?:, skipped: ([0-9 ]+))?$`)
+	recordedSkip      = regexp.MustCompile(`(?m)^SKIP ([0-9]+)/10:`)
+	recordedClaim     = regexp.MustCompile(`(?m)^K([0-9]+)\s+done\s+([0-9]\.[0-9]{4})$`)
+	recordedVerdict   = regexp.MustCompile(`(?m)^VERDICT COMPLETE ([0-9]+)/([0-9]+)$`)
+	recordedAggregate = regexp.MustCompile(`(?m)^AGGREGATE .* open ([0-9]+)$`)
+	recordedOK        = regexp.MustCompile(`(?m)^ok\s+\S+\s+\S+$`)
+	claimID           = regexp.MustCompile(`(?m)^\t\{"K([0-9]+)",`)
 )
 
 // transcriptVerdict checks the lines verify.sh prints about itself: the last

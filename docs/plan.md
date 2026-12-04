@@ -4,7 +4,7 @@
 
 > Bu liste planın tamamının özetidir. Uygulamada **hiçbir madde atlanmaz**; her madde aşağıda bir bölümde ayrıntılı. `SKIP` maddeleri bilinçli olarak yapılmaz — geri gelmez.
 >
-> Tarihsel not: bu plandaki `SYSTEMONE_ROUTE_URL`, `NINE_ROUTER_LOG` ve "config dosyasi yok" ifadeleri tasarim zamanina aittir. Uygulanan kodda (`internal/app/gate.go:58`, `internal/app/state.go:660-704`) SO endpoint'i `WALSY_SO_ENDPOINT` / `WALSY_SO_ENDPOINTS` secer; mod `WALSY_SO_MODE` ya da `~/.walsy-system1/config.txt` icindeki `so_mode` ile secilir; audit log `~/.walsy-system1/audit.jsonl` dosyasindadir.
+> Tarihsel not: bu plandaki `SYSTEMONE_ROUTE_URL`, `NINE_ROUTER_LOG` ve "config dosyasi yok" ifadeleri tasarim zamanina aittir. Uygulanan kodda (`internal/app/gate.go:56-106`, `internal/app/state.go:666-697`) SO endpoint'i `WALSY_SO_ENDPOINT` / `WALSY_SO_ENDPOINTS` secer; mod `WALSY_SO_MODE` ya da `~/.walsy-system1/config.txt` icindeki `so_mode` ile secilir; audit log `~/.walsy-system1/audit.jsonl` dosyasindadir.
 
 **A. Çekirdek / mimari (§0, §1d)**
 1. Tek statik Go binary: `CGO_ENABLED=0`, stdlib only, harici dep yok. Config dosyası yok → `os.Getenv("SYSTEMONE_ROUTE_URL")`, `os.Getenv("NINE_ROUTER_LOG")`. Dağıtım `go install`/brew/tek indirme; client'a özel kod yok, sadece adres değişir.

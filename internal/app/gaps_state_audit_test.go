@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"unicode/utf8"
 )
@@ -221,6 +222,30 @@ func TestGapStateKeyListRefusalsAndSlots(t *testing.T) {
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("cleared key file still exists: %v", err)
 	}
+	t.Run("concurrent_adds", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		const cname = "Concurrent Provider"
+		errs := make(chan error, 4)
+		var wg sync.WaitGroup
+		for i := 0; i < 4; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				errs <- addKey(cname, fmt.Sprintf("ck-%d", i))
+			}(i)
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Fatalf("concurrent add: %v", err)
+			}
+		}
+		keys, err := loadKeys(cname)
+		if err != nil || len(keys) != 4 {
+			t.Fatalf("keys after concurrent adds = %v (%v), want 4", keys, err)
+		}
+	})
 }
 
 // State writes are confined to the state dir and its 0700 keys dir.

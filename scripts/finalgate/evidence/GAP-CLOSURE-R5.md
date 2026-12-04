@@ -26,19 +26,19 @@ taken on them with the weakness stated here.
   (`a.go`), but a bare read never licenses a pathed write. Test
   `TestWriteGuardBareReadDoesNotLicensePathedWrite`; the earlier
   `TestWriteGuardMatchesRelativeToAbsolute` still passes. Claim K18 0.8286.
-- **G4** `internal/app/diff_guard.go:42` `destructiveCommand` matches `rm -rf`, `mkfs`,
+- **G4** `internal/app/diff_guard.go:45` `destructiveCommand` matches `rm -rf`, `mkfs`,
   `dd of=`, `shred`, `truncate -s 0` only on a command tool
   (`argsDestructiveCheck` :120, `argsGuardCheck` :129), so an ordinary write whose
   body merely mentions `rm` is not refused; the refusal is read back live from
   the audit log (`TRANSCRIPT.txt:20-21`, reason `diff-dangerous-command`). Test
   `TestArgsDestructiveCheck`. Claim K19 0.8211.
-- **G2** `internal/app/router_policy.go:138` `routerMaxRefills = 8`; `routerBudgetReset`
-  (:143) stops refilling once the counter reaches it, so looping `initialize`
+- **G2** `internal/app/router_policy.go:156` `routerMaxRefills = 8`; `routerBudgetReset`
+  (:161) stops refilling once the counter reaches it, so looping `initialize`
   cannot refill forever. Test `TestRouterBudgetRefillsAreBounded`. Claim K20 0.8798.
-- **G5** `internal/app/transport_unix.go:123` `unixMaxConns = 64` bounds concurrent served
-  connections (semaphore :129, `TestServeUnixConcurrencyCap`); `internal/app/decision_bridge.go:1157`
-  `maxStdioFrame` bounds one stdin frame via `readFrame` (:1165) returning
-  `errFrameTooLarge` (:1161, `TestToolsServerRejectsOversizedFrame`); `internal/app/transport_http.go:196`
+- **G5** `internal/app/transport_unix.go:124` `unixMaxConns = 64` bounds concurrent served
+  connections (semaphore :130, `TestServeUnixConcurrencyCap`); `internal/app/decision_bridge.go:1169`
+  `maxStdioFrame` bounds one stdin frame via `readFrame` (:1177) returning
+  `errFrameTooLarge` (:1173, `TestToolsServerRejectsOversizedFrame`); `internal/app/transport_http.go:196`
   `requestID` echoes the caller's id on an upstream failure instead of `id:null`
   (`TestRequestIDReadsFrameID`, `TestProxyHTTPFailureEchoesID`). Claims K21
   0.8404, K23 0.8106, K24 0.8916.

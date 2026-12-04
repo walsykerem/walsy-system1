@@ -409,6 +409,10 @@ func saveCombo(steps []stateStep) error {
 	return writeStateFile(filepath.Join(dir, "combo.txt"), []byte(b.String()))
 }
 
+// keyListMu serializes read-modify-write key edits; writeStateFile only makes
+// each individual write atomic.
+var keyListMu sync.Mutex
+
 func keyFilePath(name string) (string, error) {
 	dir, err := stateDir()
 	if err != nil {
@@ -419,6 +423,8 @@ func keyFilePath(name string) (string, error) {
 }
 
 func saveKey(name, key string) error {
+	keyListMu.Lock()
+	defer keyListMu.Unlock()
 	path, err := keyFilePath(name)
 	if err != nil {
 		return err
@@ -490,6 +496,8 @@ var (
 )
 
 func addKey(name, key string) error {
+	keyListMu.Lock()
+	defer keyListMu.Unlock()
 	if key == "" || !validKey(key) {
 		return fmt.Errorf("invalid key")
 	}
@@ -509,6 +517,8 @@ func addKey(name, key string) error {
 }
 
 func removeKeyAt(name string, index int) error {
+	keyListMu.Lock()
+	defer keyListMu.Unlock()
 	keys, err := loadKeys(name)
 	if err != nil {
 		return err

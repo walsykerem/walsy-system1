@@ -1,5 +1,5 @@
 === RUN   TestEveryDecisionPointSteers
-    registry_sweep_test.go:158: points: 3 local, 55 admitted, 52 refused, 55 low-conf steered, 52 low-confidence non-proceed still refused, 3 with no non-proceed label
---- PASS: TestEveryDecisionPointSteers (0.12s)
+    registry_sweep_test.go:165: points: 3 local, 55 admitted, 52 refused, 55 low-conf steered, 52 low-confidence non-proceed still refused, 3 with no non-proceed label
+--- PASS: TestEveryDecisionPointSteers (0.06s)
 PASS
-ok  	walsy-system1/internal/app	0.513s
+ok  	walsy-system1/internal/app	0.373s

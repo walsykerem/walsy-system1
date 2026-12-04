@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // diffVerdict is the local precheck over a proposed write. Refuse is final for
@@ -74,24 +76,63 @@ func oldContentOnDisk(path string) string {
 	if path == "" {
 		return ""
 	}
-	// The path comes from tool arguments and can be a FIFO or a device. O_NONBLOCK
-	// keeps a FIFO from stalling the gate, the fstat rejects every non-regular
-	// target, and the limit bounds the read before any large allocation.
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	st, err := os.Lstat(path)
 	if err != nil {
 		return ""
 	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil || !fi.Mode().IsRegular() {
+	if st.Mode()&os.ModeSymlink != 0 {
+		// A write through a symlink still edits the target. Resolve it so the
+		// wipe/deletion guards see the real old bytes; O_NOFOLLOW below pins
+		// the resolved target.
+		path, err = filepath.EvalSymlinks(path)
+		if err != nil {
+			return ""
+		}
+		st, err = os.Lstat(path)
+		if err != nil {
+			return ""
+		}
+	}
+	if !st.Mode().IsRegular() {
 		return ""
 	}
 	const max = 4 << 20
-	b, err := io.ReadAll(io.LimitReader(f, max+1))
-	if err != nil || len(b) > max {
+	// A slow device can block even the first read after fstat accepts it. Bound
+	// the whole open/stat/read, or a write call waits before the gate can answer.
+	type result struct {
+		b   []byte
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		// The path comes from tool arguments and can be a FIFO or a device.
+		// O_NONBLOCK keeps the open from stalling, O_NOFOLLOW pins the symlink
+		// target, and fstat rejects every non-regular target.
+		f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			ch <- result{err: err}
+			return
+		}
+		defer f.Close()
+		fi, err := f.Stat()
+		if err != nil || !fi.Mode().IsRegular() {
+			ch <- result{err: err}
+			return
+		}
+		b, err := io.ReadAll(io.LimitReader(f, max+1))
+		ch <- result{b: b, err: err}
+	}()
+	select {
+	case r := <-ch:
+		if r.err != nil || len(r.b) > max {
+			return ""
+		}
+		return string(r.b)
+	case <-time.After(2 * time.Second):
+		// Slow or pathological file: lose the wipe/deletion arms, never the
+		// secret arm, rather than hold the tool call hostage.
 		return ""
 	}
-	return string(b)
 }
 
 // argsSecretCheck covers a call that carries no file body to diff: a shell

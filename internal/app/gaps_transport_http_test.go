@@ -89,6 +89,7 @@ func TestGapTransportHTTPOriginPolicy(t *testing.T) {
 		{"https://localhost:8443", true},
 		{"http://[::1]:1234", true},
 		{"http://evil.example", false},
+		{"http://evil@127.0.0.1", false},
 		{"http://127.0.0.1.evil.example", false},
 		{"ftp://127.0.0.1", false},
 		{"://bad", false},

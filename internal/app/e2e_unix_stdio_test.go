@@ -345,6 +345,14 @@ func (c *uxs_trackConn) SetDeadline(t time.Time) error {
 	return c.Conn.SetDeadline(t)
 }
 
+// H1 arms only the read side, so the tracking wrapper must record that too.
+func (c *uxs_trackConn) SetReadDeadline(t time.Time) error {
+	c.mu.Lock()
+	c.deadline = t
+	c.mu.Unlock()
+	return c.Conn.SetReadDeadline(t)
+}
+
 // uxs_deadlineListener wraps Accept to record each conn.
 type uxs_deadlineListener struct {
 	net.Listener

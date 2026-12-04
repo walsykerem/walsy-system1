@@ -218,7 +218,8 @@ func comboModel(s ComboStep) string {
 }
 
 // comboOrder returns step indices sorted by ascending cost then descending
-// weight, stable for ties.
+// weight, stable for ties. Health is enforced by probeComboStep's breaker
+// skip, not by routerRouteOrder's score demotion.
 func comboOrder(steps []ComboStep) []int {
 	order := make([]int, len(steps))
 	for i := range order {

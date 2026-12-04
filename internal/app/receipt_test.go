@@ -351,3 +351,26 @@ func TestAppendReceiptAdvancesAfterPostWriteFailure(t *testing.T) {
 		t.Fatal("store must stay loadable after a post-write failure")
 	}
 }
+
+// A cached head must be discarded when another process appends to the store.
+func TestAppendReceiptDetectsExternalAppend(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	c := &receiptChain{}
+	if _, err := c.appendReceipt(receipt{Event: "decision", Decision: decPin}); err != nil {
+		t.Fatal(err)
+	}
+	other := loadReceiptChain()
+	if other == nil || other.seq != 1 {
+		t.Fatalf("external chain seq = %v, want 1", other)
+	}
+	if _, err := other.appendReceipt(receipt{Event: "decision", Decision: decPass}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.appendReceipt(receipt{Event: "decision", Decision: decPin}); err != nil {
+		t.Fatal(err)
+	}
+	got := loadReceiptChain()
+	if got == nil || got.seq != 3 {
+		t.Fatalf("chain seq = %v, want 3 after external append", got)
+	}
+}
