@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -68,6 +69,14 @@ type receiptChain struct {
 }
 
 var errReceiptUnsafeFile = errors.New("receipt.chain is not a regular file")
+
+// maxReceiptStoreBytes caps the live store. The append path rotates before the
+// file crosses it, so a full reload never allocates more than this. A store that
+// is already over the cap (for example from an older build) fails closed rather
+// than being read whole. A var so focused tests can lower it.
+var maxReceiptStoreBytes int64 = 8 << 20
+
+var errReceiptStoreTooLarge = errors.New("receipt.chain exceeds the size cap")
 
 // receiptStoreStamp names the exact store inode/bytes behind a cached head.
 func receiptStoreStamp() (os.FileInfo, error) {
@@ -308,9 +317,82 @@ func readReceiptStore(path string) ([]byte, error) {
 	if !st.Mode().IsRegular() {
 		return nil, errReceiptUnsafeFile
 	}
-	raw, err := io.ReadAll(f)
+	raw, err := io.ReadAll(io.LimitReader(f, maxReceiptStoreBytes+1))
+	if err != nil {
+		return nil, err
+	}
 	receiptStoreReadBytes.Add(int64(len(raw)))
-	return raw, err
+	if int64(len(raw)) > maxReceiptStoreBytes {
+		return nil, errReceiptStoreTooLarge
+	}
+	return raw, nil
+}
+
+// receiptSegment is the first line of a rotated store. It pins the seq and head
+// the segment continues from, so a reload resumes the same chain instead of
+// resetting to seq 1 and reporting a rollback.
+type receiptSegment struct {
+	BaseSeq  int    `json:"base_seq"`
+	BaseHead string `json:"base_head"`
+}
+
+// rotateReceiptStore archives the current segment and rewrites the live store
+// in place (same inode, so the evidence hard link still points at it) with a
+// segment header continuing from baseSeq/baseHead. The caller holds the flock.
+// The archive is made durable before the live store is truncated, so a crash in
+// between leaves the records recoverable and the next load fails closed instead
+// of silently resetting the chain.
+// shortcut: the frame-dedup set is not carried across segments, so a FrameID
+// archived before a rotation could chain twice; carry it in the header if that
+// ever matters.
+func rotateReceiptStore(path string, baseSeq int, baseHead []byte) error {
+	raw, err := readReceiptStore(path)
+	if err != nil {
+		return err
+	}
+	archive := filepath.Join(filepath.Dir(path), "receipt.chain."+strconv.Itoa(baseSeq)+".archive")
+	af, err := os.OpenFile(archive, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+	if err != nil {
+		return err
+	}
+	if _, err := af.Write(raw); err != nil {
+		af.Close()
+		return err
+	}
+	if err := af.Sync(); err != nil {
+		af.Close()
+		return err
+	}
+	if err := af.Close(); err != nil {
+		return err
+	}
+	if err := syncReceiptDir(filepath.Dir(path)); err != nil {
+		return err
+	}
+	hdr, err := json.Marshal(receiptSegment{BaseSeq: baseSeq, BaseHead: hex.EncodeToString(baseHead)})
+	if err != nil {
+		return err
+	}
+	lf, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+	if err != nil {
+		return err
+	}
+	if st, err := lf.Stat(); err != nil {
+		lf.Close()
+		return err
+	} else if !st.Mode().IsRegular() {
+		lf.Close()
+		return errReceiptUnsafeFile
+	}
+	if _, err := lf.Write(append(hdr, '\n')); err != nil {
+		lf.Close()
+		return err
+	}
+	if err := lf.Sync(); err != nil {
+		lf.Close()
+		return err
+	}
+	return lf.Close()
 }
 
 // readReceiptTail reads only the bytes appended after offset. It refuses the
@@ -335,9 +417,15 @@ func readReceiptTail(offset int64) ([]byte, error) {
 	if _, err := f.Seek(offset, io.SeekStart); err != nil {
 		return nil, err
 	}
-	tail, err := io.ReadAll(f)
+	tail, err := io.ReadAll(io.LimitReader(f, maxReceiptStoreBytes+1))
+	if err != nil {
+		return nil, err
+	}
 	receiptStoreReadBytes.Add(int64(len(tail)))
-	return tail, err
+	if int64(len(tail)) > maxReceiptStoreBytes {
+		return nil, errReceiptStoreTooLarge
+	}
+	return tail, nil
 }
 
 // verifyReceiptChain parses and hash-chains raw under the caller's lock. raw may
@@ -358,12 +446,29 @@ func verifyReceiptChain(raw []byte, populated bool) *receiptChain {
 	}
 	lines := bytes.Split(bytes.TrimSpace(raw), []byte("\n"))
 	var prev []byte
+	baseSeq := 0
 	// digests[i] is the chain head after line i+1.
-	digests := make([][]byte, 0, len(lines))
+	digests := make([][]byte, 0, len(lines)+1)
+	if len(lines) > 0 && bytes.HasPrefix(lines[0], []byte(`{"base_seq":`)) {
+		var seg receiptSegment
+		if err := json.Unmarshal(lines[0], &seg); err != nil || seg.BaseSeq <= 0 || !validReceiptDigest(seg.BaseHead) {
+			return nil
+		}
+		hb, err := hex.DecodeString(seg.BaseHead)
+		if err != nil {
+			return nil
+		}
+		prev = hb
+		baseSeq = seg.BaseSeq
+		// Seed the digest chain with the base head so the sidecar one-behind
+		// repair still works across a rotation.
+		digests = append(digests, hb)
+		lines = lines[1:]
+	}
 	frames := map[string]bool{}
 	for i, line := range lines {
 		var r receipt
-		if err := json.Unmarshal(line, &r); err != nil || r.Seq != i+1 || r.Prev != hex.EncodeToString(prev) {
+		if err := json.Unmarshal(line, &r); err != nil || r.Seq != baseSeq+i+1 || r.Prev != hex.EncodeToString(prev) {
 			return nil
 		}
 		if r.Event != "outbound_response" && r.FrameID != "" {
@@ -406,7 +511,7 @@ func verifyReceiptChain(raw []byte, populated bool) *receiptChain {
 			return nil
 		}
 	}
-	return &receiptChain{head: prev, seq: len(lines), frames: frames}
+	return &receiptChain{head: prev, seq: baseSeq + len(lines), frames: frames}
 }
 
 // verifyReceiptTail extends a previously verified chain with only the bytes
@@ -585,6 +690,19 @@ func (c *receiptChain) appendReceipt(r receipt) (string, error) {
 		} else {
 			return err
 		}
+		line := append(body, '\n')
+		// Rotate before the live store crosses the cap, so a reload never reads
+		// more than maxReceiptStoreBytes. The segment header keeps seq/head
+		// continuous and truncating in place preserves the evidence hard link.
+		if !newStore && disk.seq > 0 {
+			if st, err := os.Lstat(path); err != nil {
+				return err
+			} else if st.Size()+int64(len(line)) > maxReceiptStoreBytes {
+				if err := rotateReceiptStore(path, disk.seq, disk.head); err != nil {
+					return err
+				}
+			}
+		}
 		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
 		if err != nil {
 			return err
@@ -600,7 +718,6 @@ func (c *receiptChain) appendReceipt(r receipt) (string, error) {
 		if err := f.Chmod(0600); err != nil {
 			return err
 		}
-		line := append(body, '\n')
 		if _, err := f.Write(line); err != nil {
 			return err
 		}

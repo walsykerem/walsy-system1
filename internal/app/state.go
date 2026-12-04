@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode"
@@ -250,6 +251,9 @@ func writeStateFile(path string, data []byte) error {
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		return fmt.Errorf("state replace failed")
+	}
+	if path == filepath.Join(dir, promptsFile) {
+		invalidatePromptSnapshot()
 	}
 	// The rename is atomic and already durable enough to be seen; a failed
 	// directory sync must not be reported as a write failure after the fact.
@@ -817,6 +821,37 @@ func promptsPath() (string, error) {
 	return filepath.Join(dir, promptsFile), nil
 }
 
+// promptSnapshot caches the parsed prompts list by file identity: loadPrompts
+// runs on every decision and receipt, so unchanged bytes must not be reread.
+type promptSnapshot struct {
+	path string
+	info os.FileInfo
+	ps   []Prompt
+}
+
+var (
+	promptsMu       sync.Mutex // serializes read-modify-write prompt updates
+	promptSnapMu    sync.Mutex
+	promptSnap      promptSnapshot
+	promptFileReads atomic.Int64 // test seam: counts prompts.json rereads
+)
+
+func invalidatePromptSnapshot() {
+	promptSnapMu.Lock()
+	promptSnap = promptSnapshot{}
+	promptSnapMu.Unlock()
+}
+
+// promptStamp keeps the cache behind the same 0600/regular-file boundary as
+// readStateFile; an unsafe shape always takes the slow, checking path.
+func promptStamp() (os.FileInfo, bool) {
+	st, ok := promptFileStamp()
+	if !ok || st.Mode().Perm() != 0600 {
+		return nil, false
+	}
+	return st, true
+}
+
 // capSystemPrompt truncates at a rune boundary at or before the byte cap.
 func capSystemPrompt(s string) (string, bool) {
 	if len(s) <= maxSystemPrompt {
@@ -853,6 +888,8 @@ func loadSystemPrompt() string {
 // saveSystemPrompt keeps the legacy single-prompt API working and mirrors the
 // text into prompts.json under "default", so named prompts carry it to SO too.
 func saveSystemPrompt(s string) error {
+	promptsMu.Lock()
+	defer promptsMu.Unlock()
 	s, _ = capSystemPrompt(s)
 	path, err := systemPromptPath()
 	if err != nil {
@@ -861,23 +898,43 @@ func saveSystemPrompt(s string) error {
 	if err := writeStateFile(path, []byte(s)); err != nil {
 		return err
 	}
-	ps := loadPrompts()
+	ps := loadPromptsLocked()
 	for i := range ps {
 		if ps[i].Name == "default" {
 			ps[i].Text = s
 			return savePrompts(ps)
 		}
 	}
-	return addPrompt("default", s)
+	return addPromptLocked("default", s)
 }
 
 // loadPrompts reads named prompts. With no prompts.json it migrates a legacy
 // system_prompt.txt once; a clean home starts with no saved prompts.
 func loadPrompts() []Prompt {
+	promptsMu.Lock()
+	defer promptsMu.Unlock()
+	return loadPromptsLocked()
+}
+
+// loadPromptsLocked is loadPrompts with promptsMu held, so the one-time legacy
+// migration write is serialized with every other prompt read-modify-write.
+func loadPromptsLocked() []Prompt {
 	path, err := promptsPath()
 	if err != nil {
 		return nil
 	}
+	st, haveStamp := promptStamp()
+	if haveStamp {
+		promptSnapMu.Lock()
+		cached := promptSnap
+		promptSnapMu.Unlock()
+		if cached.path == path && cached.info != nil && samePromptStamp(cached.info, st) {
+			ps := make([]Prompt, len(cached.ps))
+			copy(ps, cached.ps)
+			return ps
+		}
+	}
+	promptFileReads.Add(1)
 	data, err := readStateFile(path)
 	if err != nil {
 		return nil
@@ -900,6 +957,15 @@ func loadPrompts() []Prompt {
 	var ps []Prompt
 	if json.Unmarshal(data, &ps) != nil {
 		return nil
+	}
+	// Cache only a stable, parseable read. A corrupt file keeps returning nil
+	// and is reread instead of being pinned as an authoritative empty set.
+	if after, ok := promptStamp(); haveStamp && ok && samePromptStamp(st, after) {
+		saved := make([]Prompt, len(ps))
+		copy(saved, ps)
+		promptSnapMu.Lock()
+		promptSnap = promptSnapshot{path: path, info: after, ps: saved}
+		promptSnapMu.Unlock()
 	}
 	return ps
 }
@@ -936,11 +1002,17 @@ func savePrompts(ps []Prompt) error {
 // addPrompt stores a new named prompt. Name is trimmed and non-empty; text is
 // capped at maxSystemPrompt bytes. Names are unique.
 func addPrompt(name, text string) error {
+	promptsMu.Lock()
+	defer promptsMu.Unlock()
+	return addPromptLocked(name, text)
+}
+
+func addPromptLocked(name, text string) error {
 	name = strings.TrimSpace(name)
 	if name == "" || len(name) > maxPromptName {
 		return fmt.Errorf("invalid prompt name")
 	}
-	ps := loadPrompts()
+	ps := loadPromptsLocked()
 	if len(ps) >= maxPrompts {
 		return fmt.Errorf("prompt limit reached")
 	}
@@ -954,7 +1026,13 @@ func addPrompt(name, text string) error {
 }
 
 func removePrompt(name string) error {
-	ps := loadPrompts()
+	promptsMu.Lock()
+	defer promptsMu.Unlock()
+	return removePromptLocked(name)
+}
+
+func removePromptLocked(name string) error {
+	ps := loadPromptsLocked()
 	out := ps[:0]
 	found := false
 	for _, p := range ps {

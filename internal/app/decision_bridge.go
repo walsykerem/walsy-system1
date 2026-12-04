@@ -1350,6 +1350,8 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 			select {
 			case <-abandon:
 				break readLoop
+			case <-writeFailed:
+				break readLoop
 			default:
 			}
 			// Refresh per frame so a long-lived socket session with traffic is
@@ -1390,7 +1392,11 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 					}
 				}
 				// Forward first in advisory: never hold a client frame hostage.
-				_, _ = upstreamIn.Write(frame)
+				// A dead upstream must end this loop, not keep the slot alive.
+				if _, err := upstreamIn.Write(frame); err != nil {
+					failWrite()
+					break readLoop
+				}
 				if !enforcing {
 					select {
 					case advCh <- append([]byte(nil), frame...):
@@ -1453,6 +1459,8 @@ serverLoop:
 				break waitClient
 			case <-ready:
 				continue
+			case <-writeFailed:
+				break waitClient
 			case <-time.After(100 * time.Millisecond):
 				break waitClient
 			}

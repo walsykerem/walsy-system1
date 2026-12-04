@@ -34,7 +34,7 @@ LOW findings (non-blocking by m02362): endpoint-unbound `soStableIDs` hash, repo
 - `internal/app/decision_bridge.go`: `promptSetHash` memoised by prompts-file inode+size+mtime; `savePrompts`' temp+rename changes the inode.
 - `internal/app/state.go`: `soConfigSnapshot` caches `readSOConfigStrict` by path + `os.FileInfo` (`os.SameFile`, size, mtime), invalidating on rename or rewrite; unsafe shapes still defer to `readStateFile`.
 - New simulation tests: `internal/app/sim_tool_output_cache_test.go`, `sim_so_endpoint_path_test.go`, `sim_destructive_flag_test.go`, `sim_header_secret_test.go`, `sim_write_deadline_test.go`, `sim_reply_before_receipt_test.go`, `sim_redirect_refusal_test.go`, `sim_receipt_tail_cache_test.go`, `sim_prompt_cache_test.go`, `sim_so_mode_cache_test.go`.
-- Citation/evidence refresh: `scripts/finalgate/main.go` K12 count `783`, K13 sha `d26f754811dd99edf962cb6312f596e10a268d8adb049be18adf17d7ddbee740`, shifted K17/K19/K21/K23/K24 line cites; `docs/RAPOR.md` `aes_sbox` offset `0x8c14a0`; `docs/VERIFY.md` and `walsy-system1.digest.json` regenerated; `scripts/relay56/TRANSCRIPT.txt` regenerated.
+- Citation/evidence refresh: `scripts/finalgate/main.go` K12 count was refreshed to `783`, K13 sha was refreshed to `d26f754811dd99edf962cb6312f596e10a268d8adb049be18adf17d7ddbee740`, shifted K17/K19/K21/K23/K24 line cites; `docs/RAPOR.md` `aes_sbox` offset `0x8c14a0`; `docs/VERIFY.md` and `walsy-system1.digest.json` regenerated; `scripts/relay56/TRANSCRIPT.txt` regenerated.
 
 ## Verification
 
@@ -44,7 +44,7 @@ LOW findings (non-blocking by m02362): endpoint-unbound `soStableIDs` hash, repo
 - `CGO_ENABLED=0 go test ./internal/app -count=1` — ok 137.309s.
 - `CGO_ENABLED=0 go test -race ./internal/app -count=1` — ok 183.586s.
 - `WALSY_VERIFY_LRECON=1 LRECON=/Users/keremurhan/.npm-global/bin/lrecon LRECON_SHA256=ab31a21a3d94619eb34dbd8bb60f3013bf8ee072ef5f1ac9ce68225435281219 scripts/verify.sh` — `EXIT=0`, `PASS 9/10, skipped: 9`. Stage 9 skipped only because `RELEASE_APPROVAL` is pending. `app test functions: 783`; `lrecon digest: d26f754811dd99edf962cb6312f596e10a268d8adb049be18adf17d7ddbee740`; `ascii clean: 264 files`; `internal/app/decision_items.json: OK`. Authentic transcript saved as `scripts/finalgate/evidence/K12.txt`.
-- `CGO_ENABLED=0 go run ./scripts/relay56 scripts/relay56/TRANSCRIPT.txt` — 28 PASS, 0 FAIL, `RELAY-OK`; header records shipped binary sha `d26f754811dd99edf962cb6312f596e10a268d8adb049be18adf17d7ddbee740`.
+- `CGO_ENABLED=0 go run ./scripts/relay56 scripts/relay56/TRANSCRIPT.txt` — 28 PASS, 0 FAIL, `RELAY-OK`; R3 audit found the checked-in header still recorded the R1 shipped sha `7c311cf256a5293f95d86bb584bf8d744fb3cac2b1999e3039ff94b0efde76ab` at commit `ee2ecaf`. Transcript must be regenerated before final evidence; `scripts/relay56/TRANSCRIPT.txt` is not yet authoritative for the R2 binary.
 - `CGO_ENABLED=0 go test ./scripts/finalgate ./scripts/releasegate -count=1` — both ok.
 
 ## Gates
@@ -55,5 +55,5 @@ No force, rebase or amend. Push target only `fix9`.
 
 ## Remaining
 
-- Commit this tree, dispatch `workflow_dispatch` on `fix9`, download `ci-linux-build`, re-pin `testdata/ci-linux/walsy-system1.digest.json`, `testdata/ci-linux/evidence/build/walsy-system1.digest.json` and `testdata/ci-linux/RAPOR.md` from the runner artifact, then push and confirm CI green.
+- R2 CI fixture re-pin actually landed in `ee2ecaf` and run `47438103998` was green; this stale line is kept only as historical plan text. New work: regenerate the relay transcript and digest manifest after any further source change.
 - Run R3 fresh grepika-only audit lanes. Two consecutive clean grepika rounds are required before a final clean verdict (m03215).

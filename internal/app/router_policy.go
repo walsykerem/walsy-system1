@@ -432,58 +432,110 @@ func routerAudit(event string, kv ...string) {
 	if err != nil {
 		return
 	}
-	dir := filepath.Join(home, routerDir)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		warnAuditUnavailable(err)
+	if !auditDirReady(home) {
 		return
 	}
-	path := filepath.Join(dir, routerAuditName)
-	truncate := false
-	if st, err := os.Lstat(path); err == nil {
-		if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
-			warnAuditUnavailable(fmt.Errorf("audit path is not a regular file"))
-			return
+	path := filepath.Join(home, routerDir, routerAuditName)
+	f, err := openAuditFile(path)
+	if os.IsNotExist(err) {
+		// The cached directory vanished; recreate it once and retry.
+		auditDirForget(home)
+		if auditDirReady(home) {
+			f, err = openAuditFile(path)
 		}
-		if st.Size() > routerAuditMaxBytes {
-			if err := os.Rename(path, path+".1"); err != nil {
-				// ".1" cannot be replaced (for example it is a directory).
-				// Truncating in place keeps the live audit bounded and still
-				// lands new rows: unbounded growth on the relay hot path is the
-				// worse failure, and a dropped row is an audit gap.
-				truncate = true
-			}
-		}
-	} else if !os.IsNotExist(err) {
-		warnAuditUnavailable(err)
-		return
 	}
-	// O_NOFOLLOW: a symlink swapped in after the Lstat check must not receive
-	// the append, and fstat proves the opened inode is still a regular file.
-	// O_NONBLOCK: a FIFO swapped in after the Lstat check must not stall the
-	// append open (the writer is on the relay hot path) before fstat rejects it.
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
 	if err != nil {
 		warnAuditUnavailable(err)
 		return
 	}
 	defer f.Close()
-	if st, err := f.Stat(); err != nil {
-		warnAuditUnavailable(err)
-		return
-	} else if !st.Mode().IsRegular() {
-		warnAuditUnavailable(fmt.Errorf("audit path is not a regular file"))
-		return
-	}
-	_ = f.Chmod(0600)
-	if truncate {
-		if err := f.Truncate(0); err != nil {
-			warnAuditUnavailable(err)
-			return
-		}
-	}
 	if _, err := f.Write(append(line, '\n')); err != nil {
 		warnAuditUnavailable(err)
 	}
+}
+
+var (
+	auditDirMu   sync.Mutex
+	auditDirPath string
+)
+
+// auditDirReady creates ~/.walsy-system1 once per HOME. Auditing every relay
+// frame makes MkdirAll's stat per row pure overhead; a changed HOME re-runs it,
+// and a vanished directory is retried by the caller.
+func auditDirReady(home string) bool {
+	dir := filepath.Join(home, routerDir)
+	auditDirMu.Lock()
+	defer auditDirMu.Unlock()
+	if auditDirPath == dir {
+		return true
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		warnAuditUnavailable(err)
+		return false
+	}
+	auditDirPath = dir
+	return true
+}
+
+func auditDirForget(home string) {
+	dir := filepath.Join(home, routerDir)
+	auditDirMu.Lock()
+	if auditDirPath == dir {
+		auditDirPath = ""
+	}
+	auditDirMu.Unlock()
+}
+
+// openAuditFile opens the audit path for append and proves the opened inode is
+// a regular file. O_NOFOLLOW rejects a symlink and O_NONBLOCK keeps a FIFO from
+// stalling the relay hot path; the same fstat also drives rotation, so the hot
+// path needs no pre-open Lstat.
+func openAuditFile(path string) (*os.File, error) {
+	flags := os.O_WRONLY | os.O_CREATE | os.O_APPEND | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+	f, err := os.OpenFile(path, flags, 0600)
+	if err != nil {
+		return nil, err
+	}
+	st, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		f.Close()
+		return nil, fmt.Errorf("audit path is not a regular file")
+	}
+	if st.Size() > routerAuditMaxBytes {
+		if err := os.Rename(path, path+".1"); err != nil {
+			// ".1" cannot be replaced (for example it is a directory).
+			// Truncating in place keeps the live audit bounded and still
+			// lands new rows: unbounded growth on the relay hot path is the
+			// worse failure, and a dropped row is an audit gap.
+			if err := f.Truncate(0); err != nil {
+				f.Close()
+				return nil, err
+			}
+		} else {
+			// The rename moved the open inode to ".1"; open a fresh live file.
+			f.Close()
+			if f, err = os.OpenFile(path, flags, 0600); err != nil {
+				return nil, err
+			}
+			if st, err = f.Stat(); err != nil {
+				f.Close()
+				return nil, err
+			}
+			if !st.Mode().IsRegular() {
+				f.Close()
+				return nil, fmt.Errorf("audit path is not a regular file")
+			}
+		}
+	}
+	if st.Mode().Perm() != 0600 {
+		// Only repair a wrong mode; a file this call created is already 0600.
+		_ = f.Chmod(0600)
+	}
+	return f, nil
 }
 
 // routerSafeField accepts short names and bucket labels only, never free text.

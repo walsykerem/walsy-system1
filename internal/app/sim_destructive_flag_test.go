@@ -16,6 +16,8 @@ func TestDestructiveFlagClusters(t *testing.T) {
 		"rm -fvr /",
 		"rm -r -f /tmp/x",
 		"rm -R /tmp/x",
+		"`rm -rf /`",
+		"echo `rm -rf /`",
 	}
 	for _, cmd := range bad {
 		args, _ := json.Marshal(map[string]string{"command": cmd})

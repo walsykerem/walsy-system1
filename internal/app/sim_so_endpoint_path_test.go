@@ -30,3 +30,23 @@ func TestSameSOEndpointTrailingSlash(t *testing.T) {
 		}
 	}
 }
+
+// Enforcing must canonicalize a baked-equivalent spelling: soPool compares the
+// resolved endpoint byte-for-byte when deciding whether the oracle is pinned.
+func TestSOEndpointEnforcingCanonicalizesEquivalentSpelling(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("WALSY_SO_MODE", "enforcing")
+	t.Setenv("WALSY_SO_ENDPOINT", "https://EVren-llmapi.ssyz.org.tr/v1/systemone/")
+	t.Setenv("EVREN_API_KEY", "sim-endpoint-key")
+
+	got := soEndpointDefault()
+	if got != soEndpointDefaultBase {
+		t.Fatalf("soEndpointDefault() = %q, want %q", got, soEndpointDefaultBase)
+	}
+	orig := soEndpoint
+	soEndpoint = got
+	t.Cleanup(func() { soEndpoint = orig })
+	if cands := soPool(); len(cands) == 0 {
+		t.Fatal("soPool() empty for canonicalized baked endpoint")
+	}
+}

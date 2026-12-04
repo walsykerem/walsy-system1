@@ -62,7 +62,12 @@ func soEndpointDefault() string {
 	if baseRejectReason(v) != "" {
 		return soEndpointDefaultBase
 	}
-	if soMode() == soModeEnforcing && !sameSOEndpoint(v, soEndpointDefaultBase) {
+	if soMode() == soModeEnforcing {
+		if !sameSOEndpoint(v, soEndpointDefaultBase) {
+			return soEndpointDefaultBase
+		}
+		// Canonicalize an equivalent spelling: soPool exact-compares this
+		// value against the baked base when deciding whether it is pinned.
 		return soEndpointDefaultBase
 	}
 	return v

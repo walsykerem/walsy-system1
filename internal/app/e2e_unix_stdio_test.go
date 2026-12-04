@@ -488,7 +488,11 @@ func TestUxsServeUnixConcurrentClientsAndFreedSlot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
+	served := make(chan struct{})
+	defer func() {
+		_ = l.Close()
+		<-served
+	}()
 
 	var mu sync.Mutex
 	var ups []net.Conn
@@ -500,7 +504,10 @@ func TestUxsServeUnixConcurrentClientsAndFreedSlot(t *testing.T) {
 		go uxs_echoUpstream(t, b)
 		return a, nil
 	}
-	go serveUnix(l, dial)
+	go func() {
+		defer close(served)
+		serveUnix(l, dial)
+	}()
 
 	N := unixMaxConns
 	if N > 24 {
