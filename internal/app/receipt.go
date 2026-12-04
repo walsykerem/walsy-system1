@@ -12,8 +12,14 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 )
+
+// receiptStoreReadBytes counts bytes read from the store by the loaders. The
+// tail-cache test uses it to prove an incremental append reads only the new
+// suffix; production code never reads it.
+var receiptStoreReadBytes atomic.Int64
 
 // receipt is the minimal, redacted audit record. It carries no prompt, key,
 // raw confidence or endpoint: only reason-coded routing facts plus a random
@@ -302,7 +308,36 @@ func readReceiptStore(path string) ([]byte, error) {
 	if !st.Mode().IsRegular() {
 		return nil, errReceiptUnsafeFile
 	}
-	return io.ReadAll(f)
+	raw, err := io.ReadAll(f)
+	receiptStoreReadBytes.Add(int64(len(raw)))
+	return raw, err
+}
+
+// readReceiptTail reads only the bytes appended after offset. It refuses the
+// same unsafe inodes as readReceiptStore.
+func readReceiptTail(offset int64) ([]byte, error) {
+	path, err := receiptStorePath()
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, errReceiptUnsafeFile
+	}
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		return nil, err
+	}
+	tail, err := io.ReadAll(f)
+	receiptStoreReadBytes.Add(int64(len(tail)))
+	return tail, err
 }
 
 // verifyReceiptChain parses and hash-chains raw under the caller's lock. raw may
@@ -374,6 +409,59 @@ func verifyReceiptChain(raw []byte, populated bool) *receiptChain {
 	return &receiptChain{head: prev, seq: len(lines), frames: frames}
 }
 
+// verifyReceiptTail extends a previously verified chain with only the bytes
+// appended since it was loaded. It still checks the head sidecar, so a
+// rollback is refused; any malformed or relinked suffix returns nil and the
+// caller falls back to a full reload.
+func verifyReceiptTail(tail []byte, base *receiptChain) *receiptChain {
+	if base == nil || len(tail) == 0 || tail[len(tail)-1] != '\n' {
+		return nil
+	}
+	lines := bytes.Split(tail[:len(tail)-1], []byte("\n"))
+	prev := append([]byte(nil), base.head...)
+	behind := append([]byte(nil), base.head...)
+	frames := make(map[string]bool, len(base.frames))
+	for k, v := range base.frames {
+		frames[k] = v
+	}
+	for i, line := range lines {
+		var r receipt
+		if err := json.Unmarshal(line, &r); err != nil ||
+			r.Seq != base.seq+i+1 || r.Prev != hex.EncodeToString(prev) {
+			return nil
+		}
+		if r.Event != "outbound_response" && r.FrameID != "" {
+			frames[r.FrameID] = true
+		}
+		body, err := canonicalJSON(r)
+		if err != nil {
+			return nil
+		}
+		behind = prev
+		sum := chainHash(prev, body)
+		prev = sum[:]
+	}
+	hp, err := receiptHeadPath()
+	if err != nil {
+		return nil
+	}
+	recorded, err := os.ReadFile(hp)
+	if err != nil {
+		return nil
+	}
+	rec := strings.TrimSpace(string(recorded))
+	// The sidecar is written after the line, so an interrupted append leaves
+	// it exactly one record behind; both that and a torn digest are allowed.
+	switch {
+	case rec == hex.EncodeToString(prev):
+	case rec == hex.EncodeToString(behind):
+	case !validReceiptDigest(rec):
+	default:
+		return nil
+	}
+	return &receiptChain{head: prev, seq: base.seq + len(lines), frames: frames}
+}
+
 // lastReceiptLineParses reports whether the unterminated tail after the last
 // newline is a complete JSON receipt. A torn tail fails; a whole record that
 // merely lost its newline parses. Used to tell an interrupted write apart from
@@ -439,7 +527,21 @@ func (c *receiptChain) appendReceipt(r receipt) (string, error) {
 		if c.diskInfo == nil {
 			disk = loadReceiptChainLocked()
 		} else if st, err := receiptStoreStamp(); err != nil || !sameReceiptStamp(c.diskInfo, st) {
-			disk = loadReceiptChainLocked()
+			// Another writer appended: verify only the new suffix against the
+			// cached head instead of reparsing the whole store. Anything it
+			// cannot prove (shrink, relink, torn tail, sidecar rollback) falls
+			// back to the full reload, which keeps the fail-closed checks.
+			var next *receiptChain
+			if err == nil && os.SameFile(c.diskInfo, st) && st.Size() > c.diskInfo.Size() {
+				if tail, terr := readReceiptTail(c.diskInfo.Size()); terr == nil {
+					next = verifyReceiptTail(tail, c)
+				}
+			}
+			if next != nil {
+				disk = stampReceiptChain(next)
+			} else {
+				disk = loadReceiptChainLocked()
+			}
 		}
 		if disk == nil {
 			return errReceiptUnsafeFile

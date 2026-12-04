@@ -179,7 +179,9 @@ func newUpstreamHTTPClient() *http.Client {
 	tr := t.Clone()
 	tr.MaxIdleConns = 256
 	tr.MaxIdleConnsPerHost = 256
-	return &http.Client{Timeout: upstreamHTTPTimeout, Transport: tr}
+	// A 30x would replay the body and Mcp-Session-Id to a host the operator
+	// never approved; keep the same refusal the provider gate uses.
+	return &http.Client{Timeout: upstreamHTTPTimeout, Transport: tr, CheckRedirect: refuseRedirect}
 }
 
 var upstreamHTTPClient = newUpstreamHTTPClient()
@@ -238,6 +240,13 @@ func proxyHTTP(ctx context.Context, upstream string, body []byte, r *http.Reques
 	if resp.StatusCode == http.StatusNotModified {
 		return proxyResult{status: http.StatusOK,
 			body: rpcError(requestID(body), -32002, "upstream conditional response"), failed: true}
+	}
+	// CheckRedirect stops the client from following, but the 30x response
+	// itself still carries a body the frontend could replay; refuse it here so
+	// no redirect target ever sees the request or its session header.
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return proxyResult{status: http.StatusOK,
+			body: rpcError(requestID(body), -32003, "upstream redirect refused"), failed: true}
 	}
 	return proxyResult{status: resp.StatusCode, body: out, headers: resp.Header}
 }

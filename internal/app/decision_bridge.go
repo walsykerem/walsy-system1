@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -158,7 +159,54 @@ var registryVersion = func() string {
 
 // promptSetHash binds the key to the active prompt set without putting prompt
 // bodies into SO state. Names are sorted; only digests cross the boundary.
+// gateKeyBytes runs on every decision, including cache hits, so the digest is
+// memoised by the prompts file stamp: rereading and re-hashing it there costs
+// hundreds of allocations per frame.
+var promptHashMu sync.Mutex
+var promptHashStamp os.FileInfo
+var promptHashValue string
+var promptSetReads atomic.Int64 // test seam: counts prompt-file rereads
+
 func promptSetHash() string {
+	before, have := promptFileStamp()
+	if have {
+		promptHashMu.Lock()
+		if promptHashStamp != nil && samePromptStamp(promptHashStamp, before) {
+			v := promptHashValue
+			promptHashMu.Unlock()
+			return v
+		}
+		promptHashMu.Unlock()
+	}
+	promptSetReads.Add(1)
+	v := computePromptSetHash()
+	// Cache only when the file was stable across the read; a change in flight
+	// must reach the next caller, not stay pinned to the old bytes.
+	if after, ok := promptFileStamp(); have && ok && samePromptStamp(before, after) {
+		promptHashMu.Lock()
+		promptHashStamp, promptHashValue = after, v
+		promptHashMu.Unlock()
+	}
+	return v
+}
+
+func promptFileStamp() (os.FileInfo, bool) {
+	path, err := promptsPath()
+	if err != nil {
+		return nil, false
+	}
+	st, err := os.Lstat(path)
+	if err != nil || st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+		return nil, false
+	}
+	return st, true
+}
+
+func samePromptStamp(a, b os.FileInfo) bool {
+	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+}
+
+func computePromptSetHash() string {
 	ps := loadPrompts()
 	names := make([]string, 0, len(ps))
 	for _, p := range ps {
@@ -1241,17 +1289,31 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 	clientReplies := make(chan []byte, 64)
 	stopWriting := make(chan struct{})
 	writerDone := make(chan struct{})
+	// A client that never reads blocks its first write; without a fresh write
+	// deadline that frame, its slot and its fds stay pinned. writeFailed lets
+	// both loops abandon the connection instead of queueing into the void.
+	writeFailed := make(chan struct{})
+	var writeFailedOnce sync.Once
+	failWrite := func() { writeFailedOnce.Do(func() { close(writeFailed) }) }
 	go func() {
 		defer close(writerDone)
 		for {
 			select {
 			case resp := <-clientReplies:
-				_, _ = clientOut.Write(resp)
+				armWriteDeadline(clientOut, httpReadTimeout)
+				if _, err := clientOut.Write(resp); err != nil {
+					failWrite()
+					return
+				}
 			case <-stopWriting:
 				for {
 					select {
 					case resp := <-clientReplies:
-						_, _ = clientOut.Write(resp)
+						armWriteDeadline(clientOut, httpReadTimeout)
+						if _, err := clientOut.Write(resp); err != nil {
+							failWrite()
+							return
+						}
 					default:
 						return
 					}
@@ -1310,9 +1372,13 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 					if blocked {
 						select {
 						case clientReplies <- resp:
+						case <-writeFailed:
+							break readLoop
 						default: // queue first so an EOF abandon cannot drop it
 							select {
 							case clientReplies <- resp:
+							case <-writeFailed:
+								break readLoop
 							case <-abandon:
 								break readLoop
 							}
@@ -1339,7 +1405,13 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 		halfCloseWriter(upstreamIn)
 	}()
 	br := bufio.NewReader(upstreamOut)
+serverLoop:
 	for {
+		select {
+		case <-writeFailed:
+			break serverLoop
+		default:
+		}
 		// Mirror the client read loop: a silent socket must not hold one of the
 		// 64 unix-transport slots forever; a stdio session stays exempt.
 		if deadline, arm := idleReadDeadline(upstreamOut); arm {
@@ -1351,9 +1423,17 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 			enforcing := soMode() == "enforcing"
 			soConfigMu.RLock()
 			out := d.inspectServer(frame)
+			soConfigMu.RUnlock()
+			// Deliver before chaining the receipt, matching the HTTP path's
+			// post-flush receipt: a stalled ledger must not withhold a reply.
+			select {
+			case clientReplies <- out:
+			case <-writeFailed:
+				break serverLoop
+			}
+			soConfigMu.RLock()
 			d.inspectServerResponse(out, enforcing)
 			soConfigMu.RUnlock()
-			clientReplies <- out
 		}
 		if err != nil {
 			break

@@ -573,17 +573,48 @@ func readSOConfig() map[string]string {
 	return out
 }
 
+// soConfigSnapshot caches the trusted config bytes by file identity. soMode
+// reads the same config several times per frame; unchanged bytes are reused.
+type soConfigSnapshot struct {
+	path string
+	info os.FileInfo
+	data []byte
+	err  error
+}
+
+var (
+	soConfigSnapMu sync.Mutex
+	soConfigSnap   soConfigSnapshot
+)
+
+func loadSOConfigSnapshot() ([]byte, error) {
+	path, err := soConfigPath()
+	if err != nil {
+		return nil, err
+	}
+	st, err := os.Lstat(path)
+	if err != nil || st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() || st.Mode().Perm() != 0600 {
+		return readStateFile(path) // trust boundary decides; do not cache an unsafe shape
+	}
+	soConfigSnapMu.Lock()
+	cached := soConfigSnap
+	soConfigSnapMu.Unlock()
+	if cached.path == path && cached.info != nil && os.SameFile(cached.info, st) &&
+		cached.info.Size() == st.Size() && cached.info.ModTime().Equal(st.ModTime()) {
+		return cached.data, cached.err
+	}
+	data, readErr := readStateFile(path)
+	soConfigSnapMu.Lock()
+	soConfigSnap = soConfigSnapshot{path: path, info: st, data: data, err: readErr}
+	soConfigSnapMu.Unlock()
+	return data, readErr
+}
+
 // readSOConfigStrict is readSOConfig with the read error kept, so a mode
 // decision never mistakes "cannot read the config" for "no config".
 func readSOConfigStrict() (map[string]string, error) {
 	out := map[string]string{}
-	path, err := soConfigPath()
-	if err != nil {
-		// HF13: an unusable state root must fail closed via the caller's
-		// cfgErr path, not read as "no config" and downgrade to advisory.
-		return out, err
-	}
-	data, err := readStateFile(path)
+	data, err := loadSOConfigSnapshot()
 	if err != nil {
 		// A file that exists but fails the trust boundary (symlink, wrong mode,
 		// oversized) may have declared enforcing; guessing advisory would
@@ -614,11 +645,7 @@ var soConfigKeyFlatten = strings.NewReplacer("-", "", "_", "", " ", "")
 // that can silently downgrade security: BOM, near-miss or duplicate
 // so_mode/approver keys, and a key without '='. Other keys stay ignored.
 func soConfigSecurityError() error {
-	path, err := soConfigPath()
-	if err != nil {
-		return err
-	}
-	data, err := readStateFile(path)
+	data, err := loadSOConfigSnapshot()
 	if err != nil {
 		return err
 	}

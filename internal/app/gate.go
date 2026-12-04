@@ -77,7 +77,19 @@ func sameSOEndpoint(a, b string) bool {
 	}
 	return strings.EqualFold(ua.Scheme, ub.Scheme) &&
 		strings.EqualFold(ua.Hostname(), ub.Hostname()) &&
-		ua.Port() == ub.Port() && ua.Path == ub.Path
+		ua.Port() == ub.Port() && normSOPath(ua.Path) == normSOPath(ub.Path)
+}
+
+// normSOPath makes a trailing slash (and empty path) root-equivalent, so an
+// endpoint stored with or without its trailing slash keeps one identity.
+func normSOPath(p string) string {
+	if len(p) > 1 {
+		p = strings.TrimRight(p, "/")
+	}
+	if p == "" {
+		return "/"
+	}
+	return p
 }
 
 // FA9: cheapest-known SO endpoint first. Candidate list is opt-in via

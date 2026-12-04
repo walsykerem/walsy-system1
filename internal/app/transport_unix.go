@@ -123,6 +123,16 @@ func listenUnix(path string) (net.Listener, error) {
 // loop waits; new clients queue in the listen backlog.
 const unixMaxConns = 64
 
+// armWriteDeadline bounds one client write. A client that sends frames but
+// never reads blocks the bridge writer forever and pins one of the 64 unix
+// slots (and its fds) until the process exits. Only sockets expose
+// SetWriteDeadline; stdio keeps no write deadline and stays exempt.
+func armWriteDeadline(w io.Writer, timeout time.Duration) {
+	if c, ok := w.(interface{ SetWriteDeadline(time.Time) error }); ok {
+		_ = c.SetWriteDeadline(time.Now().Add(timeout))
+	}
+}
+
 // serveUnix accepts clients until the listener closes, at most unixMaxConns at
 // once. dial supplies one upstream connection per client; nil is a transparent
 // no-op (drain + EOF), never a 503 or a synthetic error frame.
