@@ -3,13 +3,13 @@
 == 3/10 go build ==
 == 4/10 go test -race ==
 ?   	walsy-system1/cmd/walsy-system1	[no test files]
-ok  	walsy-system1/internal/app	279.274s
-ok  	walsy-system1/scripts	127.318s
-ok  	walsy-system1/scripts/asciiscan	2.414s
-ok  	walsy-system1/scripts/finalgate	8.251s
-ok  	walsy-system1/scripts/recondigest	4.436s
-ok  	walsy-system1/scripts/relay56	15.375s
-ok  	walsy-system1/scripts/releasegate	5.596s
+ok  	walsy-system1/internal/app	257.732s
+ok  	walsy-system1/scripts	106.865s
+ok  	walsy-system1/scripts/asciiscan	2.496s
+ok  	walsy-system1/scripts/finalgate	13.085s
+ok  	walsy-system1/scripts/recondigest	5.656s
+ok  	walsy-system1/scripts/relay56	12.580s
+ok  	walsy-system1/scripts/releasegate	4.894s
 app test functions: 813
 == 5/10 lrecon digest ==
 lrecon digest: 2f5982da21ef58e1443ba07a664edbc8bb6da38e119d0ffa0328146c1c12c3b1
@@ -24,5 +24,4 @@ internal/app/decision_items.json: OK
 SKIP 9/10: set WALSY_VERIFY_RELEASE=1 with RELEASE_APPROVAL, EVREN_API_KEY and a config m1_approval_owner (M1 approval is pending)
 == 10/10 verdict ==
 PASS 9/10, skipped: 9
-EXIT=0
 EXIT=0
