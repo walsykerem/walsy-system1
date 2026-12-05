@@ -68,6 +68,25 @@ were left unchanged.
   `internal/app/router_policy.go:215-250`; doc drift between `docs/VERIFY.md:10` and
   `internal/app/decision_bridge.go:940-954`.
 
+## CI fixture re-pin
+
+- `Go tests` run `47536907717` and `Test bundle` run `47536907621` passed.
+- `CI linux fixture freshness` run `47536907695` failed only because the R11
+  source fix landed after the previous linux fixture pin:
+  `linux fixture digest drift: build a98efcb6bcf7f732bd1b0c150207b9b5bcd9bc367e22db6b0e095d2f7b8e9807 vs pinned a17091ce1bea71171f67524da649cfb0ef9526d498eab72fc846f12d2c542303`.
+- Re-pinned from that run's uploaded build across all three lockstep files:
+  `testdata/ci-linux/walsy-system1.digest.json`,
+  `testdata/ci-linux/evidence/build/walsy-system1.digest.json`, and
+  `testdata/ci-linux/RAPOR.md`. Values: sha
+  `a98efcb6bcf7f732bd1b0c150207b9b5bcd9bc367e22db6b0e095d2f7b8e9807`,
+  size `14553412`, gitoid
+  `gitoid:blob:sha1:6b8f7fc4eed51d847a492088e75c8af3f5f11373`.
+- Local parity: `GOENV=off CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false`
+  reproduces the same sha, size and gitoid. The default local `GOFLAGS`
+  (`-tags=sqlite_fts5,sqlite_vec`) is not used by CI.
+- No source or darwin binary changed; the K12 digest remains
+  `2f5982da21ef58e1443ba07a664edbc8bb6da38e119d0ffa0328146c1c12c3b1`.
+
 ## Gate status
 
 System One remained unavailable: correct shape
