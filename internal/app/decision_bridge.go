@@ -168,7 +168,10 @@ var promptHashValue string
 var promptSetReads atomic.Int64 // test seam: counts prompt-file rereads
 
 func promptSetHash() string {
-	before, have := promptFileStamp()
+	// Use the strict 0600 stamp so an unsafe shape (e.g. 0644) is never cached:
+	// loadPrompts reads it as empty, and caching that digest would outlive the
+	// mode restore because inode/size/mtime do not change.
+	before, have := promptStamp()
 	if have {
 		promptHashMu.Lock()
 		if promptHashStamp != nil && samePromptStamp(promptHashStamp, before) {
@@ -182,7 +185,7 @@ func promptSetHash() string {
 	v := computePromptSetHash()
 	// Cache only when the file was stable across the read; a change in flight
 	// must reach the next caller, not stay pinned to the old bytes.
-	if after, ok := promptFileStamp(); have && ok && samePromptStamp(before, after) {
+	if after, ok := promptStamp(); have && ok && samePromptStamp(before, after) {
 		promptHashMu.Lock()
 		promptHashStamp, promptHashValue = after, v
 		promptHashMu.Unlock()

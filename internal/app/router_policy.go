@@ -436,20 +436,15 @@ func routerAudit(event string, kv ...string) {
 		return
 	}
 	path := filepath.Join(home, routerDir, routerAuditName)
-	f, err := openAuditFile(path)
+	err = appendAuditLine(path, line)
 	if os.IsNotExist(err) {
 		// The cached directory vanished; recreate it once and retry.
 		auditDirForget(home)
 		if auditDirReady(home) {
-			f, err = openAuditFile(path)
+			err = appendAuditLine(path, line)
 		}
 	}
 	if err != nil {
-		warnAuditUnavailable(err)
-		return
-	}
-	defer f.Close()
-	if _, err := f.Write(append(line, '\n')); err != nil {
 		warnAuditUnavailable(err)
 	}
 }
@@ -488,15 +483,44 @@ func auditDirForget(home string) {
 }
 
 // openAuditFile opens the audit path for append and proves the opened inode is
-// a regular file. O_NOFOLLOW rejects a symlink and O_NONBLOCK keeps a FIFO from
-// stalling the relay hot path; the same fstat also drives rotation, so the hot
-// path needs no pre-open Lstat.
+// a regular file. It is used by tests; the hot path uses appendAuditLine so the
+// lock spans the write too.
 func openAuditFile(path string) (*os.File, error) {
 	auditFileMu.Lock()
 	defer auditFileMu.Unlock()
-	// Cross-process lock: the in-process mutex does not stop two daemons
-	// from racing os.Rename/truncate on the shared audit file. Hold an
-	// exclusive flock for the whole open+rotation so only one process renames.
+	lf, err := lockAuditFile(path)
+	if err != nil {
+		return nil, err
+	}
+	defer unlockAuditFile(lf)
+	return openAuditFileLocked(path)
+}
+
+// appendAuditLine opens, rotates and appends under one cross-process lock. If
+// the lock ended at open, a competing process could rotate the live inode to
+// ".1" and this row would be written to the old inode, then lost when the next
+// rotation replaces ".1".
+func appendAuditLine(path string, line []byte) error {
+	auditFileMu.Lock()
+	defer auditFileMu.Unlock()
+	lf, err := lockAuditFile(path)
+	if err != nil {
+		return err
+	}
+	defer unlockAuditFile(lf)
+	f, err := openAuditFileLocked(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.Write(append(line, '\n'))
+	return err
+}
+
+// lockAuditFile takes the cross-process lock: the in-process mutex does not stop
+// two daemons from racing os.Rename/truncate on the shared audit file. The
+// caller holds an exclusive flock for the whole open+rotation+append.
+func lockAuditFile(path string) (*os.File, error) {
 	lockPath := path + ".lock"
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0700); err != nil {
 		return nil, err
@@ -516,10 +540,19 @@ func openAuditFile(path string) (*os.File, error) {
 		lf.Close()
 		return nil, err
 	}
-	defer func() {
-		_ = syscall.Flock(int(lf.Fd()), syscall.LOCK_UN)
-		lf.Close()
-	}()
+	return lf, nil
+}
+
+func unlockAuditFile(lf *os.File) {
+	_ = syscall.Flock(int(lf.Fd()), syscall.LOCK_UN)
+	lf.Close()
+}
+
+// openAuditFileLocked opens and rotates the live audit file. O_NOFOLLOW rejects
+// a symlink and O_NONBLOCK keeps a FIFO from stalling the relay hot path; the
+// same fstat also drives rotation, so the hot path needs no pre-open Lstat. The
+// caller holds the audit lock.
+func openAuditFileLocked(path string) (*os.File, error) {
 	flags := os.O_WRONLY | os.O_CREATE | os.O_APPEND | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
 	f, err := os.OpenFile(path, flags, 0600)
 	if err != nil {

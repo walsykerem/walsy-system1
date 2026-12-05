@@ -313,12 +313,9 @@ func scrubText(s string) string {
 		out = append(out, f)
 	}
 	joined := strings.Join(out, " ")
-	if diffSecretKind(joined) == "" {
-		return joined
-	}
-	// scrubText must redact quoted/JSON-shaped credential assignments too, not
-	// only the plain token patterns; scrubUntrustedField relies on this for its
-	// second pass to be idempotent.
+	// Redact every credential assignment independently. A placeholder or short
+	// first assignment must not hide a later real one; scrubUntrustedField
+	// relies on this for its second pass to be idempotent.
 	joined = diffSecretAssign.ReplaceAllString(joined, credentialWithheld)
 	for _, re := range diffSecretPatterns {
 		joined = re.ReplaceAllString(joined, credentialWithheld)
