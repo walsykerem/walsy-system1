@@ -35,12 +35,22 @@ var soConfigMu sync.RWMutex
 // terminal admit is cached, so a transient failure is retried rather than
 // poisoning the cache. Never log raw payload, secret, conf, token or cost.
 
+// sessionIdentity is the oracle identity pinned at one session's start.
+// valid=false means the session could not be pinned and must fail closed.
+type sessionIdentity struct {
+	keySet   bool
+	pin      []byte
+	endpoint string
+	valid    bool
+}
+
 type decisionBridge struct {
 	mu               sync.RWMutex
 	cache            *shardedCache
 	pin              *pin
 	keySet           bool
-	sessionID        string // Streamable HTTP session the pin belongs to
+	sessionID        string // last Streamable HTTP session that refreshed the shared identity
+	sessionPins      map[string]sessionIdentity
 	marker           sync.Once
 	guard            *writeGuard
 	preflight        *preflightCalibration
@@ -70,30 +80,41 @@ func newDecisionBridge() *decisionBridge {
 		list = bakedRegistry()
 	}
 	return &decisionBridge{cache: newShardedCache(), pin: newPin(list), keySet: keySet,
-		guard: newWriteGuard(), preflight: newPreflightCalibration(), chain: loadReceiptChain(),
+		sessionPins: make(map[string]sessionIdentity),
+		guard:       newWriteGuard(), preflight: newPreflightCalibration(), chain: loadReceiptChain(),
 		flight: newSOFlightGroup(), oraclePin: oraclePin, endpointSnapshot: endpointSnapshot}
 }
 
-// refreshIdentityForSession re-reads the oracle pin and key presence from live
-// config at the start of a session. A request that names no session is its own
-// session and re-reads every time; a request that keeps its session id keeps
-// the pin it started with, so a key or endpoint rotated mid-session is caught
-// by the so-unpinned-oracle guard instead of silently changing identity.
-// shortcut: one pin per server, not one per session id; a client that
-// interleaves two sessions resets the pin between them. Upgrade to a session
-// map when a real multi-session client shows up.
-func (d *decisionBridge) refreshIdentityForSession(sid string) {
+// maxSessionPins bounds the client-controlled session-id pin map. A new
+// session past the cap is refused in enforcing mode rather than re-pinning.
+const maxSessionPins = 4096
+
+// refreshIdentityForSession captures the live oracle identity once per session.
+// A request with no session id is its own session and re-reads every time.
+// Interleaved sessions keep their own pins, so a rotation inside one session
+// still fails closed. The shared fields remain for legacy callers and advisory
+// receipts; the returned snapshot is what the enforcing gate compares.
+func (d *decisionBridge) refreshIdentityForSession(sid string) (sessionIdentity, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if sid != "" && sid == d.sessionID {
-		return
+	if sid != "" {
+		if ident, ok := d.sessionPins[sid]; ok {
+			return ident, true
+		}
+		if len(d.sessionPins) >= maxSessionPins {
+			return sessionIdentity{}, false
+		}
 	}
-	d.sessionID = sid
 	soConfigMu.RLock()
-	d.keySet = soAPIKey() != ""
-	d.oraclePin = soOracleIdentity()
-	d.endpointSnapshot = soEndpoint
+	ident := sessionIdentity{keySet: soAPIKey() != "", pin: soOracleIdentity(),
+		endpoint: soEndpoint, valid: true}
 	soConfigMu.RUnlock()
+	d.sessionID = sid
+	d.keySet, d.oraclePin, d.endpointSnapshot = ident.keySet, ident.pin, ident.endpoint
+	if sid != "" {
+		d.sessionPins[sid] = ident
+	}
+	return ident, true
 }
 
 // identityEndpoint and identityPin read the session identity under the same
@@ -985,8 +1006,10 @@ func rpcError(id json.RawMessage, code int, msg string) []byte {
 }
 
 // enforcingGate inspects before forwarding. Write/diff guards and a spent
-// session budget block; a missing router policy still fails open.
-func (d *decisionBridge) enforcingGate(request []byte) ([]byte, bool) {
+// session budget block; a missing router policy still fails open. An optional
+// sessionIdentity pins the calling Streamable HTTP session instead of the
+// bridge-wide shared fields.
+func (d *decisionBridge) enforcingGate(request []byte, identities ...sessionIdentity) ([]byte, bool) {
 	f, err := decodeFrame(request)
 	if err != nil {
 		// A frame the relay cannot decode cannot be gated. decodeFrame rejects
@@ -1026,12 +1049,22 @@ func (d *decisionBridge) enforcingGate(request []byte) ([]byte, bool) {
 	// that prevents a second, earlier guard here.
 	// Endpoint/key identity pinned at session start; drift fails closed only
 	// in enforcing mode. Advisory mode never consults the pin.
-	d.mu.Lock()
-	keySet, pin := d.keySet, d.oraclePin
-	d.mu.Unlock()
-	if soMode() == soModeEnforcing && (keySet != (soAPIKey() != "") || string(soOracleIdentity()) != string(pin)) {
-		routerAudit("gate", "reason", "so-unpinned-oracle", "method", f.Method)
-		return block("blocked: decision unavailable (so-unpinned-oracle)")
+	ident := sessionIdentity{}
+	if len(identities) > 0 {
+		ident = identities[0]
+	} else {
+		d.mu.RLock()
+		ident = sessionIdentity{keySet: d.keySet, pin: d.oraclePin, valid: true}
+		d.mu.RUnlock()
+	}
+	if soMode() == soModeEnforcing {
+		soConfigMu.RLock()
+		liveKeySet, livePin := soAPIKey() != "", soOracleIdentity()
+		soConfigMu.RUnlock()
+		if !ident.valid || ident.keySet != liveKeySet || string(ident.pin) != string(livePin) {
+			routerAudit("gate", "reason", "so-unpinned-oracle", "method", f.Method)
+			return block("blocked: decision unavailable (so-unpinned-oracle)")
+		}
 	}
 	if f.Method == "tools/call" {
 		args := toolArgs(f.Params)
