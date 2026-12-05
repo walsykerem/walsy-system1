@@ -105,6 +105,7 @@ var (
 	soEndpointLatency = map[string]struct {
 		ewma float64
 		n    int
+		bad  bool
 	}{}
 )
 
@@ -141,6 +142,9 @@ func soSelectEndpoint() string {
 		b, c := soEndpointLatency[best], soEndpointLatency[u]
 		// Measured endpoints win; ties keep the first listed candidate.
 		switch {
+		case b.bad && !c.bad:
+			best = u
+		case !b.bad && c.bad:
 		case b.n == 0 && c.n > 0:
 			best = u
 		case b.n > 0 && c.n > 0 && c.ewma < b.ewma:
@@ -150,13 +154,20 @@ func soSelectEndpoint() string {
 	return best
 }
 
-func soRecordEndpoint(url string, d time.Duration) {
+func soRecordEndpoint(url string, d time.Duration, ok bool) {
 	if os.Getenv("WALSY_SO_ENDPOINTS") == "" {
 		return
 	}
 	soEndpointMu.Lock()
 	defer soEndpointMu.Unlock()
 	s := soEndpointLatency[url]
+	if !ok {
+		// A failed call is not a fast success: keep it out of cheapest-known selection.
+		s.bad, s.ewma, s.n = true, 0, 0
+		soEndpointLatency[url] = s
+		return
+	}
+	s.bad = false
 	if s.n == 0 {
 		s.ewma = float64(d)
 	} else {
@@ -688,10 +699,11 @@ func soAskCandidate(ctx context.Context, cand soCandidate, state string, q soQue
 
 	start := time.Now()
 	outcome, respB := "error", 0
+	usable := false
 	var usage map[string]any
 	defer func() {
 		latency := time.Since(start)
-		soRecordEndpoint(cand.Base, latency)
+		soRecordEndpoint(cand.Base, latency, usable)
 		logCall("systemone", outcome, latency, len(body), respB, usage)
 	}()
 
@@ -783,13 +795,13 @@ func soAskCandidate(ctx context.Context, cand soCandidate, state string, q soQue
 	d.Trace = rankingTrace(d, "")
 	if a.Noul {
 		d.AnswerType = "noul" // explicit abstain, typed for FA11
-		outcome = "ok"
+		outcome, usable = "ok", true
 		return d, true
 	}
 	if len(a.Probabilities) >= 2 {
 		d.Margin, d.MarginKnown = answerMargin(a.Probabilities)
 	}
-	outcome = "ok"
+	outcome, usable = "ok", true
 	return d, true
 }
 

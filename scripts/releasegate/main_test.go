@@ -186,6 +186,33 @@ func TestFinalgateEvidenceFreshness(t *testing.T) {
 	}
 }
 
+func TestFinalgateEvidenceRejectsMalformedFreshnessLines(t *testing.T) {
+	root := t.TempDir()
+	rel := filepath.Join(root, filepath.FromSlash(evidenceFiles[0]))
+	for _, tc := range []struct{ name, old, new string }{
+		{"test count", "app test functions: 0", "app test functions: 0 (old)"},
+		{"digest", "lrecon digest: " + fixtureDigest, "lrecon digest: " + fixtureDigest + " (old)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeEvidence(t, root)
+			b, err := os.ReadFile(rel)
+			if err != nil {
+				t.Fatal(err)
+			}
+			malformed := strings.Replace(string(b), tc.old, tc.new, 1)
+			if malformed == string(b) {
+				t.Fatalf("fixture lacks %q", tc.old)
+			}
+			if err := os.WriteFile(rel, []byte(malformed), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "malformed") {
+				t.Fatalf("checkEvidence(malformed %s) = %v, want malformed", tc.name, err)
+			}
+		})
+	}
+}
+
 func TestConfigValueFromRejectsUnsafeFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.txt")

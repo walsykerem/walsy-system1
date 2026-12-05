@@ -33,6 +33,10 @@ func (r *uxs_oneByteReader) Read(p []byte) (int, error) {
 	return 1, nil
 }
 
+// Len marks this as a finite input so bridgeStdio waits for a slow reader
+// instead of abandoning it after its 100ms stream quiet window.
+func (r *uxs_oneByteReader) Len() int { return len(r.b) - r.i }
+
 // uxs_env isolates HOME receipts and pins advisory mode.
 func uxs_env(t *testing.T) {
 	t.Helper()

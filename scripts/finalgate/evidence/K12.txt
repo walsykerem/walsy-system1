@@ -12,7 +12,7 @@ ok  	walsy-system1/scripts/relay56	11.068s
 ok  	walsy-system1/scripts/releasegate	5.443s
 app test functions: 815
 == 5/10 lrecon digest ==
-lrecon digest: ec61e157f4f62399db331429af784827963a106bd02e02a2a61a472387a30a9d
+lrecon digest: 64e8e6b19c39ef141e2e151d3ab1e679b3d76c56a4eb8112377d6faecb418480
 lrecon kind: macho
 lrecon digest matches manifest
 == 6/10 non-ascii scan ==

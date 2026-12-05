@@ -357,6 +357,19 @@ func freshEvidence(root, rel, body string) error {
 			return fmt.Errorf("evidence transcript %s: %w", rel, err)
 		}
 	}
+	// A marker with trailing text is still a marker: a line that cannot be
+	// parsed must fail closed instead of silently skipping the freshness check.
+	for _, line := range []struct {
+		marker string
+		re     *regexp.Regexp
+	}{
+		{"app test functions:", recordedTests},
+		{"lrecon digest:", recordedDigest},
+	} {
+		if strings.Contains(body, line.marker) && line.re.FindStringSubmatch(body) == nil {
+			return fmt.Errorf("evidence %s has malformed %s line", rel, strings.TrimSuffix(line.marker, ":"))
+		}
+	}
 	if m := recordedTests.FindStringSubmatch(body); m != nil {
 		live, err := countAppTests(filepath.Join(root, "internal", "app"))
 		if err == nil && m[1] != strconv.Itoa(live) {
