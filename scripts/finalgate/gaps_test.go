@@ -136,6 +136,37 @@ func TestGapScriptKeyEnvAndFileFallback(t *testing.T) {
 	}
 }
 
+// A planted symlink or a loose-mode file must never become the x-api-key the
+// script sends to the endpoint.
+func TestGapScriptKeyRejectsUnsafeFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("EVREN_API_KEY", "")
+	dir := filepath.Join(home, ".walsy-system1", "keys")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "f0c1452bcf623bb1")
+	if err := os.WriteFile(path, []byte("loose-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := key(); got != "" {
+		t.Errorf("key from 0644 file = %q, want empty", got)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/etc/passwd", path); err != nil {
+		t.Fatal(err)
+	}
+	if got := key(); got != "" {
+		t.Errorf("key from symlink = %q, want empty", got)
+	}
+}
+
 // splitCite's ignored Atoi errors and range shape had no direct coverage.
 func TestGapScriptSplitCite(t *testing.T) {
 	cases := []struct {

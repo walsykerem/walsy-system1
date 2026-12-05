@@ -1,7 +1,7 @@
 # Recorded by the round-9 finalgate run. The AGGREGATE line below was printed by
 # that revision; scripts/finalgate/main.go today prints 'mean over N closed claims'.
 # The per-claim lines and the verdict are unchanged.
-# CLAIMTEXT 9cbfaff5208cf527e2b74901340148e1ecbcbb7a6ff8bfa3f004b593dd019e95 computed from the current scripts/finalgate/main.go; scores remain from the recorded run.
+# CLAIMTEXT 49ddb0bdfe4f496fca75c695380bda62b8830ed769054baa01c170f5a65fd078 computed from the current scripts/finalgate/main.go; scores remain from the recorded run.
 app test functions: 816
 lrecon digest: 472c0247d4fc3d0ea4033eee40693d106be8193bb72ddcc2b100ee2da723aee2
 K1   done    0.8753
