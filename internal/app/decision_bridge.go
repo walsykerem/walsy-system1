@@ -1322,7 +1322,6 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 		}
 	}()
 	abandon := make(chan struct{})
-	ready := make(chan struct{}, 1)
 	// Advisory decision work runs on one worker off the read loop, so a slow
 	// SO call never stalls the frames behind it. Enforcing gating stays inline
 	// because a refusal must be answered before the frame is forwarded.
@@ -1362,10 +1361,6 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 			frame, err := readFrame(br)
 			if len(frame) > 0 {
 				relayLog("client", frame)
-				select {
-				case ready <- struct{}{}:
-				default:
-				}
 				enforcing := soMode() == "enforcing"
 				if enforcing {
 					soConfigMu.RLock()
@@ -1393,7 +1388,7 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 				}
 				// Forward first in advisory: never hold a client frame hostage.
 				// A dead upstream must end this loop, not keep the slot alive.
-				if _, err := upstreamIn.Write(frame); err != nil {
+				if err := writeUpstreamFrame(upstreamIn, frame); err != nil {
 					failWrite()
 					break readLoop
 				}
@@ -1457,8 +1452,6 @@ serverLoop:
 			select {
 			case <-done:
 				break waitClient
-			case <-ready:
-				continue
 			case <-writeFailed:
 				break waitClient
 			case <-time.After(100 * time.Millisecond):
@@ -1532,5 +1525,28 @@ func halfCloseWriter(w io.Writer) {
 	}
 	if c, ok := w.(interface{ Close() error }); ok {
 		_ = c.Close()
+	}
+}
+
+// writeUpstreamFrame bounds a write to upstreamIn. Socket writers get a fresh
+// per-write deadline via armWriteDeadline; writers without SetWriteDeadline (e.g.
+// io.Pipe) get a short goroutine-based fallback so a stalled upstream cannot pin
+// the bridge forever. Returns the write error, including a timeout.
+func writeUpstreamFrame(w io.Writer, frame []byte) error {
+	if _, ok := w.(interface{ SetWriteDeadline(time.Time) error }); ok {
+		armWriteDeadline(w, httpReadTimeout)
+		_, err := w.Write(frame)
+		return err
+	}
+	ch := make(chan error, 1)
+	go func() {
+		_, err := w.Write(frame)
+		ch <- err
+	}()
+	select {
+	case err := <-ch:
+		return err
+	case <-time.After(100 * time.Millisecond):
+		return errors.New("upstream write timeout")
 	}
 }

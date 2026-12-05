@@ -651,6 +651,9 @@ func (c *receiptChain) appendReceipt(r receipt) (string, error) {
 		if disk == nil {
 			return errReceiptUnsafeFile
 		}
+		if disk != c {
+			c.frames = disk.frames
+		}
 		// An outbound mirror of a frame already chained as a decision is the same
 		// request, not a second one. Unmatched server frames (no inbound receipt)
 		// still chain, so the outbound side keeps its own decision point.

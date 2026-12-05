@@ -12,7 +12,7 @@ No live SO call was made while producing this report.
 | --- | --- | --- |
 | 20 | Supervising process | no `KeepAlive+RunAtLoad` launch agent; runs inside the MCP process via `-dashboard-listen` |
 | 21 | Config parsing | `so_mode` must be set (`WALSY_SO_MODE` or config); unset or invalid is a startup refusal (exit 2), not a silent advisory default |
-| 22 | Mach-O constants | aes_sbox at 0x8c14a0 lives in __DATA,__noptrdata |
+| 22 | Mach-O constants | aes_sbox at 0x8c54a0 lives in __DATA,__noptrdata |
 | 23 | Procedures | procedures are pclntab names only; Go names recovered from __gopclntab |
 
 ## Decision path (single surviving diagram)

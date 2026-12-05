@@ -456,6 +456,7 @@ func routerAudit(event string, kv ...string) {
 
 var (
 	auditDirMu   sync.Mutex
+	auditFileMu  sync.Mutex
 	auditDirPath string
 )
 
@@ -491,6 +492,8 @@ func auditDirForget(home string) {
 // stalling the relay hot path; the same fstat also drives rotation, so the hot
 // path needs no pre-open Lstat.
 func openAuditFile(path string) (*os.File, error) {
+	auditFileMu.Lock()
+	defer auditFileMu.Unlock()
 	flags := os.O_WRONLY | os.O_CREATE | os.O_APPEND | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
 	f, err := os.OpenFile(path, flags, 0600)
 	if err != nil {

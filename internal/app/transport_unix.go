@@ -149,6 +149,10 @@ func serveUnix(l net.Listener, dial func() (net.Conn, error)) {
 		c, err := l.Accept()
 		if err != nil {
 			<-sem
+			if ne, ok := err.(net.Error); ok && ne.Temporary() {
+				time.Sleep(5 * time.Millisecond)
+				continue
+			}
 			handlers.Wait()
 			return
 		}
@@ -169,6 +173,7 @@ func serveUnix(l net.Listener, dial func() (net.Conn, error)) {
 				d := newDecisionBridge()
 				br := bufio.NewReader(c)
 				for {
+					_ = c.SetReadDeadline(time.Now().Add(httpReadTimeout))
 					raw, err := readFrame(br)
 					if err != nil {
 						if err == io.EOF && len(raw) > 0 {
