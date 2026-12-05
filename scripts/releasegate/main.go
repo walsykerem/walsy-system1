@@ -359,6 +359,8 @@ func freshEvidence(root, rel, body string) error {
 	}
 	// A marker with trailing text is still a marker: a line that cannot be
 	// parsed must fail closed instead of silently skipping the freshness check.
+	// Check each line separately: a regex hit on a different valid line must not
+	// hide a malformed duplicate.
 	for _, line := range []struct {
 		marker string
 		re     *regexp.Regexp
@@ -366,8 +368,18 @@ func freshEvidence(root, rel, body string) error {
 		{"app test functions:", recordedTests},
 		{"lrecon digest:", recordedDigest},
 	} {
-		if strings.Contains(body, line.marker) && line.re.FindStringSubmatch(body) == nil {
-			return fmt.Errorf("evidence %s has malformed %s line", rel, strings.TrimSuffix(line.marker, ":"))
+		found := 0
+		for _, text := range strings.Split(body, "\n") {
+			if !strings.Contains(text, line.marker) {
+				continue
+			}
+			found++
+			if line.re.FindStringSubmatch(text) == nil {
+				return fmt.Errorf("evidence %s has malformed %s line", rel, strings.TrimSuffix(line.marker, ":"))
+			}
+		}
+		if found > 1 {
+			return fmt.Errorf("evidence %s has %d %s lines, want one", rel, found, strings.TrimSuffix(line.marker, ":"))
 		}
 	}
 	if m := recordedTests.FindStringSubmatch(body); m != nil {

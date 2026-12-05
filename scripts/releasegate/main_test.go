@@ -213,6 +213,23 @@ func TestFinalgateEvidenceRejectsMalformedFreshnessLines(t *testing.T) {
 	}
 }
 
+func TestFinalgateEvidenceRejectsDuplicateFreshnessLines(t *testing.T) {
+	root := t.TempDir()
+	rel := filepath.Join(root, filepath.FromSlash(evidenceFiles[0]))
+	writeEvidence(t, root)
+	b, err := os.ReadFile(rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	duplicate := string(b) + "\napp test functions: 0 (old)\n"
+	if err := os.WriteFile(rel, []byte(duplicate), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "malformed") {
+		t.Fatalf("checkEvidence(duplicate marker) = %v, want malformed", err)
+	}
+}
+
 func TestConfigValueFromRejectsUnsafeFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.txt")
