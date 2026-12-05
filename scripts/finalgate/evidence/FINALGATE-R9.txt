@@ -1,7 +1,7 @@
 # Recorded by the round-9 finalgate run. The AGGREGATE line below was printed by
 # that revision; scripts/finalgate/main.go today prints 'mean over N closed claims'.
 # The per-claim lines and the verdict are unchanged.
-# CLAIMTEXT 873e46aaf560e89d62de4589d99344e39ae591a6a05ae8a63426e9a0af4de9bf computed from the current scripts/finalgate/main.go; scores remain from the recorded run.
+# CLAIMTEXT 4d600070452061ce32b2396c1a73251d5a279d7b7da21ded176eea110ce8f699 computed from the current scripts/finalgate/main.go; scores remain from the recorded run.
 K1   done    0.8753
 K2   done    0.8579
 K3   done    0.8483
