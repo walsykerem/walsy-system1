@@ -91,11 +91,26 @@ func TestSimR5DialFailureDrainShortDeadline(t *testing.T) {
 		clients = append(clients, c)
 	}
 
-	for i := 0; i < unixMaxConns+1; i++ {
+	for i := 0; i < unixMaxConns; i++ {
 		select {
 		case <-admittedCh:
 		case <-time.After(2 * time.Second):
-			t.Fatalf("only %d/%d upstream dials admitted within 2s", i, unixMaxConns+1)
+			t.Fatalf("only %d/%d sem slots admitted within 2s", i, unixMaxConns)
 		}
+	}
+	select {
+	case <-admittedCh:
+		t.Fatalf("dial admitted beyond %d concurrent slots", unixMaxConns)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if uc, ok := clients[0].(*net.UnixConn); !ok {
+		t.Fatalf("client 0 is %T, want *net.UnixConn", clients[0])
+	} else if err := uc.CloseWrite(); err != nil {
+		t.Fatalf("half-close client 0: %v", err)
+	}
+	select {
+	case <-admittedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("slot not drained after client half-close")
 	}
 }

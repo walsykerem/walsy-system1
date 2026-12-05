@@ -1336,8 +1336,6 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 						// shortcut: a writer without SetWriteDeadline can stay blocked
 						// on caller-owned stdout; abandon it, do not join it at teardown.
 						return
-					case <-stopWriting:
-						return
 					case <-time.After(httpReadTimeout):
 						failWrite()
 						return
@@ -1345,6 +1343,8 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 				}
 			case <-stopWriting:
 				for {
+					// shortcut: no stopWriting arm here -- teardown must finish the
+					// buffered refusal; the timeout bounds a writer that never returns.
 					select {
 					case resp := <-clientReplies:
 						if _, ok := clientOut.(interface{ SetWriteDeadline(time.Time) error }); ok {
@@ -1367,8 +1367,6 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 								}
 							case <-writeFailed:
 								return
-							case <-stopWriting:
-								return
 							case <-time.After(httpReadTimeout):
 								failWrite()
 								return
@@ -1390,21 +1388,36 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 	advStop := make(chan struct{})
 	go func() {
 		defer close(advDone)
+		process := func(frame []byte) {
+			if soMode() == "enforcing" {
+				return
+			}
+			soConfigMu.RLock()
+			d.inspectClient(frame)
+			d.advisoryHooks(frame)
+			soConfigMu.RUnlock()
+		}
 		for {
 			select {
-			case <-advStop:
-				return
 			case frame, ok := <-advCh:
 				if !ok {
 					return
 				}
-				if soMode() == "enforcing" {
-					continue
+				process(frame)
+			case <-advStop:
+				// shortcut: drain queued advisory work before exit; caller-owned
+				// stdin can keep readLoop alive, so advCh close cannot unblock us.
+				for {
+					select {
+					case frame, ok := <-advCh:
+						if !ok {
+							return
+						}
+						process(frame)
+					default:
+						return
+					}
 				}
-				soConfigMu.RLock()
-				d.inspectClient(frame)
-				d.advisoryHooks(frame)
-				soConfigMu.RUnlock()
 			}
 		}
 	}()

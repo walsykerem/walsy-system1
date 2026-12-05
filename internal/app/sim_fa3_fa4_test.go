@@ -122,6 +122,8 @@ func TestSimFA3AdvisoryDefaultAndPostFlush(t *testing.T) {
 
 	frame := w26_http_frame(31, "classify post flush proof")
 	gotCh := make(chan w26_resp, 1)
+	releaseBody := make(chan struct{})
+	t.Cleanup(func() { close(releaseBody) }) // keep r.Context live until FA3 assertions
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -141,6 +143,7 @@ func TestSimFA3AdvisoryDefaultAndPostFlush(t *testing.T) {
 		buf := make([]byte, len(frame))
 		n, _ := io.ReadFull(resp.Body, buf)
 		gotCh <- w26_resp{status: resp.StatusCode, body: string(buf[:n])}
+		<-releaseBody // closing the body early cancels the server request context
 	}()
 
 	// The decision path really reached the stub (not a short-circuit).
