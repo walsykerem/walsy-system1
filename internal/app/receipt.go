@@ -697,6 +697,7 @@ func (c *receiptChain) appendReceipt(r receipt) (string, error) {
 		// Rotate before the live store crosses the cap, so a reload never reads
 		// more than maxReceiptStoreBytes. The segment header keeps seq/head
 		// continuous and truncating in place preserves the evidence hard link.
+		rotated := false
 		if !newStore && disk.seq > 0 {
 			if st, err := os.Lstat(path); err != nil {
 				return err
@@ -704,7 +705,14 @@ func (c *receiptChain) appendReceipt(r receipt) (string, error) {
 				if err := rotateReceiptStore(path, disk.seq, disk.head); err != nil {
 					return err
 				}
+				rotated = true
 			}
+		}
+		if rotated {
+			// The live segment no longer carries archived FrameIDs; drop them
+			// from the in-memory dedup set so it cannot grow across rotations.
+			disk.frames = make(map[string]bool)
+			c.frames = disk.frames
 		}
 		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
 		if err != nil {

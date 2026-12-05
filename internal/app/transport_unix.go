@@ -192,6 +192,7 @@ func serveUnix(l net.Listener, dial func() (net.Conn, error)) {
 				// dial failure frees the concurrency slot at once.
 				if uc, ok := c.(*net.UnixConn); ok {
 					_ = uc.CloseWrite()
+					_ = c.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
 					_, _ = io.Copy(io.Discard, c)
 				}
 				return

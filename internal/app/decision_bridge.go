@@ -1359,7 +1359,7 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 				armReadDeadline(clientIn, deadline)
 			}
 			frame, err := readFrame(br)
-			if len(frame) > 0 {
+			if len(frame) > 0 && (err == nil || err == io.EOF) {
 				relayLog("client", frame)
 				enforcing := soMode() == "enforcing"
 				if enforcing {
@@ -1419,7 +1419,7 @@ serverLoop:
 			armReadDeadline(upstreamOut, deadline)
 		}
 		frame, err := readFrame(br)
-		if len(frame) > 0 {
+		if len(frame) > 0 && (err == nil || err == io.EOF) {
 			relayLog("server", frame)
 			enforcing := soMode() == "enforcing"
 			soConfigMu.RLock()

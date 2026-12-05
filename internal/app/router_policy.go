@@ -494,6 +494,32 @@ func auditDirForget(home string) {
 func openAuditFile(path string) (*os.File, error) {
 	auditFileMu.Lock()
 	defer auditFileMu.Unlock()
+	// Cross-process lock: the in-process mutex does not stop two daemons
+	// from racing os.Rename/truncate on the shared audit file. Hold an
+	// exclusive flock for the whole open+rotation so only one process renames.
+	lockPath := path + ".lock"
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0700); err != nil {
+		return nil, err
+	}
+	lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if st, err := lf.Stat(); err != nil {
+		lf.Close()
+		return nil, err
+	} else if !st.Mode().IsRegular() {
+		lf.Close()
+		return nil, fmt.Errorf("audit lock path is not a regular file")
+	}
+	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX); err != nil {
+		lf.Close()
+		return nil, err
+	}
+	defer func() {
+		_ = syscall.Flock(int(lf.Fd()), syscall.LOCK_UN)
+		lf.Close()
+	}()
 	flags := os.O_WRONLY | os.O_CREATE | os.O_APPEND | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
 	f, err := os.OpenFile(path, flags, 0600)
 	if err != nil {
