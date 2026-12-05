@@ -123,6 +123,10 @@ func listenUnix(path string) (net.Listener, error) {
 // loop waits; new clients queue in the listen backlog.
 const unixMaxConns = 64
 
+// unixDialTimeout bounds one upstream dial: an unbounded dial parks one of the
+// unixMaxConns slots (and the accept loop behind a full sem) forever.
+const unixDialTimeout = 5 * time.Second
+
 // armWriteDeadline bounds one client write. A client that sends frames but
 // never reads blocks the bridge writer forever and pins one of the 64 unix
 // slots (and its fds) until the process exits. Only sockets expose
@@ -138,22 +142,82 @@ func armWriteDeadline(w io.Writer, timeout time.Duration) {
 // no-op (drain + EOF), never a 503 or a synthetic error frame.
 func serveUnix(l net.Listener, dial func() (net.Conn, error)) {
 	sem := make(chan struct{}, unixMaxConns)
-	// Handlers are joined on listener close: a caller that stops the listener
-	// must not leave a goroutine reading the SO globals behind it.
+	// accepted carries connections from the sole acceptor goroutine. Closing
+	// the listener unblocks that goroutine's Accept and closes done, which
+	// interrupts a serve loop parked on the full semaphore.
+	accepted := make(chan net.Conn, 1)
+	done := make(chan struct{})
+	acceptorDone := make(chan struct{})
+	var doneOnce sync.Once
+	signalDone := func() { doneOnce.Do(func() { close(done) }) }
+
+	var mu sync.Mutex
+	active := make(map[net.Conn]struct{})
 	var handlers sync.WaitGroup
-	for {
-		// Take the slot before accepting: while the cap is full the kernel
-		// backlog is the queue, so a waiting client's own read deadline starts
-		// when it is actually served rather than burning while it queues.
-		sem <- struct{}{}
-		c, err := l.Accept()
-		if err != nil {
-			<-sem
-			if ne, ok := err.(net.Error); ok && ne.Temporary() {
-				time.Sleep(5 * time.Millisecond)
-				continue
+
+	go func() {
+		defer close(acceptorDone)
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				if ne, ok := err.(net.Error); ok && ne.Temporary() {
+					time.Sleep(5 * time.Millisecond)
+					continue
+				}
+				signalDone()
+				return
 			}
-			handlers.Wait()
+			select {
+			case accepted <- c:
+			case <-done:
+				_ = c.Close()
+				return
+			}
+		}
+	}()
+
+	closeActive := func() {
+		mu.Lock()
+		for c := range active {
+			_ = c.Close()
+		}
+		mu.Unlock()
+	}
+	finish := func() {
+		// Unblock the acceptor if it is waiting to hand off a connection.
+		for {
+			select {
+			case c := <-accepted:
+				_ = c.Close()
+			case <-acceptorDone:
+				closeActive()
+				handlers.Wait()
+				return
+			}
+		}
+	}
+
+	for {
+		var c net.Conn
+		select {
+		case sem <- struct{}{}:
+			select {
+			case c = <-accepted:
+			case <-done:
+				<-sem
+				finish()
+				return
+			}
+		case c = <-accepted:
+			select {
+			case sem <- struct{}{}:
+			case <-done:
+				_ = c.Close()
+				finish()
+				return
+			}
+		case <-done:
+			finish()
 			return
 		}
 		// Bound a silent client so a stalled frame cannot pin a slot forever.
@@ -162,11 +226,19 @@ func serveUnix(l net.Listener, dial func() (net.Conn, error)) {
 		// refreshes reads per frame, so a shared write clock would silently cut
 		// off replies after 30s on a long-lived session.
 		_ = c.SetReadDeadline(time.Now().Add(httpReadTimeout))
+		mu.Lock()
+		active[c] = struct{}{}
+		mu.Unlock()
 		handlers.Add(1)
 		go func() {
 			defer handlers.Done()
 			defer func() { <-sem }()
-			defer c.Close()
+			defer func() {
+				mu.Lock()
+				delete(active, c)
+				mu.Unlock()
+				_ = c.Close()
+			}()
 			if dial == nil {
 				// No upstream stays a transparent no-op, but every frame still
 				// passes the shared decision hook before it is discarded.
@@ -192,7 +264,7 @@ func serveUnix(l net.Listener, dial func() (net.Conn, error)) {
 				// dial failure frees the concurrency slot at once.
 				if uc, ok := c.(*net.UnixConn); ok {
 					_ = uc.CloseWrite()
-					_ = c.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+					_ = c.SetReadDeadline(time.Now().Add(httpReadTimeout))
 					_, _ = io.Copy(io.Discard, c)
 				}
 				return

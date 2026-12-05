@@ -197,7 +197,7 @@ func runUnix(path, upstream string) {
 	}
 	var dial func() (net.Conn, error)
 	if upstream != "" {
-		dial = func() (net.Conn, error) { return net.Dial("unix", upstream) }
+		dial = func() (net.Conn, error) { return net.DialTimeout("unix", upstream, unixDialTimeout) }
 	}
 	emitMetric(metric{Seq: 1, PID: os.Getpid(), Decision: "passthrough", Reason: "shadow", Passthrough: true, ListenAddr: l.Addr().String()})
 	serveUnix(l, dial)

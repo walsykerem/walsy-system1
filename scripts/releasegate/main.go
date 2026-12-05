@@ -5,6 +5,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -14,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -183,6 +186,13 @@ func finalgateShape(root, body string) error {
 	if a[1] != "0" {
 		return fmt.Errorf("evidence FINALGATE-R9.txt records %s open claims", a[1])
 	}
+	digest, err := claimTextFingerprint(root)
+	if err != nil {
+		return err
+	}
+	if !strings.Contains(body, "CLAIMTEXT "+digest) {
+		return errors.New("evidence FINALGATE-R9.txt claim text differs from scripts/finalgate/main.go")
+	}
 	return nil
 }
 
@@ -204,6 +214,40 @@ func finalgateClaimIDs(root string) ([]string, error) {
 	return ids, nil
 }
 
+// claimTextFingerprint hashes the claim text as well as its id, so a recorded
+// verdict cannot be reused after the claim it was asked about changes.
+func claimTextFingerprint(root string) (string, error) {
+	raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash("scripts/finalgate/main.go")))
+	if err != nil {
+		return "", fmt.Errorf("cannot read the final gate claims: %w", err)
+	}
+	texts := map[string]string{}
+	for _, hit := range claimTextLine.FindAllStringSubmatch(string(raw), -1) {
+		text, err := strconv.Unquote(hit[2])
+		if err != nil {
+			return "", fmt.Errorf("cannot read claim K%s text: %w", hit[1], err)
+		}
+		texts[hit[1]] = text
+	}
+	if len(texts) == 0 {
+		return "", errors.New("no final gate claim list in scripts/finalgate/main.go")
+	}
+	ids := make([]string, 0, len(texts))
+	for id := range texts {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		a, _ := strconv.Atoi(ids[i])
+		b, _ := strconv.Atoi(ids[j])
+		return a < b
+	})
+	h := sha256.New()
+	for _, id := range ids {
+		fmt.Fprintf(h, "%s\x00%s\n", id, texts[id])
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
 // testShape wants the recorded go test output of one named test: the run
 // line, the PASS line and the package result line the test run prints.
 func testShape(rel, body, test string) error {
@@ -221,7 +265,7 @@ func testShape(rel, body, test string) error {
 
 // evidenceAnchors is what each cited file must contain to be that file's proof.
 var evidenceAnchors = map[string][]string{
-	"scripts/finalgate/evidence/FINALGATE-R9.txt": {"AGGREGATE ", "VERDICT COMPLETE"},
+	"scripts/finalgate/evidence/FINALGATE-R9.txt": {"# Recorded by the round-9 finalgate run", "AGGREGATE ", "VERDICT COMPLETE"},
 	"scripts/finalgate/evidence/K12.txt":          {"app test functions:", "lrecon digest:", "EXIT="},
 	"scripts/finalgate/evidence/K15.txt":          {"--- PASS: TestEveryDecisionPointSteers"},
 	"scripts/finalgate/evidence/K16.txt":          {"--- PASS: TestEveryDecisionPointLive"},
@@ -238,6 +282,7 @@ var (
 	recordedAggregate = regexp.MustCompile(`(?m)^AGGREGATE .* open ([0-9]+)$`)
 	recordedOK        = regexp.MustCompile(`(?m)^ok\s+\S+\s+\S+$`)
 	claimID           = regexp.MustCompile(`(?m)^\t\{"K([0-9]+)",`)
+	claimTextLine     = regexp.MustCompile(`(?m)^\t\{"K([0-9]+)",\s*("(?:\\.|[^"\\])*")\},?$`)
 )
 
 // transcriptVerdict checks the lines verify.sh prints about itself: the last

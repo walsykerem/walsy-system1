@@ -708,6 +708,9 @@ func unwrapParams(raw []byte, f frame) []byte {
 			dec := json.NewDecoder(bytes.NewReader(params))
 			dec.UseNumber()
 			if dec.Decode(&p) == nil {
+				if p == nil {
+					p = map[string]any{}
+				}
 				p["method"] = f.Method
 				if b, err := json.Marshal(p); err == nil {
 					return b
@@ -788,7 +791,15 @@ func (d *decisionBridge) decideFrameDetailedInner(raw []byte) (routeResult, soDe
 	}
 	// A degraded advisory exception must be on the ledger before the caller
 	// reads it; every other receipt stays off the reply path.
-	d.emitReceiptDetailed(r, f.Method, tool, det)
+	// A frame this enforcing gate will steer-block (enforcingGate:1080) must
+	// chain its final enforcement action, not the upstream admit: use a deny
+	// copy with a bounded outcome. The returned routeResult is unchanged.
+	receiptR := r
+	if soMode() == soModeEnforcing && steerBlocks(r) {
+		receiptR.Decision = decDeny
+		det.Outcome = "steer-block"
+	}
+	d.emitReceiptDetailed(receiptR, f.Method, tool, det)
 	return r, r.LastDecision
 }
 
@@ -1046,14 +1057,6 @@ func (d *decisionBridge) enforcingGate(request []byte) ([]byte, bool) {
 	if soMode() == "enforcing" && !allowed {
 		return block("blocked: tool denied by router policy")
 	}
-	// Only a call that passed every refusal may license a later write. Checking
-	// earlier let a refused call record a path as touched.
-	if f.Method == "tools/call" {
-		if reason, blocked := d.guard.check(tool, toolArgs(f.Params)); blocked {
-			routerAudit("writeguard", "tool", tool, "reason", reason)
-			return block("blocked: " + reason)
-		}
-	}
 	// No SO latency charge: askSOQ keeps its own attempt counter, and charging
 	// the tool-call retry budget for oracle slowness refused the next call.
 	r, _, _ := safeDecideFrameDetailed(d, request)
@@ -1079,6 +1082,14 @@ func (d *decisionBridge) enforcingGate(request []byte) ([]byte, bool) {
 	// item's Steer is its own "continue" action, not a refusal to relay.
 	if soMode() == "enforcing" && steerBlocks(r) {
 		return block(withSteer("blocked", r.Steer))
+	}
+	// Only a call that passed every refusal may license a later write. Checking
+	// earlier let a refused call record a path as touched.
+	if f.Method == "tools/call" {
+		if reason, blocked := d.guard.check(tool, toolArgs(f.Params)); blocked {
+			routerAudit("writeguard", "tool", tool, "reason", reason)
+			return block("blocked: " + reason)
+		}
 	}
 	// Spend only after the decision and any enforcing refusal: an admitted or
 	// steered tool call is the budget boundary, not every policy check.
@@ -1303,19 +1314,65 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 		for {
 			select {
 			case resp := <-clientReplies:
-				armWriteDeadline(clientOut, httpReadTimeout)
-				if _, err := clientOut.Write(resp); err != nil {
-					failWrite()
-					return
+				if _, ok := clientOut.(interface{ SetWriteDeadline(time.Time) error }); ok {
+					armWriteDeadline(clientOut, httpReadTimeout)
+					if _, err := clientOut.Write(resp); err != nil {
+						failWrite()
+						return
+					}
+				} else {
+					ch := make(chan error, 1)
+					go func() {
+						_, err := clientOut.Write(resp)
+						ch <- err
+					}()
+					select {
+					case err := <-ch:
+						if err != nil {
+							failWrite()
+							return
+						}
+					case <-writeFailed:
+						// shortcut: a writer without SetWriteDeadline can stay blocked
+						// on caller-owned stdout; abandon it, do not join it at teardown.
+						return
+					case <-stopWriting:
+						return
+					case <-time.After(httpReadTimeout):
+						failWrite()
+						return
+					}
 				}
 			case <-stopWriting:
 				for {
 					select {
 					case resp := <-clientReplies:
-						armWriteDeadline(clientOut, httpReadTimeout)
-						if _, err := clientOut.Write(resp); err != nil {
-							failWrite()
-							return
+						if _, ok := clientOut.(interface{ SetWriteDeadline(time.Time) error }); ok {
+							armWriteDeadline(clientOut, httpReadTimeout)
+							if _, err := clientOut.Write(resp); err != nil {
+								failWrite()
+								return
+							}
+						} else {
+							ch := make(chan error, 1)
+							go func() {
+								_, err := clientOut.Write(resp)
+								ch <- err
+							}()
+							select {
+							case err := <-ch:
+								if err != nil {
+									failWrite()
+									return
+								}
+							case <-writeFailed:
+								return
+							case <-stopWriting:
+								return
+							case <-time.After(httpReadTimeout):
+								failWrite()
+								return
+							}
 						}
 					default:
 						return
@@ -1330,16 +1387,25 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 	// because a refusal must be answered before the frame is forwarded.
 	advCh := make(chan []byte, 64)
 	advDone := make(chan struct{})
+	advStop := make(chan struct{})
 	go func() {
 		defer close(advDone)
-		for frame := range advCh {
-			if soMode() == "enforcing" {
-				continue
+		for {
+			select {
+			case <-advStop:
+				return
+			case frame, ok := <-advCh:
+				if !ok {
+					return
+				}
+				if soMode() == "enforcing" {
+					continue
+				}
+				soConfigMu.RLock()
+				d.inspectClient(frame)
+				d.advisoryHooks(frame)
+				soConfigMu.RUnlock()
 			}
-			soConfigMu.RLock()
-			d.inspectClient(frame)
-			d.advisoryHooks(frame)
-			soConfigMu.RUnlock()
 		}
 	}()
 	done := make(chan struct{})
@@ -1430,10 +1496,24 @@ serverLoop:
 			soConfigMu.RUnlock()
 			// Deliver before chaining the receipt, matching the HTTP path's
 			// post-flush receipt: a stalled ledger must not withhold a reply.
-			select {
-			case clientReplies <- out:
-			case <-writeFailed:
-				break serverLoop
+			// For clients without SetWriteDeadline the writer goroutine cannot
+			// unblock serverLoop when it fills the queue; detect the full queue
+			// and fail fast before serverLoop deadlocks.
+			if _, ok := clientOut.(interface{ SetWriteDeadline(time.Time) error }); ok {
+				select {
+				case clientReplies <- out:
+				case <-writeFailed:
+					break serverLoop
+				}
+			} else {
+				select {
+				case clientReplies <- out:
+				case <-writeFailed:
+					break serverLoop
+				default:
+					failWrite()
+					break serverLoop
+				}
 			}
 			soConfigMu.RLock()
 			d.inspectServerResponse(out, enforcing)
@@ -1465,11 +1545,8 @@ serverLoop:
 	close(abandon)
 	close(stopWriting)
 	<-writerDone
-	select {
-	case <-done: // advCh closed by the same goroutine before done
-		<-advDone
-	default: // a stream reader may still be blocked on caller-owned stdin
-	}
+	close(advStop)
+	<-advDone
 }
 
 func (d *decisionBridge) inspectClient(frame []byte) {
