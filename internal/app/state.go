@@ -166,6 +166,9 @@ func readStateFile(path string) ([]byte, error) {
 	return data, nil
 }
 
+// ReadStateFile exposes the app's state-file trust boundary to release gates.
+func ReadStateFile(path string) ([]byte, error) { return readStateFile(path) }
+
 // syncDir flushes the directory entry so a completed rename survives power
 // loss. Only EINVAL (platform cannot fsync a directory) is tolerated.
 func syncDir(dir string) error {

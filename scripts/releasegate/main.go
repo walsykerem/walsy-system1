@@ -265,7 +265,7 @@ func testShape(rel, body, test string) error {
 
 // evidenceAnchors is what each cited file must contain to be that file's proof.
 var evidenceAnchors = map[string][]string{
-	"scripts/finalgate/evidence/FINALGATE-R9.txt": {"# Recorded by the round-9 finalgate run", "AGGREGATE ", "VERDICT COMPLETE"},
+	"scripts/finalgate/evidence/FINALGATE-R9.txt": {"# Recorded by the round-9 finalgate run", "app test functions: ", "lrecon digest: ", "AGGREGATE ", "VERDICT COMPLETE"},
 	"scripts/finalgate/evidence/K12.txt":          {"app test functions:", "lrecon digest:", "EXIT="},
 	"scripts/finalgate/evidence/K15.txt":          {"--- PASS: TestEveryDecisionPointSteers"},
 	"scripts/finalgate/evidence/K16.txt":          {"--- PASS: TestEveryDecisionPointLive"},
@@ -619,7 +619,11 @@ func configValue(key string) string {
 	if err != nil {
 		return ""
 	}
-	b, err := os.ReadFile(filepath.Join(home, ".walsy-system1", "config.txt"))
+	return configValueFrom(filepath.Join(home, ".walsy-system1", "config.txt"), key)
+}
+
+func configValueFrom(path, key string) string {
+	b, err := app.ReadStateFile(path)
 	if err != nil {
 		return ""
 	}

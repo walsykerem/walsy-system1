@@ -2,6 +2,8 @@
 # that revision; scripts/finalgate/main.go today prints 'mean over N closed claims'.
 # The per-claim lines and the verdict are unchanged.
 # CLAIMTEXT 29e06a8c782284790896d75574773a8dfd9e01a9b68b66b36b58ecf3ededbf04 computed from the current scripts/finalgate/main.go; scores remain from the recorded run.
+app test functions: 815
+lrecon digest: ec61e157f4f62399db331429af784827963a106bd02e02a2a61a472387a30a9d
 K1   done    0.8753
 K2   done    0.8579
 K3   done    0.8483

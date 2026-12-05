@@ -114,7 +114,7 @@ func writeEvidence(t *testing.T, root string) {
 		t.Fatal(err)
 	}
 	bodies := []string{
-		"# Recorded by the round-9 finalgate run\nCLAIMTEXT " + digest + "\n" +
+		"# Recorded by the round-9 finalgate run\napp test functions: 0\nlrecon digest: " + fixtureDigest + "\nCLAIMTEXT " + digest + "\n" +
 			transcript.String() + "AGGREGATE 0.9000 mean over 24 claims, min 0.9000, open 0\nVERDICT COMPLETE 24/24\n",
 		"== 1/10 gofmt ==\napp test functions: 0\nlrecon digest: " + fixtureDigest + "\nPASS 10/10\nEXIT=0\n",
 		"=== RUN   TestEveryDecisionPointSteers\n--- PASS: TestEveryDecisionPointSteers (0.12s)\nPASS\nok  \twalsy-system1\t0.513s\n",
@@ -142,6 +142,81 @@ func TestRunRequiresCitedEvidence(t *testing.T) {
 	}
 	if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "evidence missing") {
 		t.Fatalf("checkEvidence(one missing) = %v, want evidence missing", err)
+	}
+}
+
+func setFinalgateAnchors(t *testing.T, root, count, digest string) {
+	t.Helper()
+	rel := filepath.Join(root, filepath.FromSlash(evidenceFiles[0]))
+	b, err := os.ReadFile(rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := strings.NewReplacer("app test functions: 0", "app test functions: "+count,
+		"lrecon digest: "+fixtureDigest, "lrecon digest: "+digest)
+	if err := os.WriteFile(rel, []byte(r.Replace(string(b))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFinalgateEvidenceFreshness(t *testing.T) {
+	root := t.TempDir()
+	rel := filepath.Join(root, filepath.FromSlash(evidenceFiles[0]))
+	for _, tc := range []struct{ name, old, new string }{
+		{"test count", "app test functions: 0", "app test functions: 1"},
+		{"digest", "lrecon digest: " + fixtureDigest, "lrecon digest: " + strings.Repeat("d", 64)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeEvidence(t, root)
+			b, err := os.ReadFile(rel)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(b), tc.old) {
+				t.Fatalf("fixture lacks %q", tc.old)
+			}
+			stale := strings.Replace(string(b), tc.old, tc.new, 1)
+			if err := os.WriteFile(rel, []byte(stale), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "evidence stale") {
+				t.Fatalf("checkEvidence(stale %s) = %v, want evidence stale", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestConfigValueFromRejectsUnsafeFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.txt")
+	if err := os.WriteFile(path, []byte("evren_api_key=secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := configValueFrom(path, "evren_api_key"); got != "secret" {
+		t.Fatalf("configValueFrom(0600) = %q, want secret", got)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := configValueFrom(path, "evren_api_key"); got != "" {
+		t.Fatalf("configValueFrom(0644) = %q, want empty", got)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.txt")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if got := configValueFrom(link, "evren_api_key"); got != "" {
+		t.Fatalf("configValueFrom(symlink) = %q, want empty", got)
+	}
+	big := filepath.Join(dir, "big.txt")
+	if err := os.WriteFile(big, []byte(strings.Repeat("x", (1<<20)+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := configValueFrom(big, "evren_api_key"); got != "" {
+		t.Fatalf("configValueFrom(oversize) = %q, want empty", got)
 	}
 }
 
@@ -178,6 +253,7 @@ func TestCheckEvidenceRejectsStaleTranscript(t *testing.T) {
 			t.Fatalf("checkEvidence(stale count) = %v, want evidence stale", err)
 		}
 		k12(t, root, k12Body("app test functions: 2\nlrecon digest: "+fixtureDigest+""))
+		setFinalgateAnchors(t, root, "2", fixtureDigest)
 		if err := checkEvidence(root); err != nil {
 			t.Fatalf("checkEvidence(current count) = %v", err)
 		}
@@ -215,6 +291,7 @@ func TestCheckEvidenceRejectsStaleTranscript(t *testing.T) {
 			t.Fatalf("checkEvidence(stale digest) = %v, want evidence stale", err)
 		}
 		k12(t, root, k12Body("app test functions: 0\nlrecon digest: "+strings.Repeat("a", 64)))
+		setFinalgateAnchors(t, root, "0", strings.Repeat("a", 64))
 		if err := checkEvidence(root); err != nil {
 			t.Fatalf("checkEvidence(current digest) = %v", err)
 		}
@@ -291,7 +368,7 @@ func TestCheckEvidenceRejectsSummaries(t *testing.T) {
 	t.Run("final gate summary instead of the transcript", func(t *testing.T) {
 		root := t.TempDir()
 		writeEvidence(t, root)
-		summary := "# Recorded by the round-9 finalgate run\nK1 done 0.9\nAGGREGATE 0.9 mean over 1 claims\nVERDICT COMPLETE 1/1\n"
+		summary := "# Recorded by the round-9 finalgate run\napp test functions: 0\nlrecon digest: " + fixtureDigest + "\nK1 done 0.9\nAGGREGATE 0.9 mean over 1 claims\nVERDICT COMPLETE 1/1\n"
 		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(evidenceFiles[0])), []byte(summary), 0o600); err != nil {
 			t.Fatal(err)
 		}
