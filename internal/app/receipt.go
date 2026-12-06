@@ -395,6 +395,31 @@ func rotateReceiptStore(path string, baseSeq int, baseHead []byte) error {
 	return lf.Close()
 }
 
+// verifyArchivedSegment proves the archive a live segment header names as its
+// base: it must exist, verify as a chain on its own, and end exactly at
+// baseSeq/baseHead. Recursion terminates because an archive's header must name
+// a strictly smaller base_seq, and every base_seq is positive.
+func verifyArchivedSegment(baseSeq int, baseHead []byte) bool {
+	path, err := receiptStorePath()
+	if err != nil {
+		return false
+	}
+	archive := filepath.Join(filepath.Dir(path), "receipt.chain."+strconv.Itoa(baseSeq)+".archive")
+	raw, err := readReceiptStore(archive)
+	if err != nil {
+		return false
+	}
+	first, _, _ := bytes.Cut(bytes.TrimSpace(raw), []byte("\n"))
+	if bytes.HasPrefix(first, []byte(`{"base_seq":`)) {
+		var seg receiptSegment
+		if err := json.Unmarshal(first, &seg); err != nil || seg.BaseSeq >= baseSeq {
+			return false
+		}
+	}
+	c := verifyReceiptChain(raw, false)
+	return c != nil && c.seq == baseSeq && bytes.Equal(c.head, baseHead)
+}
+
 // readReceiptTail reads only the bytes appended after offset. It refuses the
 // same unsafe inodes as readReceiptStore.
 func readReceiptTail(offset int64) ([]byte, error) {
