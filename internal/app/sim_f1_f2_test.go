@@ -486,9 +486,10 @@ func TestHTTPInterleavedSessionsKeepOwnPin(t *testing.T) {
 	}
 }
 
-// Session ids arrive in a client header, so the pin map is bounded. A new
-// session past the cap must fail closed instead of silently re-pinning.
-func TestHTTPSessionPinCapFailsClosed(t *testing.T) {
+// Session ids arrive in a client header, so the pin map is bounded. Past the cap
+// the stalest pin is evicted and a fresh session is still served, instead of
+// every new session being refused for the rest of the process lifetime.
+func TestHTTPSessionPinCapEvictsStalest(t *testing.T) {
 	w01_env(t)
 	w01_so(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(w01_answer("yes", 0.9)))
@@ -501,12 +502,18 @@ func TestHTTPSessionPinCapFailsClosed(t *testing.T) {
 		}
 	}
 	ident, ok := d.refreshIdentityForSession("over-cap")
-	if ok {
-		t.Fatal("cap accepted a new session id")
+	if !ok {
+		t.Fatal("cap refused a new session id")
+	}
+	if len(d.sessionPins) != maxSessionPins {
+		t.Fatalf("pin map size %d, want %d", len(d.sessionPins), maxSessionPins)
+	}
+	if _, kept := d.sessionPins["s-0"]; kept {
+		t.Fatal("stalest session pin was not evicted")
 	}
 	t.Setenv("WALSY_SO_MODE", soModeEnforcing)
 	req := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},` + w01_caps + `}}`)
-	if resp, blocked := d.enforcingGate(req, ident); !blocked || !strings.Contains(string(resp), "so-unpinned-oracle") {
-		t.Fatalf("over-cap session was not refused: blocked=%v resp=%s", blocked, resp)
+	if resp, blocked := d.enforcingGate(req, ident); blocked {
+		t.Fatalf("fresh session refused after cap: resp=%s", resp)
 	}
 }

@@ -42,6 +42,7 @@ type sessionIdentity struct {
 	pin      []byte
 	endpoint string
 	valid    bool
+	lastUsed time.Time // drives least-recently-used eviction from sessionPins
 }
 
 type decisionBridge struct {
@@ -1660,6 +1661,23 @@ func halfCloseWriter(w io.Writer) {
 // the bridge forever. Returns the write error, including a timeout.
 func writeUpstreamFrame(w io.Writer, frame []byte) error {
 	if _, ok := w.(interface{ SetWriteDeadline(time.Time) error }); ok {
+		armWriteDeadline(w, httpReadTimeout)
+		_, err := w.Write(frame)
+		return err
+	}
+	ch := make(chan error, 1)
+	go func() {
+		_, err := w.Write(frame)
+		ch <- err
+	}()
+	select {
+	case err := <-ch:
+		return err
+	case <-time.After(100 * time.Millisecond):
+		return errors.New("upstream write timeout")
+	}
+}
+k := w.(interface{ SetWriteDeadline(time.Time) error }); ok {
 		armWriteDeadline(w, httpReadTimeout)
 		_, err := w.Write(frame)
 		return err
