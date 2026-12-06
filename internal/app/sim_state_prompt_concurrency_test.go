@@ -73,7 +73,7 @@ func TestSimPromptMemoisedRead(t *testing.T) {
 // every update. Without the read-modify-write lock, adds and removes are lost.
 func TestSimPromptConcurrentWrites(t *testing.T) {
 	simPromptHome(t)
-	const adds = 24
+	const adds = 19 // 19 initial + 12 replacements = 31, under maxPrompts=32
 	const defaults = 8
 	var wg sync.WaitGroup
 	start := make(chan struct{})

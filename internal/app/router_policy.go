@@ -15,14 +15,17 @@ import (
 )
 
 const (
-	routerDir             = ".walsy-system1"
-	routerAuditName       = "audit.jsonl"
-	routerAuditMaxBytes   = 8 << 20
-	routerDefaultBudget   = 3
-	routerDefaultFailures = 3
-	routerDefaultCooldown = 30 * time.Second
-	routerMaxConfigBytes  = 64 << 10
-	routerMaxFieldLen     = 64
+	routerDir           = ".walsy-system1"
+	routerAuditName     = "audit.jsonl"
+	routerAuditMaxBytes = 8 << 20
+	// A stopped daemon can hold the audit flock indefinitely; O_NONBLOCK on
+	// open does not bound flock(2). Bound the decision path instead.
+	routerAuditLockTimeout = 500 * time.Millisecond
+	routerDefaultBudget    = 3
+	routerDefaultFailures  = 3
+	routerDefaultCooldown  = 30 * time.Second
+	routerMaxConfigBytes   = 64 << 10
+	routerMaxFieldLen      = 64
 	// routerMaxBreakers bounds the per-tool breaker table; the key is a
 	// caller-supplied tool name, so the table needs a ceiling.
 	routerMaxBreakers = 512
@@ -486,13 +489,20 @@ func auditDirForget(home string) {
 // a regular file. It is used by tests; the hot path uses appendAuditLine so the
 // lock spans the write too.
 func openAuditFile(path string) (*os.File, error) {
-	auditFileMu.Lock()
-	defer auditFileMu.Unlock()
+	// Standalone callers never ran auditDirReady, so the directory is prepared
+	// here instead of on every locked row.
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return nil, err
+	}
+	// Take the cross-process lock first so a foreign flock holder cannot pin
+	// auditFileMu while this process waits.
 	lf, err := lockAuditFile(path)
 	if err != nil {
 		return nil, err
 	}
 	defer unlockAuditFile(lf)
+	auditFileMu.Lock()
+	defer auditFileMu.Unlock()
 	return openAuditFileLocked(path)
 }
 
@@ -501,13 +511,13 @@ func openAuditFile(path string) (*os.File, error) {
 // ".1" and this row would be written to the old inode, then lost when the next
 // rotation replaces ".1".
 func appendAuditLine(path string, line []byte) error {
-	auditFileMu.Lock()
-	defer auditFileMu.Unlock()
 	lf, err := lockAuditFile(path)
 	if err != nil {
 		return err
 	}
 	defer unlockAuditFile(lf)
+	auditFileMu.Lock()
+	defer auditFileMu.Unlock()
 	f, err := openAuditFileLocked(path)
 	if err != nil {
 		return err
@@ -519,12 +529,12 @@ func appendAuditLine(path string, line []byte) error {
 
 // lockAuditFile takes the cross-process lock: the in-process mutex does not stop
 // two daemons from racing os.Rename/truncate on the shared audit file. The
-// caller holds an exclusive flock for the whole open+rotation+append.
+// caller holds an exclusive flock for the whole open+rotation+append. Acquisition
+// is bounded with LOCK_NB so a stopped lock holder cannot park the decision path.
+// The directory is not created here: routerAudit caches auditDirReady and
+// retries on ENOENT, and the standalone opener prepares its own.
 func lockAuditFile(path string) (*os.File, error) {
 	lockPath := path + ".lock"
-	if err := os.MkdirAll(filepath.Dir(lockPath), 0700); err != nil {
-		return nil, err
-	}
 	lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
 	if err != nil {
 		return nil, err
@@ -536,11 +546,22 @@ func lockAuditFile(path string) (*os.File, error) {
 		lf.Close()
 		return nil, fmt.Errorf("audit lock path is not a regular file")
 	}
-	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX); err != nil {
-		lf.Close()
-		return nil, err
+	deadline := time.Now().Add(routerAuditLockTimeout)
+	for {
+		err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return lf, nil
+		}
+		if err != syscall.EWOULDBLOCK {
+			lf.Close()
+			return nil, err
+		}
+		if !time.Now().Before(deadline) {
+			lf.Close()
+			return nil, fmt.Errorf("audit lock timeout after %s: %w", routerAuditLockTimeout, err)
+		}
+		time.Sleep(time.Millisecond)
 	}
-	return lf, nil
 }
 
 func unlockAuditFile(lf *os.File) {

@@ -119,8 +119,10 @@ func listenUnix(path string) (net.Listener, error) {
 }
 
 // unixMaxConns caps concurrent served connections, so a burst of accepted
-// sockets cannot spawn goroutines without bound. Beyond the cap the accept
-// loop waits; new clients queue in the listen backlog.
+// sockets cannot spawn goroutines without bound. Beyond the cap, accepted
+// sockets wait in the handoff queue; once that is full too, the acceptor
+// closes the extra socket instead of blocking (a blocked acceptor could not
+// observe listener closure, so shutdown hung).
 const unixMaxConns = 64
 
 // unixDialTimeout bounds one upstream dial: an unbounded dial parks one of the
@@ -142,10 +144,11 @@ func armWriteDeadline(w io.Writer, timeout time.Duration) {
 // no-op (drain + EOF), never a 503 or a synthetic error frame.
 func serveUnix(l net.Listener, dial func() (net.Conn, error)) {
 	sem := make(chan struct{}, unixMaxConns)
-	// accepted carries connections from the sole acceptor goroutine. Closing
-	// the listener unblocks that goroutine's Accept and closes done, which
-	// interrupts a serve loop parked on the full semaphore.
-	accepted := make(chan net.Conn, 1)
+	// accepted buffers connections the serve loop cannot take yet. Never block
+	// the acceptor on this handoff: when the semaphore is full and this buffer
+	// is full, extra accepted sockets are closed. Blocking here used to hide
+	// listener closure from the acceptor and hang shutdown.
+	accepted := make(chan net.Conn, unixMaxConns)
 	done := make(chan struct{})
 	acceptorDone := make(chan struct{})
 	var doneOnce sync.Once
@@ -169,9 +172,8 @@ func serveUnix(l net.Listener, dial func() (net.Conn, error)) {
 			}
 			select {
 			case accepted <- c:
-			case <-done:
+			default:
 				_ = c.Close()
-				return
 			}
 		}
 	}()
@@ -184,12 +186,14 @@ func serveUnix(l net.Listener, dial func() (net.Conn, error)) {
 		mu.Unlock()
 	}
 	finish := func() {
-		// Unblock the acceptor if it is waiting to hand off a connection.
+		// The acceptor never blocks on a handoff now, so it is safe to wait
+		// for it to leave Accept before draining every queued socket.
+		<-acceptorDone
 		for {
 			select {
 			case c := <-accepted:
 				_ = c.Close()
-			case <-acceptorDone:
+			default:
 				closeActive()
 				handlers.Wait()
 				return

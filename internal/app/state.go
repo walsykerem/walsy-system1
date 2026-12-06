@@ -129,41 +129,50 @@ func openStateRead(path string) (*os.File, error) {
 // readStateFile applies the same trust boundary as loadRegistryFrom.
 // A missing file is an empty state, not an error. Paths stay out of errors.
 func readStateFile(path string) ([]byte, error) {
+	data, _, err := readStateFileStamped(path)
+	return data, err
+}
+
+// readStateFileStamped is readStateFile with the opened inode's metadata, so a
+// caller caching by Lstat identity can prove the bytes came from that file.
+// A missing path has no handle stamp: there are no bytes to publish.
+func readStateFileStamped(path string) ([]byte, os.FileInfo, error) {
 	st, err := os.Lstat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return nil, fmt.Errorf("state file stat failed")
+		return nil, nil, fmt.Errorf("state file stat failed")
 	}
 	if st.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("state file symlink rejected")
+		return nil, nil, fmt.Errorf("state file symlink rejected")
 	}
 	if !st.Mode().IsRegular() {
-		return nil, fmt.Errorf("state file not regular")
+		return nil, nil, fmt.Errorf("state file not regular")
 	}
 	if st.Mode().Perm() != 0600 {
-		return nil, fmt.Errorf("state file mode rejected")
+		return nil, nil, fmt.Errorf("state file mode rejected")
 	}
 	f, err := openStateRead(path)
 	if err != nil {
 		if errors.Is(err, syscall.ELOOP) {
-			return nil, fmt.Errorf("state file symlink rejected")
+			return nil, nil, fmt.Errorf("state file symlink rejected")
 		}
-		return nil, fmt.Errorf("state file read failed")
+		return nil, nil, fmt.Errorf("state file read failed")
 	}
 	defer f.Close()
-	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0600 {
-		return nil, fmt.Errorf("state file mode rejected")
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0600 {
+		return nil, nil, fmt.Errorf("state file mode rejected")
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxStateFileBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("state file read failed")
+		return nil, nil, fmt.Errorf("state file read failed")
 	}
 	if len(data) > maxStateFileBytes {
-		return nil, fmt.Errorf("state file too large")
+		return nil, nil, fmt.Errorf("state file too large")
 	}
-	return data, nil
+	return data, fi, nil
 }
 
 // ReadStateFile exposes the app's state-file trust boundary to release gates.
@@ -586,12 +595,14 @@ type soConfigSnapshot struct {
 	path string
 	info os.FileInfo
 	data []byte
-	err  error
 }
 
 var (
 	soConfigSnapMu sync.Mutex
 	soConfigSnap   soConfigSnapshot
+	// soConfigRead is the test seam for the Lstat-to-open window; production
+	// always uses the stamped reader.
+	soConfigRead = readStateFileStamped
 )
 
 func loadSOConfigSnapshot() ([]byte, error) {
@@ -601,6 +612,11 @@ func loadSOConfigSnapshot() ([]byte, error) {
 	}
 	st, err := os.Lstat(path)
 	if err != nil || st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() || st.Mode().Perm() != 0600 {
+		// An unsafe shape (or a missing path) must not leave an earlier success
+		// pinned to a stamp we can no longer trust.
+		soConfigSnapMu.Lock()
+		soConfigSnap = soConfigSnapshot{}
+		soConfigSnapMu.Unlock()
 		return readStateFile(path) // trust boundary decides; do not cache an unsafe shape
 	}
 	soConfigSnapMu.Lock()
@@ -608,11 +624,18 @@ func loadSOConfigSnapshot() ([]byte, error) {
 	soConfigSnapMu.Unlock()
 	if cached.path == path && cached.info != nil && os.SameFile(cached.info, st) &&
 		cached.info.Size() == st.Size() && cached.info.ModTime().Equal(st.ModTime()) {
-		return cached.data, cached.err
+		return cached.data, nil
 	}
-	data, readErr := readStateFile(path)
+	data, opened, readErr := soConfigRead(path)
 	soConfigSnapMu.Lock()
-	soConfigSnap = soConfigSnapshot{path: path, info: st, data: data, err: readErr}
+	if readErr == nil && opened != nil && os.SameFile(st, opened) &&
+		opened.Size() == st.Size() && opened.ModTime().Equal(st.ModTime()) {
+		// Publish only bytes read from the file the stamp describes.
+		soConfigSnap = soConfigSnapshot{path: path, info: st, data: data}
+	} else {
+		// Never pin a read error or a missing path under an existing file's stamp.
+		soConfigSnap = soConfigSnapshot{}
+	}
 	soConfigSnapMu.Unlock()
 	return data, readErr
 }

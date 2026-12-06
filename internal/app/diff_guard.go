@@ -239,18 +239,21 @@ func diffSecretKind(line string) string {
 			return "credential-shaped literal"
 		}
 	}
-	m := diffSecretAssign.FindStringSubmatch(line)
-	if m == nil {
-		return ""
+	// Every assignment on the line is judged: an env ref or placeholder in
+	// the first one must not hide a literal secret in a later one.
+	for _, m := range diffSecretAssign.FindAllStringSubmatch(line, -1) {
+		val := m[3]
+		if val == "" {
+			val = m[4]
+		}
+		if val == "" {
+			val = m[5]
+		}
+		if kind := literalSecretKind(m[1], val); kind != "" {
+			return kind
+		}
 	}
-	val := m[3]
-	if val == "" {
-		val = m[4]
-	}
-	if val == "" {
-		val = m[5]
-	}
-	return literalSecretKind(m[1], val)
+	return ""
 }
 
 // placeholderValues are values that are placeholders in their entirety, not

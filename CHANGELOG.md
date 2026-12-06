@@ -1,5 +1,12 @@
 # Changelog
 
+## fix9 R28 (2026-12-06) - unreleased (M1 approval pending)
+
+- All 29 user-reported major findings (22 + 7) addressed: receipt rotation/crash windows, inode-stamped config cache, all-assignment secret scan, session-pin lease/identity validation and post-validation reservation, pure write-deadline probe plus upstream interrupt, endpoint rotation/keyless refusal, bounded unix acceptor handoff, audit-lock hot path, and same-run finalgate/releasegate evidence binding. Evidence: `scripts/finalgate/evidence/FIX9-R28-REPORT.md`.
+- Fresh `scripts/verify.sh` transcript in `scripts/finalgate/evidence/K12.txt`: `PASS 9/10, skipped: 9`, `EXIT=0`, `app test functions: 843`, 843 tests with `-race` green, `lrecon digest: 5b8045e8afe34aab70ef83b1e17185a23ab5df6143be99d1b186e7c0a35bb7d3`. Rebuilt binary, `walsy-system1.digest.json`, relay transcript and `docs/RAPOR.md:15` AES S-box offset `0x8d14c0` re-pinned to this build.
+- System One gate endpoint unavailable (`HTTP=000`); fallback reasoning used, no key printed or persisted. Live dashboard on 8787 untouched.
+- Audit trail: `scripts/finalgate/evidence/FIX9-R28-REPORT.md` records scope, test evidence, mutation limits and unverified items.
+
 ## 0.1.0-fix-7 (2026-11-23) - stable, M1 approval: pending (config fields set: approver=m16221, m1_approval_owner=m16221, so_go_confidence=0.8837; SO go 0.8837 / auth-m1-semantics 0.9393 / config gate 0.9083; no approval record, RELEASE_APPROVAL still required)
 
 - Completed the 70-TODO wave work: single decision hub, method-bound scope, receipt hash chain, canonical `gateKey`, decision cache with singleflight, preflight shadow, breaker/budget guard, strict SO decode, build SHA stamping, cost metering, provenance `/api/health`, ranking trace, engine-generation guard, answer validation, admit-rate counters, N17 state skeleton (prompt bodies stay local).

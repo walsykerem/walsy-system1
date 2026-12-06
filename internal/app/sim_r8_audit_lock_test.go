@@ -38,13 +38,23 @@ func TestSimR8AuditAppendHoldsLock(t *testing.T) {
 		t.Fatalf("append completed while a competing opener held the lock: %v", err)
 	case <-time.After(200 * time.Millisecond):
 	}
+	// Nothing may have landed while the append was parked on the lock: no row,
+	// no rotation of the live inode.
+	if blocked, err := os.ReadFile(path); err != nil || string(blocked) != "{}\n" {
+		t.Fatalf("live audit changed while the append was blocked: %q (%v)", blocked, err)
+	}
 
 	// Release the competing lock; the append must now proceed and land the row.
 	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_UN); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-done; err != nil {
-		t.Fatalf("appendAuditLine: %v", err)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("appendAuditLine: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("appendAuditLine never returned after the competing lock was released")
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {

@@ -123,7 +123,7 @@ func writeEvidence(t *testing.T, root string) {
 		t.Fatal(err)
 	}
 	bodies := []string{
-		"# Recorded by the round-9 finalgate run\napp test functions: 0\nlrecon digest: " + fixtureDigest + "\nCLAIMTEXT " + digest + "\n" +
+		currentRunMarker + "\napp test functions: 0\nlrecon digest: " + fixtureDigest + "\nCLAIMTEXT " + digest + " closed 24/24\n" +
 			transcript.String() + "AGGREGATE 0.9000 mean over 24 claims, min 0.9000, open 0\nVERDICT COMPLETE 24/24\n",
 		"== 1/10 gofmt ==\napp test functions: 0\nlrecon digest: " + fixtureDigest + "\nPASS 10/10\nEXIT=0\n",
 		"=== RUN   TestEveryDecisionPointSteers\n--- PASS: TestEveryDecisionPointSteers (0.12s)\nPASS\nok  \twalsy-system1\t0.513s\n",
@@ -301,12 +301,12 @@ func TestCheckEvidenceRejectsStaleTranscript(t *testing.T) {
 		root := t.TempDir()
 		writeEvidence(t, root)
 		staleTree(t, root)
+		setFinalgateAnchors(t, root, "2", fixtureDigest)
 		k12(t, root, k12Body("app test functions: 1\nlrecon digest: "+fixtureDigest+""))
 		if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "evidence stale") {
 			t.Fatalf("checkEvidence(stale count) = %v, want evidence stale", err)
 		}
 		k12(t, root, k12Body("app test functions: 2\nlrecon digest: "+fixtureDigest+""))
-		setFinalgateAnchors(t, root, "2", fixtureDigest)
 		if err := checkEvidence(root); err != nil {
 			t.Fatalf("checkEvidence(current count) = %v", err)
 		}
@@ -339,12 +339,12 @@ func TestCheckEvidenceRejectsStaleTranscript(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(root, "walsy-system1.digest.json"), []byte(manifest), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		setFinalgateAnchors(t, root, "0", strings.Repeat("a", 64))
 		k12(t, root, k12Body("app test functions: 0\nlrecon digest: "+strings.Repeat("b", 64)))
 		if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "evidence stale") {
 			t.Fatalf("checkEvidence(stale digest) = %v, want evidence stale", err)
 		}
 		k12(t, root, k12Body("app test functions: 0\nlrecon digest: "+strings.Repeat("a", 64)))
-		setFinalgateAnchors(t, root, "0", strings.Repeat("a", 64))
 		if err := checkEvidence(root); err != nil {
 			t.Fatalf("checkEvidence(current digest) = %v", err)
 		}
@@ -421,7 +421,11 @@ func TestCheckEvidenceRejectsSummaries(t *testing.T) {
 	t.Run("final gate summary instead of the transcript", func(t *testing.T) {
 		root := t.TempDir()
 		writeEvidence(t, root)
-		summary := "# Recorded by the round-9 finalgate run\napp test functions: 0\nlrecon digest: " + fixtureDigest + "\nK1 done 0.9\nAGGREGATE 0.9 mean over 1 claims\nVERDICT COMPLETE 1/1\n"
+		claimDigest, err := claimTextFingerprint(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		summary := currentRunMarker + "\napp test functions: 0\nlrecon digest: " + fixtureDigest + "\nCLAIMTEXT " + claimDigest + "\nK1 done 0.9\nAGGREGATE 0.9 mean over 1 claims\nVERDICT COMPLETE 1/1\n"
 		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(evidenceFiles[0])), []byte(summary), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -637,13 +641,27 @@ func TestRunRejectsBadVerdictSchemaAndModel(t *testing.T) {
 // The transcripts the repo carries must satisfy the gate: evidenceShape
 // rejects summaries and stubs, so the shipped evidence is checked here
 // instead of being taken on faith.
-func TestShippedEvidenceSatisfiesGate(t *testing.T) {
+// No current successful finalgate run exists in this environment (live System
+// One key is invalid). The shipped gate must fail closed instead of falling
+// back to round-9 scores; the historical record is not current evidence.
+func TestShippedEvidenceFailsClosedWithoutCurrentRun(t *testing.T) {
 	root, err := findRoot()
 	if err != nil {
 		t.Fatalf("repo root not found: %v", err)
 	}
-	if err := checkEvidence(root); err != nil {
-		t.Fatalf("shipped evidence rejected: %v", err)
+	hist, err := os.ReadFile(filepath.Join(root, filepath.FromSlash("scripts/finalgate/evidence/FINALGATE-R9.txt")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "evidence missing: "+currentFinalgateEvidence) {
+		t.Fatalf("checkEvidence(root) = %v, want missing current finalgate evidence", err)
+	}
+	after, err := os.ReadFile(filepath.Join(root, filepath.FromSlash("scripts/finalgate/evidence/FINALGATE-R9.txt")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(hist) != string(after) {
+		t.Fatal("shipped historical evidence was modified")
 	}
 }
 

@@ -832,3 +832,38 @@ func TestHtpUpstreamTimeoutsAreOrdered(t *testing.T) {
 		t.Fatalf("MaxIdleConnsPerHost = %d, want >= 32", tr.MaxIdleConnsPerHost)
 	}
 }
+
+// A refused request must not consume a session-pin slot: otherwise a caller
+// that can reach the handler fills maxSessionPins with rejected session ids and
+// later legitimate named sessions get 503 in enforcing mode until the handler
+// is recreated.
+func TestHtpRejectedRequestsConsumeNoSessionPin(t *testing.T) {
+	htp_env(t)
+	t.Setenv("WALSY_SO_MODE", soModeEnforcing)
+	srv := httptest.NewServer(mcpHTTPHandlerUpstream(""))
+	t.Cleanup(srv.Close)
+	client := htp_client()
+
+	for i := 0; i < maxSessionPins+8; i++ {
+		req, err := http.NewRequest(http.MethodGet, srv.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set(mcpSessionHeader, "rejected-"+strconv.Itoa(i))
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusMethodNotAllowed {
+			t.Fatalf("rejected request %d = %d, want 405", i, resp.StatusCode)
+		}
+	}
+
+	resp, out := htp_do(t, client, srv.URL, http.MethodPost, htp_callFrame(7),
+		map[string]string{mcpProtocolVersionHeader: "2025-06-18", mcpSessionHeader: "legit-1"})
+	if resp.StatusCode == http.StatusServiceUnavailable || strings.Contains(string(out), "session pin") {
+		t.Fatalf("legitimate session refused after rejected requests: %d %s", resp.StatusCode, out)
+	}
+}

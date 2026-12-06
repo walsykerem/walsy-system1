@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 // soConfigMu serialises SO config rotation against the decision goroutines.
@@ -44,13 +45,20 @@ type sessionIdentity struct {
 	valid    bool
 }
 
+// pinnedSession adds a lease to the identity so an idle/completed session can
+// release its slot without letting an active session re-pin a rotated oracle.
+type pinnedSession struct {
+	identity sessionIdentity
+	lastSeen time.Time
+}
+
 type decisionBridge struct {
 	mu               sync.RWMutex
 	cache            *shardedCache
 	pin              *pin
 	keySet           bool
 	sessionID        string // last Streamable HTTP session that refreshed the shared identity
-	sessionPins      map[string]sessionIdentity
+	sessionPins      map[string]pinnedSession
 	marker           sync.Once
 	guard            *writeGuard
 	preflight        *preflightCalibration
@@ -80,7 +88,7 @@ func newDecisionBridge() *decisionBridge {
 		list = bakedRegistry()
 	}
 	return &decisionBridge{cache: newShardedCache(), pin: newPin(list), keySet: keySet,
-		sessionPins: make(map[string]sessionIdentity),
+		sessionPins: make(map[string]pinnedSession),
 		guard:       newWriteGuard(), preflight: newPreflightCalibration(), chain: loadReceiptChain(),
 		flight: newSOFlightGroup(), oraclePin: oraclePin, endpointSnapshot: endpointSnapshot}
 }
@@ -89,17 +97,64 @@ func newDecisionBridge() *decisionBridge {
 // session past the cap is refused in enforcing mode rather than re-pinning.
 const maxSessionPins = 4096
 
+// maxSessionIDLen bounds a client-supplied header before it can claim a pin.
+const maxSessionIDLen = 128
+
+// sessionPinIdleTTL is the session-end signal available to this relay: a pin
+// with no request for this long is released so its slot can be reused. Tests
+// shorten it; active sessions refresh the lease on every validated request.
+// shortcut: no MCP DELETE hook reaches these files, so idle is the lifecycle end.
+var sessionPinIdleTTL = 5 * time.Minute
+
+func validSessionID(sid string) bool {
+	if sid == "" || len(sid) > maxSessionIDLen || !utf8.ValidString(sid) {
+		return false
+	}
+	for _, r := range sid {
+		if r <= ' ' || r == 0x7f || r == '"' || r == ',' || r == '\\' {
+			return false
+		}
+	}
+	return true
+}
+
+func (d *decisionBridge) pruneSessionPins(now time.Time) {
+	for sid, p := range d.sessionPins {
+		if now.Sub(p.lastSeen) >= sessionPinIdleTTL {
+			delete(d.sessionPins, sid)
+		}
+	}
+}
+
+// releaseSessionPin frees a completed session's slot. The returned identity is
+// never reused: a fresh request after release pins the then-current oracle.
+func (d *decisionBridge) releaseSessionPin(sid string) {
+	if sid == "" {
+		return
+	}
+	d.mu.Lock()
+	delete(d.sessionPins, sid)
+	d.mu.Unlock()
+}
+
 // refreshIdentityForSession captures the live oracle identity once per session.
 // A request with no session id is its own session and re-reads every time.
 // Interleaved sessions keep their own pins, so a rotation inside one session
 // still fails closed. The shared fields remain for legacy callers and advisory
 // receipts; the returned snapshot is what the enforcing gate compares.
 func (d *decisionBridge) refreshIdentityForSession(sid string) (sessionIdentity, bool) {
+	if sid != "" && !validSessionID(sid) {
+		return sessionIdentity{}, false
+	}
+	now := time.Now()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if sid != "" {
-		if ident, ok := d.sessionPins[sid]; ok {
-			return ident, true
+		d.pruneSessionPins(now)
+		if p, ok := d.sessionPins[sid]; ok {
+			p.lastSeen = now
+			d.sessionPins[sid] = p
+			return p.identity, true
 		}
 		if len(d.sessionPins) >= maxSessionPins {
 			return sessionIdentity{}, false
@@ -112,7 +167,7 @@ func (d *decisionBridge) refreshIdentityForSession(sid string) (sessionIdentity,
 	d.sessionID = sid
 	d.keySet, d.oraclePin, d.endpointSnapshot = ident.keySet, ident.pin, ident.endpoint
 	if sid != "" {
-		d.sessionPins[sid] = ident
+		d.sessionPins[sid] = pinnedSession{identity: ident, lastSeen: now}
 	}
 	return ident, true
 }
@@ -541,18 +596,42 @@ func (d *decisionBridge) reaskLowConfidence(state string, first routeResult) rou
 	return first
 }
 
+// checkedIdentity returns the request-scoped snapshot when a caller supplied
+// one. An explicitly supplied invalid identity stays invalid and fails closed;
+// only legacy callers that pass none fall back to shared fields.
+func checkedIdentity(identities []sessionIdentity) (sessionIdentity, bool) {
+	if len(identities) == 0 {
+		return sessionIdentity{}, false
+	}
+	return identities[0], true
+}
+
+func (d *decisionBridge) sharedIdentity() sessionIdentity {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return sessionIdentity{keySet: d.keySet, pin: d.oraclePin,
+		endpoint: d.endpointSnapshot, valid: true}
+}
+
 // cacheKey binds the request key to the engine generation and pinned oracle
 // identity. A rotated or swapped-out engine never reads another engine's cell;
 // generation is identity, not a TTL.
-func (d *decisionBridge) cacheKey(request []byte, cap capabilityConfig, gen uint64) [32]byte {
-	return d.cacheKeyFromBase(gateKeyBytes(request, cap), gen)
+func (d *decisionBridge) cacheKey(request []byte, cap capabilityConfig, gen uint64, identities ...sessionIdentity) [32]byte {
+	return d.cacheKeyFromBase(gateKeyBytes(request, cap), gen, identities...)
 }
 
 // cacheKeyFromBase binds an already-computed gate key to engine identity.
-func (d *decisionBridge) cacheKeyFromBase(base [32]byte, gen uint64) [32]byte {
+func (d *decisionBridge) cacheKeyFromBase(base [32]byte, gen uint64, identities ...sessionIdentity) [32]byte {
+	if ident, ok := checkedIdentity(identities); ok {
+		return cacheKeyForIdentity(base, gen, ident.pin, ident.endpoint)
+	}
 	d.mu.Lock()
 	pin, endpoint := d.oraclePin, d.endpointSnapshot
 	d.mu.Unlock()
+	return cacheKeyForIdentity(base, gen, pin, endpoint)
+}
+
+func cacheKeyForIdentity(base [32]byte, gen uint64, pin []byte, endpoint string) [32]byte {
 	h := sha256.New()
 	_, _ = h.Write(base[:])
 	_ = binary.Write(h, binary.BigEndian, gen)
@@ -572,10 +651,15 @@ func (d *decisionBridge) decide(request []byte) routeResult {
 // decideWithKey reuses a gate key the caller already computed for this exact
 // request; gateKeyBytes reads prompts from disk, so a frame-level caller must
 // not pay for it twice.
-func (d *decisionBridge) decideWithKey(request []byte, base *[32]byte) routeResult {
-	d.mu.Lock()
-	keySet := d.keySet
-	d.mu.Unlock()
+func (d *decisionBridge) decideWithKey(request []byte, base *[32]byte, identities ...sessionIdentity) routeResult {
+	keySet := false
+	if ident, ok := checkedIdentity(identities); ok {
+		keySet = ident.keySet
+	} else {
+		d.mu.RLock()
+		keySet = d.keySet
+		d.mu.RUnlock()
+	}
 	if keySet {
 		d.marker.Do(func() {
 			emitMetric(metric{Seq: 1, PID: os.Getpid(), Route: markerKey, Reason: "key_set"})
@@ -616,9 +700,9 @@ func (d *decisionBridge) decideWithKey(request []byte, base *[32]byte) routeResu
 	d.syncHold(gen)
 	var key [32]byte
 	if base != nil {
-		key = d.cacheKeyFromBase(*base, gen)
+		key = d.cacheKeyFromBase(*base, gen, identities...)
 	} else {
-		key = d.cacheKey(request, cap, gen)
+		key = d.cacheKey(request, cap, gen, identities...)
 	}
 	if cached, hit := d.cache.lookupForDecision(key); hit {
 		r := cachedResult(cached)
@@ -753,13 +837,49 @@ func (d *decisionBridge) decideFrame(raw []byte) routeResult {
 	return r
 }
 
-var decideFrameDetailedFn = (*decisionBridge).decideFrameDetailedInner
+// decideFrameDetailedFn is kept as any so an existing two-argument test hook
+// still compiles; the production path uses the checked three-argument form.
+type decideFrameDetailedLegacyFn func(*decisionBridge, []byte) (routeResult, soDecision)
+type decideFrameDetailedCheckedFn func(*decisionBridge, []byte, ...sessionIdentity) (routeResult, soDecision)
 
-func (d *decisionBridge) decideFrameDetailed(raw []byte) (routeResult, soDecision) {
-	return decideFrameDetailedFn(d, raw)
+var decideFrameDetailedFn any = decideFrameDetailedCheckedFn((*decisionBridge).decideFrameDetailedInner)
+
+func (d *decisionBridge) callDecideFrameDetailed(raw []byte, identities []sessionIdentity) (routeResult, soDecision) {
+	ident, ok := checkedIdentity(identities)
+	if !ok {
+		ident = d.sharedIdentity()
+	}
+	switch fn := decideFrameDetailedFn.(type) {
+	case decideFrameDetailedCheckedFn:
+		return fn(d, raw, ident)
+	case func(*decisionBridge, []byte, sessionIdentity) (routeResult, soDecision):
+		return fn(d, raw, ident)
+	case decideFrameDetailedLegacyFn:
+		return fn(d, raw)
+	case func(*decisionBridge, []byte) (routeResult, soDecision):
+		return fn(d, raw)
+	default:
+		return d.decideFrameDetailedInner(raw, ident)
+	}
 }
 
-func safeDecideFrameDetailed(d *decisionBridge, raw []byte) (r routeResult, dec soDecision, panicked bool) {
+func (d *decisionBridge) decideFrameDetailed(raw []byte) (routeResult, soDecision) {
+	return d.callDecideFrameDetailed(raw, nil)
+}
+
+func (d *decisionBridge) decideFrameDetailedChecked(raw []byte, ident sessionIdentity) (routeResult, soDecision) {
+	return d.callDecideFrameDetailed(raw, []sessionIdentity{ident})
+}
+
+func safeDecideFrameDetailed(d *decisionBridge, raw []byte) (routeResult, soDecision, bool) {
+	return safeDecideFrameDetailedIdentities(d, raw, nil)
+}
+
+func safeDecideFrameDetailedChecked(d *decisionBridge, raw []byte, ident sessionIdentity) (routeResult, soDecision, bool) {
+	return safeDecideFrameDetailedIdentities(d, raw, []sessionIdentity{ident})
+}
+
+func safeDecideFrameDetailedIdentities(d *decisionBridge, raw []byte, identities []sessionIdentity) (r routeResult, dec soDecision, panicked bool) {
 	defer func() {
 		if recover() != nil {
 			panicked = true
@@ -778,11 +898,11 @@ func safeDecideFrameDetailed(d *decisionBridge, raw []byte) (r routeResult, dec 
 			}
 		}
 	}()
-	r, dec = d.decideFrameDetailed(raw)
+	r, dec = d.callDecideFrameDetailed(raw, identities)
 	return
 }
 
-func (d *decisionBridge) decideFrameDetailedInner(raw []byte) (routeResult, soDecision) {
+func (d *decisionBridge) decideFrameDetailedInner(raw []byte, identities ...sessionIdentity) (routeResult, soDecision) {
 	// YC8 trust boundary: refuse a frame above the transport budget before any parse or SO call.
 	if len(raw) > maxHTTPFrame {
 		return passResult("frame-too-large", false), soDecision{}
@@ -798,7 +918,7 @@ func (d *decisionBridge) decideFrameDetailedInner(raw []byte) (routeResult, soDe
 	}
 	params := unwrapParams(raw, f)
 	keyHash := gateKeyBytes(params, soCapability())
-	r := d.decideWithKey(params, &keyHash)
+	r := d.decideWithKey(params, &keyHash, identities...)
 	tool := toolName(f.Params)
 	det := receiptDetails{
 		Force:     true, // every in-scope frame is chained, including local passes
@@ -1049,19 +1169,15 @@ func (d *decisionBridge) enforcingGate(request []byte, identities ...sessionIden
 	// that prevents a second, earlier guard here.
 	// Endpoint/key identity pinned at session start; drift fails closed only
 	// in enforcing mode. Advisory mode never consults the pin.
-	ident := sessionIdentity{}
-	if len(identities) > 0 {
-		ident = identities[0]
-	} else {
-		d.mu.RLock()
-		ident = sessionIdentity{keySet: d.keySet, pin: d.oraclePin, valid: true}
-		d.mu.RUnlock()
+	ident, ok := checkedIdentity(identities)
+	if !ok {
+		ident = d.sharedIdentity()
 	}
 	if soMode() == soModeEnforcing {
 		soConfigMu.RLock()
 		liveKeySet, livePin := soAPIKey() != "", soOracleIdentity()
 		soConfigMu.RUnlock()
-		if !ident.valid || ident.keySet != liveKeySet || string(ident.pin) != string(livePin) {
+		if !ident.valid || ident.keySet != liveKeySet || string(ident.pin) != string(livePin) || ident.endpoint != soEndpoint {
 			routerAudit("gate", "reason", "so-unpinned-oracle", "method", f.Method)
 			return block("blocked: decision unavailable (so-unpinned-oracle)")
 		}
@@ -1092,7 +1208,7 @@ func (d *decisionBridge) enforcingGate(request []byte, identities ...sessionIden
 	}
 	// No SO latency charge: askSOQ keeps its own attempt counter, and charging
 	// the tool-call retry budget for oracle slowness refused the next call.
-	r, _, _ := safeDecideFrameDetailed(d, request)
+	r, _, _ := safeDecideFrameDetailedChecked(d, request, ident)
 	routerAudit("decision", "method", f.Method, "decision", r.Decision, "reason", r.Reason)
 	// GOV-1: enforcing mode relays nothing the gate refused. Any deny - an SO
 	// outage, a local guard (open breaker / full POST cap) or a decision panic -
@@ -1115,6 +1231,11 @@ func (d *decisionBridge) enforcingGate(request []byte, identities ...sessionIden
 	// item's Steer is its own "continue" action, not a refusal to relay.
 	if soMode() == "enforcing" && steerBlocks(r) {
 		return block(withSteer("blocked", r.Steer))
+	}
+	if f.Method == "tools/call" && r.Decision == decDeny {
+		// A refusal never touched its target. Advisory mode relays it, but it
+		// must not license a later write to the same path.
+		return nil, false
 	}
 	// Only a call that passed every refusal may license a later write. Checking
 	// earlier let a refused call record a path as touched.
@@ -1325,6 +1446,46 @@ func armReadDeadline(r io.Reader, d time.Time) {
 	}
 }
 
+// writeDeadlineCapable is a pure capability probe: it must not arm a deadline
+// where no write follows, or a queued write would inherit an enqueue-time mark.
+func writeDeadlineCapable(w io.Writer) bool {
+	if _, ok := w.(interface{ SetWriteDeadline(time.Time) error }); ok {
+		return true
+	}
+	_, ok := w.(interface{ SetDeadline(time.Time) error })
+	return ok
+}
+
+// armWriteDeadlineOK reports whether w can be bounded in place. Deadline-capable
+// writers keep the direct-write path; unarmed writers use a bounded goroutine.
+func armWriteDeadlineOK(w io.Writer, timeout time.Duration) bool {
+	if !writeDeadlineCapable(w) {
+		return false
+	}
+	if c, ok := w.(interface{ SetWriteDeadline(time.Time) error }); ok {
+		_ = c.SetWriteDeadline(time.Now().Add(timeout))
+		return true
+	}
+	if c, ok := w.(interface{ SetDeadline(time.Time) error }); ok {
+		_ = c.SetDeadline(time.Now().Add(timeout))
+		return true
+	}
+	return false
+}
+
+// interruptUpstreamReader unblocks a serverLoop that is waiting on a silent or
+// half-closed child. Normal EOF still uses halfCloseWriter, so a child can flush
+// its replies before the client side closes.
+func interruptUpstreamReader(r io.Reader) {
+	if c, ok := r.(io.Closer); ok {
+		_ = c.Close()
+		return
+	}
+	if readDeadlineCapable(r) {
+		armReadDeadline(r, time.Now())
+	}
+}
+
 // bridgeStdio is the fail-safe stdio interceptor. Advisory client frames are
 // forwarded byte-for-byte before any decision work; enforcing frames are
 // gated first. Initialize results get the MCP marker added.
@@ -1341,14 +1502,18 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 	// both loops abandon the connection instead of queueing into the void.
 	writeFailed := make(chan struct{})
 	var writeFailedOnce sync.Once
-	failWrite := func() { writeFailedOnce.Do(func() { close(writeFailed) }) }
+	failWrite := func() {
+		writeFailedOnce.Do(func() {
+			close(writeFailed)
+			interruptUpstreamReader(upstreamOut)
+		})
+	}
 	go func() {
 		defer close(writerDone)
 		for {
 			select {
 			case resp := <-clientReplies:
-				if _, ok := clientOut.(interface{ SetWriteDeadline(time.Time) error }); ok {
-					armWriteDeadline(clientOut, httpReadTimeout)
+				if armWriteDeadlineOK(clientOut, httpReadTimeout) {
 					if _, err := clientOut.Write(resp); err != nil {
 						failWrite()
 						return
@@ -1380,8 +1545,7 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 					// buffered refusal; the timeout bounds a writer that never returns.
 					select {
 					case resp := <-clientReplies:
-						if _, ok := clientOut.(interface{ SetWriteDeadline(time.Time) error }); ok {
-							armWriteDeadline(clientOut, httpReadTimeout)
+						if armWriteDeadlineOK(clientOut, httpReadTimeout) {
 							if _, err := clientOut.Write(resp); err != nil {
 								failWrite()
 								return
@@ -1545,7 +1709,9 @@ serverLoop:
 			// For clients without SetWriteDeadline the writer goroutine cannot
 			// unblock serverLoop when it fills the queue; detect the full queue
 			// and fail fast before serverLoop deadlocks.
-			if _, ok := clientOut.(interface{ SetWriteDeadline(time.Time) error }); ok {
+			// Pure probe: the writer goroutine arms the deadline immediately
+			// before its actual Write. Arming here would leave a stale mark.
+			if writeDeadlineCapable(clientOut) {
 				select {
 				case clientReplies <- out:
 				case <-writeFailed:
@@ -1654,13 +1820,11 @@ func halfCloseWriter(w io.Writer) {
 	}
 }
 
-// writeUpstreamFrame bounds a write to upstreamIn. Socket writers get a fresh
-// per-write deadline via armWriteDeadline; writers without SetWriteDeadline (e.g.
-// io.Pipe) get a short goroutine-based fallback so a stalled upstream cannot pin
-// the bridge forever. Returns the write error, including a timeout.
+// writeUpstreamFrame bounds a write to upstreamIn. Deadline-capable writers get
+// a fresh per-write deadline; unarmed writers (e.g. io.Pipe) get a short
+// goroutine-based fallback so a stalled upstream cannot pin the bridge forever.
 func writeUpstreamFrame(w io.Writer, frame []byte) error {
-	if _, ok := w.(interface{ SetWriteDeadline(time.Time) error }); ok {
-		armWriteDeadline(w, httpReadTimeout)
+	if armWriteDeadlineOK(w, httpReadTimeout) {
 		_, err := w.Write(frame)
 		return err
 	}

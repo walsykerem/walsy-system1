@@ -293,7 +293,6 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 		// oracle pin is re-read at each session start, so a key or endpoint
 		// rotated between sessions takes effect without a restart while a
 		// rotation inside one session still trips the drift guard.
-		identity, pinned := d.refreshIdentityForSession(r.Header.Get(mcpSessionHeader))
 		enforcing := soMode() == "enforcing"
 		// Reply bodies are state snapshots: no heuristic cache may reuse them,
 		// including on the error paths below.
@@ -338,6 +337,10 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 			return
 		}
 
+		// Reserve the session pin only now: a request refused above (method,
+		// origin, body, frame, protocol version) must not consume one of the
+		// maxSessionPins slots that legitimate sessions need.
+		identity, pinned := d.refreshIdentityForSession(r.Header.Get(mcpSessionHeader))
 		if enforcing {
 			if !pinned {
 				routerAudit("gate", "reason", "session-pin-unavailable", "method", f.Method)

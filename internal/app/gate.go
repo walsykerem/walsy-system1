@@ -102,6 +102,7 @@ func normSOPath(p string) string {
 // existing pinning behaviour is unchanged. Latencies feed a per-URL EWMA.
 var (
 	soEndpointMu      sync.Mutex
+	soProbeCursor     uint64
 	soEndpointLatency = map[string]struct {
 		ewma float64
 		n    int
@@ -137,21 +138,33 @@ func soSelectEndpoint() string {
 	}
 	soEndpointMu.Lock()
 	defer soEndpointMu.Unlock()
-	best := cands[0]
-	for _, u := range cands[1:] {
-		b, c := soEndpointLatency[best], soEndpointLatency[u]
-		// Measured endpoints win; ties keep the first listed candidate.
-		switch {
-		case b.bad && !c.bad:
-			best = u
-		case !b.bad && c.bad:
-		case b.n == 0 && c.n > 0:
-			best = u
-		case b.n > 0 && c.n > 0 && c.ewma < b.ewma:
+	best, probe := "", ""
+	for _, u := range cands {
+		s := soEndpointLatency[u]
+		if s.bad {
+			continue
+		}
+		if s.n == 0 {
+			if probe == "" {
+				probe = u
+			}
+			continue
+		}
+		if best == "" || s.ewma < soEndpointLatency[best].ewma {
 			best = u
 		}
 	}
-	return best
+	if best != "" {
+		return best
+	}
+	if probe != "" {
+		return probe
+	}
+	// No healthy known candidate: rotate one probe per call. Without this a
+	// failed first candidate stayed pinned forever, so a second that recovered
+	// was never asked again. Rotation is bounded by the candidate count.
+	soProbeCursor++
+	return cands[int((soProbeCursor-1)%uint64(len(cands)))]
 }
 
 func soRecordEndpoint(url string, d time.Duration, ok bool) {
@@ -667,6 +680,11 @@ func askSOQOnce(state string, q soQuestion) soDecision {
 // only for a usable SO answer; a transport or body failure fails over to the
 // next candidate inside the shared deadline.
 func soAskCandidate(ctx context.Context, cand soCandidate, state string, q soQuestion, questions map[string]soQuestion, slice time.Duration) (soDecision, bool) {
+	// A remote judge without a key must never be contacted. The default pool
+	// filters it; the explicit override used to bypass that rule.
+	if cand.Key == "" && !isLoopbackBase(cand.Base) {
+		return soDecision{}, false
+	}
 	cctx, cancel := context.WithTimeout(ctx, slice)
 	defer cancel()
 	// Stable identifiers are hashes only (never the raw prompt) so SO can cache

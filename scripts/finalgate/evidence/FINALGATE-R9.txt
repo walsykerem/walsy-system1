@@ -1,7 +1,8 @@
-# Recorded by the round-9 finalgate run. The AGGREGATE line below was printed by
-# that revision; scripts/finalgate/main.go today prints 'mean over N closed claims'.
-# The per-claim lines and the verdict are unchanged.
-# CLAIMTEXT 62c78e3b49b0bc1ec317b984ed14744a019e1374388a3d598ad879ad745dc45d computed from the current scripts/finalgate/main.go; scores remain from the recorded run.
+# HISTORICAL RECORD — round-9 finalgate run. NOT current evidence.
+# Scores below were measured against the ORIGINAL claim text only; K3 changed in R24.
+# The K3 score here does not certify the current K3 claim. Do not refresh this fingerprint:
+# it stays bound to the inputs that produced these scores.
+# CLAIMTEXT 49ddb0bdfe4f496fca75c695380bda62b8830ed769054baa01c170f5a65fd078 original claim-text fingerprint; do not refresh.
 app test functions: 816
 lrecon digest: 472c0247d4fc3d0ea4033eee40693d106be8193bb72ddcc2b100ee2da723aee2
 K1   done    0.8753
