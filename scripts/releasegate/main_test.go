@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -80,10 +82,14 @@ func TestCheckModel(t *testing.T) {
 
 // fixtureTag and fixtureDigest are what the fixture manifest pins; approval
 // config must name both for the gate to accept the release.
-const (
-	fixtureTag    = "0.1.0"
-	fixtureDigest = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
-)
+const fixtureTag = "0.1.0"
+
+var fixtureBinary = []byte("fixture walsy-system1 binary\n")
+
+var fixtureDigest = func() string {
+	sum := sha256.Sum256(fixtureBinary)
+	return hex.EncodeToString(sum[:])
+}()
 
 func writeEvidence(t *testing.T, root string) {
 	t.Helper()
@@ -93,6 +99,9 @@ func writeEvidence(t *testing.T, root string) {
 	}
 	manifest := `{"target":{"file_sha256":"` + fixtureDigest + `"}}`
 	if err := os.WriteFile(filepath.Join(root, "walsy-system1.digest.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "walsy-system1"), fixtureBinary, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	// The claim ids the final gate asserts today; the recorded transcript has
@@ -635,5 +644,38 @@ func TestShippedEvidenceSatisfiesGate(t *testing.T) {
 	}
 	if err := checkEvidence(root); err != nil {
 		t.Fatalf("shipped evidence rejected: %v", err)
+	}
+}
+
+func TestRunRejectsBinaryThatDiffersFromManifest(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "release.tag"), []byte("0.1.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "CHANGELOG.md"), []byte("# 0.1.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeEvidence(t, root)
+	if err := os.WriteFile(filepath.Join(root, "walsy-system1"), []byte("rebuilt after approval\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	writeConfig(t, home, "alice")
+	t.Setenv("RELEASE_APPROVAL", "alice")
+	t.Setenv("EVREN_API_KEY", "dummy-key-not-a-secret")
+	var called bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		_, _ = io.WriteString(w, `{"model":"clef","answers":{"final":{"type":"choice","choice":"complete","confidence":0.9}}}`)
+	}))
+	defer srv.Close()
+	t.Setenv("WALSY_SO_ENDPOINT", srv.URL)
+	t.Chdir(root)
+	if err := run(0.8); err == nil || !strings.Contains(err.Error(), "release binary sha256") {
+		t.Fatalf("run error = %v, want release binary sha256 mismatch", err)
+	}
+	if called {
+		t.Fatal("System One called despite binary mismatch")
 	}
 }

@@ -432,6 +432,17 @@ func manifestDigest(root string) string {
 	return file.Target.FileSHA256
 }
 
+// binaryDigest hashes the bytes that would actually ship: a manifest string
+// alone cannot bind an approval to a binary rebuilt after the approval.
+func binaryDigest(root string) (string, error) {
+	b, err := os.ReadFile(filepath.Join(root, "walsy-system1"))
+	if err != nil {
+		return "", fmt.Errorf("release binary unreadable: %w", err)
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:]), nil
+}
+
 // changelogHasHeading requires the tag to start a Markdown heading line, so a
 // release tag merely mentioned in prose cannot satisfy the gate.
 func changelogHasHeading(changelog, version string) bool {
@@ -469,9 +480,17 @@ func run(thr float64) error {
 		// An empty tag would make the Contains check below vacuously true.
 		return errors.New("release.tag is empty")
 	}
-	if manifestDigest(root) == "" {
+	digest := manifestDigest(root)
+	if digest == "" {
 		// Without a recorded build hash an approval cannot bind to a binary.
 		return errors.New("no target.file_sha256 in walsy-system1.digest.json to bind approval")
+	}
+	actual, err := binaryDigest(root)
+	if err != nil {
+		return err
+	}
+	if actual != digest {
+		return fmt.Errorf("release binary sha256 %s != manifest %s", actual, digest)
 	}
 	changelog, err := os.ReadFile(filepath.Join(root, "CHANGELOG.md"))
 	if err != nil {
@@ -481,7 +500,7 @@ func run(thr float64) error {
 		return fmt.Errorf("release.tag %q absent from CHANGELOG.md", version)
 	}
 
-	owner, err := approvalOwner(version, manifestDigest(root))
+	owner, err := approvalOwner(version, digest)
 	if err != nil {
 		return err
 	}
