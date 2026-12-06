@@ -336,7 +336,11 @@ func ask(c claim) (string, float64, error) {
 		return "", 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("x-api-key", key())
+	// The provider key only ever goes to the approved endpoint; a mock override
+	// receives no credential.
+	if soEndpoint() == soEndpointDefault {
+		req.Header.Set("x-api-key", key())
+	}
 	// A redirect would carry the key to a host the operator never approved;
 	// Go forwards x-api-key across a hop, so the redirect is refused.
 	client := &http.Client{Timeout: 25 * time.Second, CheckRedirect: refuseRedirect}
@@ -501,6 +505,13 @@ func finalgateMain(thr float64) int {
 	// NaN fails the comparison too, so the range check is the guard.
 	if !(thr > 0 && thr <= 1) {
 		fmt.Printf("threshold %v outside (0,1]\n", thr)
+		return 2
+	}
+	// A non-default endpoint is a local mock. Its answers are not provider
+	// evidence, so the run must not print the current-run marker releasegate
+	// accepts.
+	if soEndpoint() != soEndpointDefault {
+		fmt.Printf("refusing to record a release run against %s: WALSY_SO_ENDPOINT is for local mock runs only; unset it to run against the approved endpoint\n", soEndpointEnv)
 		return 2
 	}
 	if key() == "" {
