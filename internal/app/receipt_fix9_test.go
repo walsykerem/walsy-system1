@@ -1,9 +1,11 @@
 package app
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -316,7 +318,7 @@ func TestReceiptFix9RecoversSegmentHeaderLostToCrash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writeReceiptRotationMarker(baseSeq, base); err != nil {
+	if err := writeReceiptRotationMarker(baseSeq, base, 0); err != nil {
 		t.Fatal(err)
 	}
 	recovered := loadReceiptChain()
@@ -331,7 +333,7 @@ func TestReceiptFix9RecoversSegmentHeaderLostToCrash(t *testing.T) {
 	if err := os.WriteFile(hp, []byte(baseHead+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeReceiptRotationMarker(baseSeq, c.head); err != nil {
+	if err := writeReceiptRotationMarker(baseSeq, c.head, 0); err != nil {
 		t.Fatal(err)
 	}
 	if got := loadReceiptChain(); got != nil {
@@ -357,7 +359,7 @@ func TestReceiptFix9RecoversTornSegmentHeaderPrefix(t *testing.T) {
 	if err := rotateReceiptStore(path, c.seq, c.head); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeReceiptRotationMarker(c.seq, c.head); err != nil {
+	if err := writeReceiptRotationMarker(c.seq, c.head, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(path, []byte(`{"base`), 0600); err != nil {
@@ -385,7 +387,7 @@ func TestReceiptFix9MarkerWithoutArchiveFailsClosed(t *testing.T) {
 		fmt.Sprintf("receipt.chain.%d.archive", c.seq))); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeReceiptRotationMarker(c.seq, c.head); err != nil {
+	if err := writeReceiptRotationMarker(c.seq, c.head, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Truncate(path, 0); err != nil {
@@ -409,7 +411,7 @@ func TestReceiptFix9MarkerWithStaleSidecarFailsClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writeReceiptRotationMarker(c.seq, c.head); err != nil {
+	if err := writeReceiptRotationMarker(c.seq, c.head, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Truncate(path, 0); err != nil {
@@ -483,7 +485,7 @@ func TestReceiptFix9MigrationCrashWindowRecovers(t *testing.T) {
 		t.Fatal("migration truncated the live store without a durable rotation marker")
 	}
 
-	if err := writeReceiptRotationMarker(30, head); err != nil {
+	if err := writeReceiptRotationMarker(30, head, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(path, []byte(`{"base`), 0600); err != nil {
@@ -598,5 +600,65 @@ func TestReceiptFix9MissingSidecar(t *testing.T) {
 	}
 	if _, err := os.Lstat(hp); err != nil {
 		t.Fatalf("sidecar not repaired: %v", err)
+	}
+}
+
+// A streamed segment line must be rejected before an unbounded ReadBytes
+// buffer can grow past the line cap.
+func TestReceiptFix9BoundedLineReaderRejectsOversize(t *testing.T) {
+	br := bufio.NewReaderSize(bytes.NewReader(bytes.Repeat([]byte("x"), maxReceiptLineBytes+1)), 64<<10)
+	if _, err := readBoundedReceiptLine(br); !errors.Is(err, errReceiptLineTooLarge) {
+		t.Fatalf("oversize line error = %v, want %v", err, errReceiptLineTooLarge)
+	}
+}
+
+// A collision suffix is carried in the crash marker so recovery verifies the
+// archive the rotation actually wrote, not a stale canonical path.
+func TestReceiptFix9RotationRecoversCollidedArchive(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	c := fix9RotatedChain(t)
+	path, err := receiptStorePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(path)
+	canonical := filepath.Join(dir, fmt.Sprintf("receipt.chain.%d.archive", c.seq))
+	valid, err := os.ReadFile(canonical)
+	if err != nil {
+		t.Fatal(err)
+	}
+	suffixed := filepath.Join(dir, fmt.Sprintf("receipt.chain.%d.1.archive", c.seq))
+	if err := os.WriteFile(suffixed, valid, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(canonical, []byte("STALE\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"base`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	hp, err := receiptHeadPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeReceiptHead(hp, receiptHeadSum(c.head)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeReceiptRotationMarker(c.seq, c.head, 1); err != nil {
+		t.Fatal(err)
+	}
+	got := loadReceiptChain()
+	if got == nil || got.seq != c.seq || !bytes.Equal(got.head, c.head) {
+		t.Fatalf("collided-archive recovery = %v, want seq %d head %s", got, c.seq, hex.EncodeToString(c.head))
+	}
+	mp, err := receiptRotationPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(mp); !os.IsNotExist(err) {
+		t.Fatalf("rotation marker not cleared: %v", err)
+	}
+	if stale, err := os.ReadFile(canonical); err != nil || string(stale) != "STALE\n" {
+		t.Fatalf("stale canonical archive changed: %q, %v", stale, err)
 	}
 }

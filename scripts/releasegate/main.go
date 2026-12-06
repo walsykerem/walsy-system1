@@ -356,9 +356,12 @@ func transcriptVerdict(body string) error {
 	skips := recordedSkip.FindAllStringSubmatch(body, -1)
 	skipped := map[string]bool{}
 	for _, s := range skips {
+		// verify.sh prints one SKIP line per stage; a duplicate is a
+		// hand-edited verdict even if the arithmetic still balances.
+		if skipped[s[1]] {
+			return fmt.Errorf("SKIP %s/10 recorded more than once", s[1])
+		}
 		skipped[s[1]] = true
-	}
-	for _, s := range skips {
 		// verify.sh prints a SKIP line only for its two opt-in stages; a
 		// transcript claiming any other stage was skipped is fabricated.
 		if s[1] != "5" && s[1] != "9" {
@@ -426,7 +429,10 @@ func freshEvidence(root, rel, body string) error {
 	}
 	if m := recordedTests.FindStringSubmatch(body); m != nil {
 		live, err := countAppTests(filepath.Join(root, "internal", "app"))
-		if err == nil && m[1] != strconv.Itoa(live) {
+		if err != nil {
+			return fmt.Errorf("evidence %s: cannot count app tests: %w", rel, err)
+		}
+		if m[1] != strconv.Itoa(live) {
 			return fmt.Errorf("evidence stale: %s records %s app test functions, tree has %d", rel, m[1], live)
 		}
 	}

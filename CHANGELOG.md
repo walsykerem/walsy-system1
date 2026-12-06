@@ -1,5 +1,12 @@
 # Changelog
 
+## fix9 R29 (2026-12-06) - unreleased (M1 approval pending)
+
+- Three MEDIUM R29 audit findings closed: releasegate now fails closed when app-test counting errors, receipt verification reads bounded lines, and rotated-archive recovery resolves collision-suffixed archives. Regressions added in `scripts/releasegate/main_test.go` and `internal/app/receipt_fix9_test.go`.
+- Fresh `scripts/verify.sh` evidence in `scripts/finalgate/evidence/K12.txt`: `PASS 9/10, skipped: 9`, `EXIT=0`, 845 app tests with `-race`, digest `0d203c790065b41e97bf18b0e4f48477428a7799586833e533b9982c67748abd`. Rebuilt binary, `walsy-system1.digest.json`, relay transcript, `docs/VERIFY.md` and finalgate K12/K13 claims re-pinned to that build. Stage 9 remains SKIP: M1 release approval is pending.
+- Three high-confidence System One `go` approvals obtained before push (commit `0.9343`, push `0.9735`, claim `0.9519`); no key printed or persisted. Live dashboard PID 89185 untouched, `GET /` = 200.
+- Audit trail: `scripts/finalgate/evidence/FIX9-R29-REPORT.md`. Two fresh clean e2e rounds remain required after push.
+
 ## fix9 R28 (2026-12-06) - unreleased (M1 approval pending)
 
 - All 29 user-reported major findings (22 + 7) addressed: receipt rotation/crash windows, inode-stamped config cache, all-assignment secret scan, session-pin lease/identity validation and post-validation reservation, pure write-deadline probe plus upstream interrupt, endpoint rotation/keyless refusal, bounded unix acceptor handoff, audit-lock hot path, and same-run finalgate/releasegate evidence binding. Evidence: `scripts/finalgate/evidence/FIX9-R28-REPORT.md`.

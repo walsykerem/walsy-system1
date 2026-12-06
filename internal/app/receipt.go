@@ -78,6 +78,10 @@ var maxReceiptStoreBytes int64 = 8 << 20
 
 var errReceiptStoreTooLarge = errors.New("receipt.chain exceeds the size cap")
 
+// errReceiptLineTooLarge rejects one oversized line in a streamed segment
+// before it is buffered. ReadBytes would keep the whole line in memory.
+var errReceiptLineTooLarge = errors.New("receipt line exceeds the size cap")
+
 // maxReceiptFieldBytes bounds one redacted field; maxReceiptLineBytes bounds a
 // line streamed during migration. Both keep verification bounded in memory.
 const (
@@ -362,8 +366,9 @@ func readReceiptStore(path string) ([]byte, error) {
 // the segment continues from, so a reload resumes the same chain instead of
 // resetting to seq 1 and reporting a rollback.
 type receiptSegment struct {
-	BaseSeq  int    `json:"base_seq"`
-	BaseHead string `json:"base_head"`
+	BaseSeq      int    `json:"base_seq"`
+	BaseHead     string `json:"base_head"`
+	ArchiveIndex int    `json:"archive_index,omitempty"`
 }
 
 // rotateReceiptStore archives the current segment and rewrites the live store
@@ -416,7 +421,7 @@ func rotateReceiptStore(path string, baseSeq int, baseHead []byte) error {
 	// Durable before O_TRUNC: a crash before the new header can then be
 	// recovered from the verified archive instead of looking like a fresh
 	// or corrupt store.
-	if err := writeReceiptRotationMarker(baseSeq, baseHead); err != nil {
+	if err := writeReceiptRotationMarker(baseSeq, baseHead, 0); err != nil {
 		return err
 	}
 	if err := writeReceiptSegment(path, header); err != nil {
@@ -834,12 +839,16 @@ func receiptRotationPath() (string, error) {
 	return filepath.Join(filepath.Dir(path), receiptRotationName), nil
 }
 
-func writeReceiptRotationMarker(baseSeq int, baseHead []byte) error {
+func writeReceiptRotationMarker(baseSeq int, baseHead []byte, archiveIndex int) error {
 	mp, err := receiptRotationPath()
 	if err != nil {
 		return err
 	}
-	header, err := receiptSegmentHeader(baseSeq, baseHead)
+	header, err := json.Marshal(receiptSegment{
+		BaseSeq:      baseSeq,
+		BaseHead:     hex.EncodeToString(baseHead),
+		ArchiveIndex: archiveIndex,
+	})
 	if err != nil {
 		return err
 	}
@@ -903,14 +912,18 @@ func recoverRotatedReceiptStore(path string) *receiptChain {
 	}
 	var seg receiptSegment
 	if err := json.Unmarshal(bytes.TrimSpace(raw), &seg); err != nil ||
-		seg.BaseSeq <= 0 || !validReceiptDigest(seg.BaseHead) {
+		seg.BaseSeq <= 0 || !validReceiptDigest(seg.BaseHead) || seg.ArchiveIndex < 0 {
 		return nil
 	}
 	base, err := hex.DecodeString(seg.BaseHead)
 	if err != nil {
 		return nil
 	}
-	archive := filepath.Join(filepath.Dir(path), "receipt.chain."+strconv.Itoa(seg.BaseSeq)+".archive")
+	archiveName := "receipt.chain." + strconv.Itoa(seg.BaseSeq) + ".archive"
+	if seg.ArchiveIndex > 0 {
+		archiveName = "receipt.chain." + strconv.Itoa(seg.BaseSeq) + "." + strconv.Itoa(seg.ArchiveIndex) + ".archive"
+	}
+	archive := filepath.Join(filepath.Dir(path), archiveName)
 	archived := verifyArchivedReceiptSegment(archive)
 	if archived == nil || archived.seq != seg.BaseSeq || !bytes.Equal(archived.head, base) {
 		return nil
@@ -941,6 +954,23 @@ func recoverRotatedReceiptStore(path string) *receiptChain {
 	return verifyReceiptChain(append(append([]byte(nil), header...), '\n'), true)
 }
 
+// readBoundedReceiptLine streams one line, refusing an oversized line before
+// ReadBytes could grow an unbounded buffer for it.
+func readBoundedReceiptLine(br *bufio.Reader) ([]byte, error) {
+	line := make([]byte, 0, 4096)
+	for {
+		chunk, err := br.ReadSlice('\n')
+		line = append(line, chunk...)
+		if len(line) > maxReceiptLineBytes {
+			return nil, errReceiptLineTooLarge
+		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		return line, err
+	}
+}
+
 // verifyArchivedReceiptSegment proves the chain end of a rotated segment copy.
 // A migration archive is over the read cap by construction, so it is streamed
 // when readReceiptStore refuses it.
@@ -964,10 +994,7 @@ func verifyArchivedReceiptSegment(archive string) *receiptChain {
 	v := newReceiptVerifier()
 	br := bufio.NewReaderSize(f, 64<<10)
 	for {
-		line, err := br.ReadBytes('\n')
-		if len(line) > maxReceiptLineBytes {
-			return nil
-		}
+		line, err := readBoundedReceiptLine(br)
 		if len(line) > 0 {
 			line = bytes.TrimSuffix(line, []byte("\n"))
 			if len(line) > 0 && !v.addLine(line) {
@@ -999,10 +1026,7 @@ func migrateOversizedReceiptStore(path string, populated bool) *receiptChain {
 	v := newReceiptVerifier()
 	br := bufio.NewReaderSize(f, 64<<10)
 	for {
-		line, err := br.ReadBytes('\n')
-		if len(line) > maxReceiptLineBytes {
-			return nil
-		}
+		line, err := readBoundedReceiptLine(br)
 		if len(line) > 0 {
 			line = bytes.TrimSuffix(line, []byte("\n"))
 			if len(line) > 0 && !v.addLine(line) {
@@ -1036,10 +1060,12 @@ func migrateOversizedReceiptStore(path string, populated bool) *receiptChain {
 	}
 	dir := filepath.Dir(path)
 	archive := filepath.Join(dir, "receipt.chain."+strconv.Itoa(chain.seq)+".archive")
+	archiveIndex := 0
 	var af *os.File
 	for n := 1; ; n++ {
 		af, err = os.OpenFile(archive, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
 		if os.IsExist(err) {
+			archiveIndex = n
 			archive = filepath.Join(dir, "receipt.chain."+strconv.Itoa(chain.seq)+"."+strconv.Itoa(n)+".archive")
 			continue
 		}
@@ -1067,15 +1093,12 @@ func migrateOversizedReceiptStore(path string, populated bool) *receiptChain {
 	if err := syncReceiptDir(dir); err != nil {
 		return nil
 	}
-	if err := writeReceiptRotationMarker(chain.seq, chain.head); err != nil {
+	if err := writeReceiptRotationMarker(chain.seq, chain.head, archiveIndex); err != nil {
 		return nil
 	}
 	if err := writeReceiptSegment(path, header); err != nil {
 		return nil
 	}
-	// shortcut: an archive collision pushes the copy to ".<n>.archive", which
-	// recoverRotatedReceiptStore cannot name; carry the suffix in the marker if
-	// that ever needs recovering.
 	if err := clearReceiptRotationMarker(); err != nil {
 		return nil
 	}

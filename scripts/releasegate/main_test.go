@@ -154,6 +154,27 @@ func TestRunRequiresCitedEvidence(t *testing.T) {
 	}
 }
 
+func TestFinalgateEvidenceUnreadableTreeFailsClosed(t *testing.T) {
+	root := t.TempDir()
+	writeEvidence(t, root)
+	appDir := filepath.Join(root, "internal", "app")
+	if err := os.MkdirAll(appDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(appDir, "unreadable_test.go")
+	if err := os.WriteFile(path, []byte("package app\nfunc TestUnreadable(){}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+	err := checkEvidence(root)
+	if err == nil || !strings.Contains(err.Error(), "cannot count app tests") {
+		t.Fatalf("checkEvidence(unreadable test tree) = %v, want fail-closed count error", err)
+	}
+}
+
 func setFinalgateAnchors(t *testing.T, root, count, digest string) {
 	t.Helper()
 	rel := filepath.Join(root, filepath.FromSlash(evidenceFiles[0]))
