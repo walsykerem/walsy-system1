@@ -26,7 +26,7 @@ const (
 var volatileKeys = map[string]bool{
 	"timestamp": true, "time": true, "ts": true, "date": true,
 	"messageref": true, "msgref": true, "messageid": true, "msgid": true,
-	"tooloutput": true, "toolresult": true, "toolcallid": true,
+	"toolresult": true, "toolcallid": true,
 	"client": true, "clientname": true, "clientid": true,
 	"session": true, "sessionid": true, "requestid": true,
 }

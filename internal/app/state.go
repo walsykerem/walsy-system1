@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode"
@@ -128,42 +129,54 @@ func openStateRead(path string) (*os.File, error) {
 // readStateFile applies the same trust boundary as loadRegistryFrom.
 // A missing file is an empty state, not an error. Paths stay out of errors.
 func readStateFile(path string) ([]byte, error) {
+	data, _, err := readStateFileStamped(path)
+	return data, err
+}
+
+// readStateFileStamped is readStateFile with the opened inode's metadata, so a
+// caller caching by Lstat identity can prove the bytes came from that file.
+// A missing path has no handle stamp: there are no bytes to publish.
+func readStateFileStamped(path string) ([]byte, os.FileInfo, error) {
 	st, err := os.Lstat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return nil, fmt.Errorf("state file stat failed")
+		return nil, nil, fmt.Errorf("state file stat failed")
 	}
 	if st.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("state file symlink rejected")
+		return nil, nil, fmt.Errorf("state file symlink rejected")
 	}
 	if !st.Mode().IsRegular() {
-		return nil, fmt.Errorf("state file not regular")
+		return nil, nil, fmt.Errorf("state file not regular")
 	}
 	if st.Mode().Perm() != 0600 {
-		return nil, fmt.Errorf("state file mode rejected")
+		return nil, nil, fmt.Errorf("state file mode rejected")
 	}
 	f, err := openStateRead(path)
 	if err != nil {
 		if errors.Is(err, syscall.ELOOP) {
-			return nil, fmt.Errorf("state file symlink rejected")
+			return nil, nil, fmt.Errorf("state file symlink rejected")
 		}
-		return nil, fmt.Errorf("state file read failed")
+		return nil, nil, fmt.Errorf("state file read failed")
 	}
 	defer f.Close()
-	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0600 {
-		return nil, fmt.Errorf("state file mode rejected")
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0600 {
+		return nil, nil, fmt.Errorf("state file mode rejected")
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxStateFileBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("state file read failed")
+		return nil, nil, fmt.Errorf("state file read failed")
 	}
 	if len(data) > maxStateFileBytes {
-		return nil, fmt.Errorf("state file too large")
+		return nil, nil, fmt.Errorf("state file too large")
 	}
-	return data, nil
+	return data, fi, nil
 }
+
+// ReadStateFile exposes the app's state-file trust boundary to release gates.
+func ReadStateFile(path string) ([]byte, error) { return readStateFile(path) }
 
 // syncDir flushes the directory entry so a completed rename survives power
 // loss. Only EINVAL (platform cannot fsync a directory) is tolerated.
@@ -250,6 +263,9 @@ func writeStateFile(path string, data []byte) error {
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		return fmt.Errorf("state replace failed")
+	}
+	if path == filepath.Join(dir, promptsFile) {
+		invalidatePromptSnapshot()
 	}
 	// The rename is atomic and already durable enough to be seen; a failed
 	// directory sync must not be reported as a write failure after the fact.
@@ -573,17 +589,62 @@ func readSOConfig() map[string]string {
 	return out
 }
 
+// soConfigSnapshot caches the trusted config bytes by file identity. soMode
+// reads the same config several times per frame; unchanged bytes are reused.
+type soConfigSnapshot struct {
+	path string
+	info os.FileInfo
+	data []byte
+}
+
+var (
+	soConfigSnapMu sync.Mutex
+	soConfigSnap   soConfigSnapshot
+	// soConfigRead is the test seam for the Lstat-to-open window; production
+	// always uses the stamped reader.
+	soConfigRead = readStateFileStamped
+)
+
+func loadSOConfigSnapshot() ([]byte, error) {
+	path, err := soConfigPath()
+	if err != nil {
+		return nil, err
+	}
+	st, err := os.Lstat(path)
+	if err != nil || st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() || st.Mode().Perm() != 0600 {
+		// An unsafe shape (or a missing path) must not leave an earlier success
+		// pinned to a stamp we can no longer trust.
+		soConfigSnapMu.Lock()
+		soConfigSnap = soConfigSnapshot{}
+		soConfigSnapMu.Unlock()
+		return readStateFile(path) // trust boundary decides; do not cache an unsafe shape
+	}
+	soConfigSnapMu.Lock()
+	cached := soConfigSnap
+	soConfigSnapMu.Unlock()
+	if cached.path == path && cached.info != nil && os.SameFile(cached.info, st) &&
+		cached.info.Size() == st.Size() && cached.info.ModTime().Equal(st.ModTime()) {
+		return cached.data, nil
+	}
+	data, opened, readErr := soConfigRead(path)
+	soConfigSnapMu.Lock()
+	if readErr == nil && opened != nil && os.SameFile(st, opened) &&
+		opened.Size() == st.Size() && opened.ModTime().Equal(st.ModTime()) {
+		// Publish only bytes read from the file the stamp describes.
+		soConfigSnap = soConfigSnapshot{path: path, info: st, data: data}
+	} else {
+		// Never pin a read error or a missing path under an existing file's stamp.
+		soConfigSnap = soConfigSnapshot{}
+	}
+	soConfigSnapMu.Unlock()
+	return data, readErr
+}
+
 // readSOConfigStrict is readSOConfig with the read error kept, so a mode
 // decision never mistakes "cannot read the config" for "no config".
 func readSOConfigStrict() (map[string]string, error) {
 	out := map[string]string{}
-	path, err := soConfigPath()
-	if err != nil {
-		// HF13: an unusable state root must fail closed via the caller's
-		// cfgErr path, not read as "no config" and downgrade to advisory.
-		return out, err
-	}
-	data, err := readStateFile(path)
+	data, err := loadSOConfigSnapshot()
 	if err != nil {
 		// A file that exists but fails the trust boundary (symlink, wrong mode,
 		// oversized) may have declared enforcing; guessing advisory would
@@ -614,11 +675,7 @@ var soConfigKeyFlatten = strings.NewReplacer("-", "", "_", "", " ", "")
 // that can silently downgrade security: BOM, near-miss or duplicate
 // so_mode/approver keys, and a key without '='. Other keys stay ignored.
 func soConfigSecurityError() error {
-	path, err := soConfigPath()
-	if err != nil {
-		return err
-	}
-	data, err := readStateFile(path)
+	data, err := loadSOConfigSnapshot()
 	if err != nil {
 		return err
 	}
@@ -790,6 +847,37 @@ func promptsPath() (string, error) {
 	return filepath.Join(dir, promptsFile), nil
 }
 
+// promptSnapshot caches the parsed prompts list by file identity: loadPrompts
+// runs on every decision and receipt, so unchanged bytes must not be reread.
+type promptSnapshot struct {
+	path string
+	info os.FileInfo
+	ps   []Prompt
+}
+
+var (
+	promptsMu       sync.Mutex // serializes read-modify-write prompt updates
+	promptSnapMu    sync.Mutex
+	promptSnap      promptSnapshot
+	promptFileReads atomic.Int64 // test seam: counts prompts.json rereads
+)
+
+func invalidatePromptSnapshot() {
+	promptSnapMu.Lock()
+	promptSnap = promptSnapshot{}
+	promptSnapMu.Unlock()
+}
+
+// promptStamp keeps the cache behind the same 0600/regular-file boundary as
+// readStateFile; an unsafe shape always takes the slow, checking path.
+func promptStamp() (os.FileInfo, bool) {
+	st, ok := promptFileStamp()
+	if !ok || st.Mode().Perm() != 0600 {
+		return nil, false
+	}
+	return st, true
+}
+
 // capSystemPrompt truncates at a rune boundary at or before the byte cap.
 func capSystemPrompt(s string) (string, bool) {
 	if len(s) <= maxSystemPrompt {
@@ -826,6 +914,8 @@ func loadSystemPrompt() string {
 // saveSystemPrompt keeps the legacy single-prompt API working and mirrors the
 // text into prompts.json under "default", so named prompts carry it to SO too.
 func saveSystemPrompt(s string) error {
+	promptsMu.Lock()
+	defer promptsMu.Unlock()
 	s, _ = capSystemPrompt(s)
 	path, err := systemPromptPath()
 	if err != nil {
@@ -834,23 +924,43 @@ func saveSystemPrompt(s string) error {
 	if err := writeStateFile(path, []byte(s)); err != nil {
 		return err
 	}
-	ps := loadPrompts()
+	ps := loadPromptsLocked()
 	for i := range ps {
 		if ps[i].Name == "default" {
 			ps[i].Text = s
 			return savePrompts(ps)
 		}
 	}
-	return addPrompt("default", s)
+	return addPromptLocked("default", s)
 }
 
 // loadPrompts reads named prompts. With no prompts.json it migrates a legacy
 // system_prompt.txt once; a clean home starts with no saved prompts.
 func loadPrompts() []Prompt {
+	promptsMu.Lock()
+	defer promptsMu.Unlock()
+	return loadPromptsLocked()
+}
+
+// loadPromptsLocked is loadPrompts with promptsMu held, so the one-time legacy
+// migration write is serialized with every other prompt read-modify-write.
+func loadPromptsLocked() []Prompt {
 	path, err := promptsPath()
 	if err != nil {
 		return nil
 	}
+	st, haveStamp := promptStamp()
+	if haveStamp {
+		promptSnapMu.Lock()
+		cached := promptSnap
+		promptSnapMu.Unlock()
+		if cached.path == path && cached.info != nil && samePromptStamp(cached.info, st) {
+			ps := make([]Prompt, len(cached.ps))
+			copy(ps, cached.ps)
+			return ps
+		}
+	}
+	promptFileReads.Add(1)
 	data, err := readStateFile(path)
 	if err != nil {
 		return nil
@@ -873,6 +983,15 @@ func loadPrompts() []Prompt {
 	var ps []Prompt
 	if json.Unmarshal(data, &ps) != nil {
 		return nil
+	}
+	// Cache only a stable, parseable read. A corrupt file keeps returning nil
+	// and is reread instead of being pinned as an authoritative empty set.
+	if after, ok := promptStamp(); haveStamp && ok && samePromptStamp(st, after) {
+		saved := make([]Prompt, len(ps))
+		copy(saved, ps)
+		promptSnapMu.Lock()
+		promptSnap = promptSnapshot{path: path, info: after, ps: saved}
+		promptSnapMu.Unlock()
 	}
 	return ps
 }
@@ -909,11 +1028,17 @@ func savePrompts(ps []Prompt) error {
 // addPrompt stores a new named prompt. Name is trimmed and non-empty; text is
 // capped at maxSystemPrompt bytes. Names are unique.
 func addPrompt(name, text string) error {
+	promptsMu.Lock()
+	defer promptsMu.Unlock()
+	return addPromptLocked(name, text)
+}
+
+func addPromptLocked(name, text string) error {
 	name = strings.TrimSpace(name)
 	if name == "" || len(name) > maxPromptName {
 		return fmt.Errorf("invalid prompt name")
 	}
-	ps := loadPrompts()
+	ps := loadPromptsLocked()
 	if len(ps) >= maxPrompts {
 		return fmt.Errorf("prompt limit reached")
 	}
@@ -927,7 +1052,13 @@ func addPrompt(name, text string) error {
 }
 
 func removePrompt(name string) error {
-	ps := loadPrompts()
+	promptsMu.Lock()
+	defer promptsMu.Unlock()
+	return removePromptLocked(name)
+}
+
+func removePromptLocked(name string) error {
+	ps := loadPromptsLocked()
 	out := ps[:0]
 	found := false
 	for _, p := range ps {

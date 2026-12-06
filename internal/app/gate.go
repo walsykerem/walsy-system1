@@ -62,7 +62,12 @@ func soEndpointDefault() string {
 	if baseRejectReason(v) != "" {
 		return soEndpointDefaultBase
 	}
-	if soMode() == soModeEnforcing && !sameSOEndpoint(v, soEndpointDefaultBase) {
+	if soMode() == soModeEnforcing {
+		if !sameSOEndpoint(v, soEndpointDefaultBase) {
+			return soEndpointDefaultBase
+		}
+		// Canonicalize an equivalent spelling: soPool exact-compares this
+		// value against the baked base when deciding whether it is pinned.
 		return soEndpointDefaultBase
 	}
 	return v
@@ -77,7 +82,19 @@ func sameSOEndpoint(a, b string) bool {
 	}
 	return strings.EqualFold(ua.Scheme, ub.Scheme) &&
 		strings.EqualFold(ua.Hostname(), ub.Hostname()) &&
-		ua.Port() == ub.Port() && ua.Path == ub.Path
+		ua.Port() == ub.Port() && normSOPath(ua.Path) == normSOPath(ub.Path)
+}
+
+// normSOPath makes a trailing slash (and empty path) root-equivalent, so an
+// endpoint stored with or without its trailing slash keeps one identity.
+func normSOPath(p string) string {
+	if len(p) > 1 {
+		p = strings.TrimRight(p, "/")
+	}
+	if p == "" {
+		return "/"
+	}
+	return p
 }
 
 // FA9: cheapest-known SO endpoint first. Candidate list is opt-in via
@@ -85,9 +102,11 @@ func sameSOEndpoint(a, b string) bool {
 // existing pinning behaviour is unchanged. Latencies feed a per-URL EWMA.
 var (
 	soEndpointMu      sync.Mutex
+	soProbeCursor     uint64
 	soEndpointLatency = map[string]struct {
 		ewma float64
 		n    int
+		bad  bool
 	}{}
 )
 
@@ -119,27 +138,49 @@ func soSelectEndpoint() string {
 	}
 	soEndpointMu.Lock()
 	defer soEndpointMu.Unlock()
-	best := cands[0]
-	for _, u := range cands[1:] {
-		b, c := soEndpointLatency[best], soEndpointLatency[u]
-		// Measured endpoints win; ties keep the first listed candidate.
-		switch {
-		case b.n == 0 && c.n > 0:
-			best = u
-		case b.n > 0 && c.n > 0 && c.ewma < b.ewma:
+	best, probe := "", ""
+	for _, u := range cands {
+		s := soEndpointLatency[u]
+		if s.bad {
+			continue
+		}
+		if s.n == 0 {
+			if probe == "" {
+				probe = u
+			}
+			continue
+		}
+		if best == "" || s.ewma < soEndpointLatency[best].ewma {
 			best = u
 		}
 	}
-	return best
+	if best != "" {
+		return best
+	}
+	if probe != "" {
+		return probe
+	}
+	// No healthy known candidate: rotate one probe per call. Without this a
+	// failed first candidate stayed pinned forever, so a second that recovered
+	// was never asked again. Rotation is bounded by the candidate count.
+	soProbeCursor++
+	return cands[int((soProbeCursor-1)%uint64(len(cands)))]
 }
 
-func soRecordEndpoint(url string, d time.Duration) {
+func soRecordEndpoint(url string, d time.Duration, ok bool) {
 	if os.Getenv("WALSY_SO_ENDPOINTS") == "" {
 		return
 	}
 	soEndpointMu.Lock()
 	defer soEndpointMu.Unlock()
 	s := soEndpointLatency[url]
+	if !ok {
+		// A failed call is not a fast success: keep it out of cheapest-known selection.
+		s.bad, s.ewma, s.n = true, 0, 0
+		soEndpointLatency[url] = s
+		return
+	}
+	s.bad = false
 	if s.n == 0 {
 		s.ewma = float64(d)
 	} else {
@@ -250,12 +291,15 @@ func promotionOK() bool {
 	return false
 }
 
-// soAPIKey resolves the SO provider key generically: a stored key on the
-// provider whose base matches soEndpoint, then that provider's env var. The
-// legacy EVREN_API_KEY env path stays for existing callers. Values never leave
-// this process except as the x-api-key header.
-func soAPIKey() string {
-	if k := os.Getenv("EVREN_API_KEY"); k != "" && envKeyOwnsEndpoint("EVREN_API_KEY", soEndpoint) {
+// soAPIKey resolves the key for the configured endpoint.
+func soAPIKey() string { return soAPIKeyFor(soEndpoint) }
+
+// soAPIKeyFor resolves the SO provider key generically: a stored key on the
+// provider whose base matches base, then that provider's env var. The legacy
+// EVREN_API_KEY env path stays for existing callers. Values never leave this
+// process except as the x-api-key header.
+func soAPIKeyFor(base string) string {
+	if k := os.Getenv("EVREN_API_KEY"); k != "" && envKeyOwnsEndpoint("EVREN_API_KEY", base) {
 		// M1: a bare env assignment has no named approver. Record the gap;
 		// router_policy.go must allow the "approver" key to persist the name.
 		approver := strings.TrimSpace(os.Getenv("WALSY_SO_APPROVER"))
@@ -269,19 +313,12 @@ func soAPIKey() string {
 		}
 		return k
 	}
-	host := ""
-	if u, err := url.Parse(soEndpoint); err == nil {
-		host = u.Hostname()
-	}
-	if host == "" {
-		return ""
-	}
 	list, err := loadRegistry()
 	if err != nil {
 		list = bakedRegistry()
 	}
 	for _, pr := range list {
-		if u, err := url.Parse(pr.Base); err != nil || !strings.EqualFold(u.Hostname(), host) {
+		if !sameSOEndpoint(pr.Base, base) {
 			continue
 		}
 		if keys, err := loadKeys(pr.Name); err == nil {
@@ -520,7 +557,8 @@ func soPool() []soCandidate {
 			return nil
 		}
 		// FA9: an explicit override still honours the latency-aware endpoint list.
-		return []soCandidate{{Name: "systemone", Base: soSelectEndpoint(), Key: soAPIKey(), Model: soProbeModel}}
+		selected := soSelectEndpoint()
+		return []soCandidate{{Name: "systemone", Base: selected, Key: soAPIKeyFor(selected), Model: soProbeModel}}
 	}
 	out := make([]soCandidate, 0, 4)
 	steps, serr := loadCombo()
@@ -642,6 +680,11 @@ func askSOQOnce(state string, q soQuestion) soDecision {
 // only for a usable SO answer; a transport or body failure fails over to the
 // next candidate inside the shared deadline.
 func soAskCandidate(ctx context.Context, cand soCandidate, state string, q soQuestion, questions map[string]soQuestion, slice time.Duration) (soDecision, bool) {
+	// A remote judge without a key must never be contacted. The default pool
+	// filters it; the explicit override used to bypass that rule.
+	if cand.Key == "" && !isLoopbackBase(cand.Base) {
+		return soDecision{}, false
+	}
 	cctx, cancel := context.WithTimeout(ctx, slice)
 	defer cancel()
 	// Stable identifiers are hashes only (never the raw prompt) so SO can cache
@@ -674,10 +717,11 @@ func soAskCandidate(ctx context.Context, cand soCandidate, state string, q soQue
 
 	start := time.Now()
 	outcome, respB := "error", 0
+	usable := false
 	var usage map[string]any
 	defer func() {
 		latency := time.Since(start)
-		soRecordEndpoint(cand.Base, latency)
+		soRecordEndpoint(cand.Base, latency, usable)
 		logCall("systemone", outcome, latency, len(body), respB, usage)
 	}()
 
@@ -769,13 +813,13 @@ func soAskCandidate(ctx context.Context, cand soCandidate, state string, q soQue
 	d.Trace = rankingTrace(d, "")
 	if a.Noul {
 		d.AnswerType = "noul" // explicit abstain, typed for FA11
-		outcome = "ok"
+		outcome, usable = "ok", true
 		return d, true
 	}
 	if len(a.Probabilities) >= 2 {
 		d.Margin, d.MarginKnown = answerMargin(a.Probabilities)
 	}
-	outcome = "ok"
+	outcome, usable = "ok", true
 	return d, true
 }
 

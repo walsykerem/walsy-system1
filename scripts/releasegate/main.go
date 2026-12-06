@@ -5,6 +5,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -14,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -61,7 +64,15 @@ func main() {
 
 // State quotes recorded local evidence verbatim; it never re-runs or asserts a
 // check this process did not perform.
-const finalStateFmt = "verify.sh stage 9 gate for %s; all four local evidence files are required and recorded below (recorded outputs, NOT re-run by this gate):\n%s\nM1 approval owner: %s; approval status: %s (PENDING means no tag/digest-bound approval was recorded); this call checks local verification evidence only, NOT a release decision; advisory fail-open"
+const (
+	finalStateFmt = "verify.sh stage 9 gate for %s; all four local evidence files are required and recorded below (recorded outputs, NOT re-run by this gate):\n%s\nM1 approval owner: %s; approval status: %s (PENDING means no tag/digest-bound approval was recorded); this call checks local verification evidence only, NOT a release decision; advisory fail-open"
+	// FINALGATE-R9.txt is a round-9 record, not current evidence: its scores
+	// were never re-run against later claim text (K3 changed in R24).
+	currentFinalgateEvidence   = "scripts/finalgate/evidence/FINALGATE-CURRENT.txt"
+	currentRunMarker           = "FINALGATE RUN CURRENT"
+	historicalFinalgateMarker  = "# Recorded by the round-9 finalgate run"
+	historicalClaimFingerprint = "49ddb0bdfe4f496fca75c695380bda62b8830ed769054baa01c170f5a65fd078"
+)
 
 // approvalConfigAsserted names exactly what was established: the same owner
 // appears in env and config and that config names this build. It is an
@@ -71,7 +82,7 @@ func approvalConfigAsserted(tag, digest string) string {
 }
 
 var evidenceFiles = []string{
-	"scripts/finalgate/evidence/FINALGATE-R9.txt",
+	currentFinalgateEvidence,
 	"scripts/finalgate/evidence/K12.txt",
 	"scripts/finalgate/evidence/K15.txt",
 	"scripts/finalgate/evidence/K16.txt",
@@ -99,11 +110,18 @@ func checkEvidence(root string) error {
 	for _, rel := range evidenceFiles {
 		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
 		if err != nil {
+			if rel == currentFinalgateEvidence {
+				return fmt.Errorf("evidence missing: %s (no current successful finalgate run recorded)", rel)
+			}
 			return fmt.Errorf("evidence missing: %s", rel)
 		}
 		body := string(raw)
 		if len(strings.TrimSpace(body)) == 0 {
 			return fmt.Errorf("evidence empty: %s", rel)
+		}
+		if rel == currentFinalgateEvidence &&
+			(strings.Contains(body, historicalFinalgateMarker) || strings.Contains(body, "CLAIMTEXT "+historicalClaimFingerprint)) {
+			return errors.New("evidence FINALGATE-CURRENT.txt is a historical record, not a current run")
 		}
 		// A file that exists but holds a sentence about a run is not the run:
 		// every cited file must carry the anchors finalStateFmt claims it does.
@@ -126,7 +144,7 @@ func checkEvidence(root string) error {
 // a summary of a run, or a stub with the right anchors, is not evidence of it.
 func evidenceShape(root, rel, body string) error {
 	switch rel {
-	case "scripts/finalgate/evidence/FINALGATE-R9.txt":
+	case currentFinalgateEvidence:
 		return finalgateShape(root, body)
 	case "scripts/finalgate/evidence/K12.txt":
 		// The digest line is what ties the transcript to the current binary.
@@ -146,6 +164,12 @@ func evidenceShape(root, rel, body string) error {
 // the final gate asserts today: a one-line summary, or a transcript of a
 // different claim set, is not evidence of that run.
 func finalgateShape(root, body string) error {
+	if strings.Contains(body, historicalFinalgateMarker) || strings.Contains(body, "CLAIMTEXT "+historicalClaimFingerprint) {
+		return errors.New("evidence FINALGATE-CURRENT.txt is a historical record, not a current run")
+	}
+	if !strings.Contains(body, currentRunMarker) {
+		return errors.New("evidence FINALGATE-CURRENT.txt lacks a FINALGATE RUN CURRENT marker")
+	}
 	want, err := finalgateClaimIDs(root)
 	if err != nil {
 		return err
@@ -153,35 +177,62 @@ func finalgateShape(root, body string) error {
 	got := map[string]bool{}
 	for _, m := range recordedClaim.FindAllStringSubmatch(body, -1) {
 		if got[m[1]] {
-			return fmt.Errorf("evidence FINALGATE-R9.txt records claim K%s twice", m[1])
+			return fmt.Errorf("evidence FINALGATE-CURRENT.txt records claim K%s twice", m[1])
 		}
 		score, err := strconv.ParseFloat(m[2], 64)
 		if err != nil || score < minClaimConfidence {
-			return fmt.Errorf("evidence FINALGATE-R9.txt claim K%s confidence %s is below %v", m[1], m[2], minClaimConfidence)
+			return fmt.Errorf("evidence FINALGATE-CURRENT.txt claim K%s confidence %s is below %v", m[1], m[2], minClaimConfidence)
 		}
 		got[m[1]] = true
 	}
 	for _, id := range want {
 		if !got[id] {
-			return fmt.Errorf("evidence FINALGATE-R9.txt does not record claim K%s", id)
+			return fmt.Errorf("evidence FINALGATE-CURRENT.txt does not record claim K%s", id)
 		}
 	}
 	if len(got) != len(want) {
-		return fmt.Errorf("evidence FINALGATE-R9.txt records %d claims, the final gate asserts %d", len(got), len(want))
+		return fmt.Errorf("evidence FINALGATE-CURRENT.txt records %d claims, the final gate asserts %d", len(got), len(want))
 	}
 	v := recordedVerdict.FindStringSubmatch(body)
 	if v == nil {
-		return errors.New("evidence FINALGATE-R9.txt lacks a VERDICT COMPLETE n/n line")
+		return errors.New("evidence FINALGATE-CURRENT.txt lacks a VERDICT COMPLETE n/n line")
 	}
 	if v[1] != v[2] || v[1] != strconv.Itoa(len(want)) {
-		return fmt.Errorf("evidence FINALGATE-R9.txt verdict %s/%s does not close %d claims", v[1], v[2], len(want))
+		return fmt.Errorf("evidence FINALGATE-CURRENT.txt verdict %s/%s does not close %d claims", v[1], v[2], len(want))
 	}
 	a := recordedAggregate.FindStringSubmatch(body)
 	if a == nil {
-		return errors.New("evidence FINALGATE-R9.txt lacks an AGGREGATE ... open n line")
+		return errors.New("evidence FINALGATE-CURRENT.txt lacks an AGGREGATE ... open n line")
 	}
 	if a[1] != "0" {
-		return fmt.Errorf("evidence FINALGATE-R9.txt records %s open claims", a[1])
+		return fmt.Errorf("evidence FINALGATE-CURRENT.txt records %s open claims", a[1])
+	}
+	digest, err := claimTextFingerprint(root)
+	if err != nil {
+		return err
+	}
+	// A fingerprint alone proves the claim text was hashed, not that it was
+	// graded: it has to arrive on the same line as this run's own closed
+	// count, and that count has to be the one the verdict lines above show.
+	var bound [][]string
+	for _, line := range strings.Split(body, "\n") {
+		if !strings.Contains(line, "CLAIMTEXT") {
+			continue
+		}
+		m := recordedClaimText.FindStringSubmatch(line)
+		if m == nil {
+			return errors.New("evidence FINALGATE-CURRENT.txt has a malformed CLAIMTEXT line, want \"CLAIMTEXT <fingerprint> closed n/n\"")
+		}
+		bound = append(bound, m)
+	}
+	if len(bound) != 1 {
+		return fmt.Errorf("evidence FINALGATE-CURRENT.txt has %d CLAIMTEXT lines, want one binding the fingerprint to this run's verdicts", len(bound))
+	}
+	if bound[0][1] != digest {
+		return errors.New("evidence FINALGATE-CURRENT.txt claim text differs from scripts/finalgate/main.go; a changed claim needs a current rescoring run")
+	}
+	if bound[0][2] != bound[0][3] || bound[0][2] != strconv.Itoa(len(got)) {
+		return fmt.Errorf("evidence FINALGATE-CURRENT.txt records %s/%s closed claims from the run that hashed this text, the transcript grades %d", bound[0][2], bound[0][3], len(got))
 	}
 	return nil
 }
@@ -204,6 +255,40 @@ func finalgateClaimIDs(root string) ([]string, error) {
 	return ids, nil
 }
 
+// claimTextFingerprint hashes the claim text as well as its id, so a recorded
+// verdict cannot be reused after the claim it was asked about changes.
+func claimTextFingerprint(root string) (string, error) {
+	raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash("scripts/finalgate/main.go")))
+	if err != nil {
+		return "", fmt.Errorf("cannot read the final gate claims: %w", err)
+	}
+	texts := map[string]string{}
+	for _, hit := range claimTextLine.FindAllStringSubmatch(string(raw), -1) {
+		text, err := strconv.Unquote(hit[2])
+		if err != nil {
+			return "", fmt.Errorf("cannot read claim K%s text: %w", hit[1], err)
+		}
+		texts[hit[1]] = text
+	}
+	if len(texts) == 0 {
+		return "", errors.New("no final gate claim list in scripts/finalgate/main.go")
+	}
+	ids := make([]string, 0, len(texts))
+	for id := range texts {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		a, _ := strconv.Atoi(ids[i])
+		b, _ := strconv.Atoi(ids[j])
+		return a < b
+	})
+	h := sha256.New()
+	for _, id := range ids {
+		fmt.Fprintf(h, "%s\x00%s\n", id, texts[id])
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
 // testShape wants the recorded go test output of one named test: the run
 // line, the PASS line and the package result line the test run prints.
 func testShape(rel, body, test string) error {
@@ -221,10 +306,10 @@ func testShape(rel, body, test string) error {
 
 // evidenceAnchors is what each cited file must contain to be that file's proof.
 var evidenceAnchors = map[string][]string{
-	"scripts/finalgate/evidence/FINALGATE-R9.txt": {"AGGREGATE ", "VERDICT COMPLETE"},
-	"scripts/finalgate/evidence/K12.txt":          {"app test functions:", "lrecon digest:", "EXIT="},
-	"scripts/finalgate/evidence/K15.txt":          {"--- PASS: TestEveryDecisionPointSteers"},
-	"scripts/finalgate/evidence/K16.txt":          {"--- PASS: TestEveryDecisionPointLive"},
+	currentFinalgateEvidence:             {"FINALGATE RUN CURRENT", "app test functions: ", "lrecon digest: ", "CLAIMTEXT ", "AGGREGATE ", "VERDICT COMPLETE"},
+	"scripts/finalgate/evidence/K12.txt": {"app test functions:", "lrecon digest:", "EXIT="},
+	"scripts/finalgate/evidence/K15.txt": {"--- PASS: TestEveryDecisionPointSteers"},
+	"scripts/finalgate/evidence/K16.txt": {"--- PASS: TestEveryDecisionPointLive"},
 }
 
 var (
@@ -234,10 +319,12 @@ var (
 	recordedPass      = regexp.MustCompile(`(?m)^PASS (?:10|([0-9]))/10(?:, skipped: ([0-9 ]+))?$`)
 	recordedSkip      = regexp.MustCompile(`(?m)^SKIP ([0-9]+)/10:`)
 	recordedClaim     = regexp.MustCompile(`(?m)^K([0-9]+)\s+done\s+([0-9]\.[0-9]{4})$`)
+	recordedClaimText = regexp.MustCompile(`^CLAIMTEXT ([0-9a-f]{64}) closed ([0-9]+)/([0-9]+)$`)
 	recordedVerdict   = regexp.MustCompile(`(?m)^VERDICT COMPLETE ([0-9]+)/([0-9]+)$`)
 	recordedAggregate = regexp.MustCompile(`(?m)^AGGREGATE .* open ([0-9]+)$`)
 	recordedOK        = regexp.MustCompile(`(?m)^ok\s+\S+\s+\S+$`)
 	claimID           = regexp.MustCompile(`(?m)^\t\{"K([0-9]+)",`)
+	claimTextLine     = regexp.MustCompile(`(?m)^\t\{"K([0-9]+)",\s*("(?:\\.|[^"\\])*")\},?$`)
 )
 
 // transcriptVerdict checks the lines verify.sh prints about itself: the last
@@ -269,9 +356,12 @@ func transcriptVerdict(body string) error {
 	skips := recordedSkip.FindAllStringSubmatch(body, -1)
 	skipped := map[string]bool{}
 	for _, s := range skips {
+		// verify.sh prints one SKIP line per stage; a duplicate is a
+		// hand-edited verdict even if the arithmetic still balances.
+		if skipped[s[1]] {
+			return fmt.Errorf("SKIP %s/10 recorded more than once", s[1])
+		}
 		skipped[s[1]] = true
-	}
-	for _, s := range skips {
 		// verify.sh prints a SKIP line only for its two opt-in stages; a
 		// transcript claiming any other stage was skipped is fabricated.
 		if s[1] != "5" && s[1] != "9" {
@@ -312,9 +402,37 @@ func freshEvidence(root, rel, body string) error {
 			return fmt.Errorf("evidence transcript %s: %w", rel, err)
 		}
 	}
+	// A marker with trailing text is still a marker: a line that cannot be
+	// parsed must fail closed instead of silently skipping the freshness check.
+	// Check each line separately: a regex hit on a different valid line must not
+	// hide a malformed duplicate.
+	for _, line := range []struct {
+		marker string
+		re     *regexp.Regexp
+	}{
+		{"app test functions:", recordedTests},
+		{"lrecon digest:", recordedDigest},
+	} {
+		found := 0
+		for _, text := range strings.Split(body, "\n") {
+			if !strings.Contains(text, line.marker) {
+				continue
+			}
+			found++
+			if line.re.FindStringSubmatch(text) == nil {
+				return fmt.Errorf("evidence %s has malformed %s line", rel, strings.TrimSuffix(line.marker, ":"))
+			}
+		}
+		if found > 1 {
+			return fmt.Errorf("evidence %s has %d %s lines, want one", rel, found, strings.TrimSuffix(line.marker, ":"))
+		}
+	}
 	if m := recordedTests.FindStringSubmatch(body); m != nil {
 		live, err := countAppTests(filepath.Join(root, "internal", "app"))
-		if err == nil && m[1] != strconv.Itoa(live) {
+		if err != nil {
+			return fmt.Errorf("evidence %s: cannot count app tests: %w", rel, err)
+		}
+		if m[1] != strconv.Itoa(live) {
 			return fmt.Errorf("evidence stale: %s records %s app test functions, tree has %d", rel, m[1], live)
 		}
 	}
@@ -362,6 +480,17 @@ func manifestDigest(root string) string {
 	return file.Target.FileSHA256
 }
 
+// binaryDigest hashes the bytes that would actually ship: a manifest string
+// alone cannot bind an approval to a binary rebuilt after the approval.
+func binaryDigest(root string) (string, error) {
+	b, err := os.ReadFile(filepath.Join(root, "walsy-system1"))
+	if err != nil {
+		return "", fmt.Errorf("release binary unreadable: %w", err)
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:]), nil
+}
+
 // changelogHasHeading requires the tag to start a Markdown heading line, so a
 // release tag merely mentioned in prose cannot satisfy the gate.
 func changelogHasHeading(changelog, version string) bool {
@@ -399,9 +528,17 @@ func run(thr float64) error {
 		// An empty tag would make the Contains check below vacuously true.
 		return errors.New("release.tag is empty")
 	}
-	if manifestDigest(root) == "" {
+	digest := manifestDigest(root)
+	if digest == "" {
 		// Without a recorded build hash an approval cannot bind to a binary.
 		return errors.New("no target.file_sha256 in walsy-system1.digest.json to bind approval")
+	}
+	actual, err := binaryDigest(root)
+	if err != nil {
+		return err
+	}
+	if actual != digest {
+		return fmt.Errorf("release binary sha256 %s != manifest %s", actual, digest)
 	}
 	changelog, err := os.ReadFile(filepath.Join(root, "CHANGELOG.md"))
 	if err != nil {
@@ -411,7 +548,7 @@ func run(thr float64) error {
 		return fmt.Errorf("release.tag %q absent from CHANGELOG.md", version)
 	}
 
-	owner, err := approvalOwner(version, manifestDigest(root))
+	owner, err := approvalOwner(version, digest)
 	if err != nil {
 		return err
 	}
@@ -574,7 +711,11 @@ func configValue(key string) string {
 	if err != nil {
 		return ""
 	}
-	b, err := os.ReadFile(filepath.Join(home, ".walsy-system1", "config.txt"))
+	return configValueFrom(filepath.Join(home, ".walsy-system1", "config.txt"), key)
+}
+
+func configValueFrom(path, key string) string {
+	b, err := app.ReadStateFile(path)
 	if err != nil {
 		return ""
 	}

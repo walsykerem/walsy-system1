@@ -18,11 +18,40 @@ import (
 // port that is already served must not take the MCP server down with it.
 func TestMCPDashboardComesUpWithTheTransport(t *testing.T) {
 	port := freeLoopbackPort(t)
-	startDashboardWithMCP(context.Background(), port)
+	firstCtx, stopFirst := context.WithCancel(context.Background())
+	defer stopFirst()
+	startDashboardWithMCP(firstCtx, port)
 	waitForDashboard(t, port)
 
-	// A second start on the same port is a no-op: the first keeps serving.
-	startDashboardWithMCP(context.Background(), port)
+	// A second start waits while the first keeps serving.
+	secondCtx, stopSecond := context.WithCancel(context.Background())
+	defer stopSecond()
+	startDashboardWithMCP(secondCtx, port)
+	waitForDashboard(t, port)
+}
+
+// A second live MCP instance takes over once the busy port is released.
+func TestMCPDashboardTakesOverBusyPort(t *testing.T) {
+	held, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	_, port, err := net.SplitHostPort(held.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	startDashboardWithMCP(ctx, port)
+	client := http.Client{Timeout: 100 * time.Millisecond}
+	if resp, err := client.Get("http://127.0.0.1:" + port + "/"); err == nil {
+		resp.Body.Close()
+		t.Fatal("dashboard answered while another process still held the port")
+	}
+	if err := held.Close(); err != nil {
+		t.Fatal(err)
+	}
 	waitForDashboard(t, port)
 }
 

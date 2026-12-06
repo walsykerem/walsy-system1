@@ -199,7 +199,7 @@ func TestFix405ComboTimeoutFailsOver(t *testing.T) {
 	var hits int64
 	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt64(&hits, 1)
-		time.Sleep(80 * time.Millisecond)
+		time.Sleep(300 * time.Millisecond)
 		w.WriteHeader(http.StatusOK)
 	}))
 	t.Cleanup(slow.Close)
@@ -207,7 +207,7 @@ func TestFix405ComboTimeoutFailsOver(t *testing.T) {
 	got := RunCombo([]ComboStep{
 		{Name: "slow", Base: slow.URL},
 		{Name: "good", Base: good.URL},
-	}, 5*time.Millisecond)
+	}, 50*time.Millisecond)
 	if got.Winner != "good" || len(got.Steps) != 2 || got.Steps[0].Status != "timeout" || !got.Steps[1].OK {
 		t.Fatalf("timeout blocked failover: %+v", got)
 	}

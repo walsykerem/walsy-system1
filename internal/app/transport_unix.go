@@ -119,27 +119,109 @@ func listenUnix(path string) (net.Listener, error) {
 }
 
 // unixMaxConns caps concurrent served connections, so a burst of accepted
-// sockets cannot spawn goroutines without bound. Beyond the cap the accept
-// loop waits; new clients queue in the listen backlog.
+// sockets cannot spawn goroutines without bound. Beyond the cap, accepted
+// sockets wait in the handoff queue; once that is full too, the acceptor
+// closes the extra socket instead of blocking (a blocked acceptor could not
+// observe listener closure, so shutdown hung).
 const unixMaxConns = 64
+
+// unixDialTimeout bounds one upstream dial: an unbounded dial parks one of the
+// unixMaxConns slots (and the accept loop behind a full sem) forever.
+const unixDialTimeout = 5 * time.Second
+
+// armWriteDeadline bounds one client write. A client that sends frames but
+// never reads blocks the bridge writer forever and pins one of the 64 unix
+// slots (and its fds) until the process exits. Only sockets expose
+// SetWriteDeadline; stdio keeps no write deadline and stays exempt.
+func armWriteDeadline(w io.Writer, timeout time.Duration) {
+	if c, ok := w.(interface{ SetWriteDeadline(time.Time) error }); ok {
+		_ = c.SetWriteDeadline(time.Now().Add(timeout))
+	}
+}
 
 // serveUnix accepts clients until the listener closes, at most unixMaxConns at
 // once. dial supplies one upstream connection per client; nil is a transparent
 // no-op (drain + EOF), never a 503 or a synthetic error frame.
 func serveUnix(l net.Listener, dial func() (net.Conn, error)) {
 	sem := make(chan struct{}, unixMaxConns)
-	// Handlers are joined on listener close: a caller that stops the listener
-	// must not leave a goroutine reading the SO globals behind it.
+	// accepted buffers connections the serve loop cannot take yet. Never block
+	// the acceptor on this handoff: when the semaphore is full and this buffer
+	// is full, extra accepted sockets are closed. Blocking here used to hide
+	// listener closure from the acceptor and hang shutdown.
+	accepted := make(chan net.Conn, unixMaxConns)
+	done := make(chan struct{})
+	acceptorDone := make(chan struct{})
+	var doneOnce sync.Once
+	signalDone := func() { doneOnce.Do(func() { close(done) }) }
+
+	var mu sync.Mutex
+	active := make(map[net.Conn]struct{})
 	var handlers sync.WaitGroup
+
+	go func() {
+		defer close(acceptorDone)
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				if ne, ok := err.(net.Error); ok && ne.Temporary() {
+					time.Sleep(5 * time.Millisecond)
+					continue
+				}
+				signalDone()
+				return
+			}
+			select {
+			case accepted <- c:
+			default:
+				_ = c.Close()
+			}
+		}
+	}()
+
+	closeActive := func() {
+		mu.Lock()
+		for c := range active {
+			_ = c.Close()
+		}
+		mu.Unlock()
+	}
+	finish := func() {
+		// The acceptor never blocks on a handoff now, so it is safe to wait
+		// for it to leave Accept before draining every queued socket.
+		<-acceptorDone
+		for {
+			select {
+			case c := <-accepted:
+				_ = c.Close()
+			default:
+				closeActive()
+				handlers.Wait()
+				return
+			}
+		}
+	}
+
 	for {
-		// Take the slot before accepting: while the cap is full the kernel
-		// backlog is the queue, so a waiting client's own read deadline starts
-		// when it is actually served rather than burning while it queues.
-		sem <- struct{}{}
-		c, err := l.Accept()
-		if err != nil {
-			<-sem
-			handlers.Wait()
+		var c net.Conn
+		select {
+		case sem <- struct{}{}:
+			select {
+			case c = <-accepted:
+			case <-done:
+				<-sem
+				finish()
+				return
+			}
+		case c = <-accepted:
+			select {
+			case sem <- struct{}{}:
+			case <-done:
+				_ = c.Close()
+				finish()
+				return
+			}
+		case <-done:
+			finish()
 			return
 		}
 		// Bound a silent client so a stalled frame cannot pin a slot forever.
@@ -148,17 +230,26 @@ func serveUnix(l net.Listener, dial func() (net.Conn, error)) {
 		// refreshes reads per frame, so a shared write clock would silently cut
 		// off replies after 30s on a long-lived session.
 		_ = c.SetReadDeadline(time.Now().Add(httpReadTimeout))
+		mu.Lock()
+		active[c] = struct{}{}
+		mu.Unlock()
 		handlers.Add(1)
 		go func() {
 			defer handlers.Done()
 			defer func() { <-sem }()
-			defer c.Close()
+			defer func() {
+				mu.Lock()
+				delete(active, c)
+				mu.Unlock()
+				_ = c.Close()
+			}()
 			if dial == nil {
 				// No upstream stays a transparent no-op, but every frame still
 				// passes the shared decision hook before it is discarded.
 				d := newDecisionBridge()
 				br := bufio.NewReader(c)
 				for {
+					_ = c.SetReadDeadline(time.Now().Add(httpReadTimeout))
 					raw, err := readFrame(br)
 					if err != nil {
 						if err == io.EOF && len(raw) > 0 {
@@ -177,10 +268,12 @@ func serveUnix(l net.Listener, dial func() (net.Conn, error)) {
 				// dial failure frees the concurrency slot at once.
 				if uc, ok := c.(*net.UnixConn); ok {
 					_ = uc.CloseWrite()
+					_ = c.SetReadDeadline(time.Now().Add(httpReadTimeout))
 					_, _ = io.Copy(io.Discard, c)
 				}
 				return
 			}
+			defer up.Close()
 			bridgeStdio(c, c, up, up)
 		}()
 	}

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -1151,7 +1152,10 @@ func serveDashboard(ln net.Listener) error {
 	return serveDashboardContext(context.Background(), ln)
 }
 
-const dashboardShutdownTimeout = 5 * time.Second
+const (
+	dashboardShutdownTimeout = 5 * time.Second
+	dashboardRetryInterval   = 100 * time.Millisecond
+)
 
 // serveDashboardContext drains in-flight requests when ctx is done, instead of
 // leaving a loopback server behind after its MCP transport is gone.
@@ -1181,25 +1185,52 @@ func serveDashboardContext(ctx context.Context, ln net.Listener) error {
 
 // startDashboardWithMCP serves the dashboard next to an MCP transport, so the
 // system comes up with the MCP server and goes down with it. Port "0" lets the
-// OS pick a free loopback port; a busy explicit port is not fatal. The caller
-// owns the lifecycle context: a signal handler here would swallow SIGTERM for
-// every transport that has no handler of its own.
+// OS pick a free loopback port; a busy explicit port is retried so another live
+// MCP instance takes over. The caller owns the lifecycle context: a signal
+// handler here would swallow SIGTERM for every transport without its own.
 func startDashboardWithMCP(ctx context.Context, port string) {
 	port = strings.TrimPrefix(port, ":")
 	if port == "" {
 		port = "0"
 	}
+	serve := func(ln net.Listener) {
+		addr := ln.Addr().String()
+		mcpDashboardAddr.Store(addr)
+		emitMetric(metric{Seq: 1, PID: os.Getpid(), Decision: "passthrough", Reason: "shadow", Passthrough: true, ListenAddr: addr})
+		go func() {
+			if err := serveDashboardContext(ctx, ln); err != nil && err != http.ErrServerClosed {
+				fmt.Fprintln(os.Stderr, "dashboard:", err)
+			}
+		}()
+	}
 	ln, err := net.Listen("tcp", "127.0.0.1:"+port)
-	if err != nil {
+	if err == nil {
+		serve(ln)
+		return
+	}
+	if port == "0" || !errors.Is(err, syscall.EADDRINUSE) {
 		fmt.Fprintln(os.Stderr, "dashboard: not started:", err)
 		return
 	}
-	addr := ln.Addr().String()
-	mcpDashboardAddr.Store(addr)
-	emitMetric(metric{Seq: 1, PID: os.Getpid(), Decision: "passthrough", Reason: "shadow", Passthrough: true, ListenAddr: addr})
+	fmt.Fprintln(os.Stderr, "dashboard: port busy, waiting:", err)
 	go func() {
-		if err := serveDashboardContext(ctx, ln); err != nil && err != http.ErrServerClosed {
-			fmt.Fprintln(os.Stderr, "dashboard:", err)
+		ticker := time.NewTicker(dashboardRetryInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			ln, err := net.Listen("tcp", "127.0.0.1:"+port)
+			if err == nil {
+				serve(ln)
+				return
+			}
+			if !errors.Is(err, syscall.EADDRINUSE) {
+				fmt.Fprintln(os.Stderr, "dashboard: not started:", err)
+				return
+			}
 		}
 	}()
 }
