@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -79,6 +80,21 @@ func diffSecurityCheck(path, oldContent, newContent string) diffVerdict {
 // empty, which only loses the wipe/destructive arms, never the secret arm.
 // shortcut: 4 MiB cap, raise when larger files need wipe detection.
 func oldContentOnDisk(path string) string {
+	return oldContentOnDiskRead(path, readBoundedRegular)
+}
+
+// diffSecurityRecheck resolves the current path again immediately before relay.
+func diffSecurityRecheck(path, body string) diffVerdict {
+	return diffSecurityCheck(path, oldContentOnDisk(path), body)
+}
+
+func readBoundedRegular(f *os.File, max int) ([]byte, error) {
+	return io.ReadAll(io.LimitReader(f, int64(max+1)))
+}
+
+// oldContentOnDiskRead injects the read so the timeout cleanup path is testable
+// without a slow filesystem. On timeout the caller closes the shared file.
+func oldContentOnDiskRead(path string, read func(*os.File, int) ([]byte, error)) string {
 	if path == "" {
 		return ""
 	}
@@ -110,6 +126,9 @@ func oldContentOnDisk(path string) string {
 		err error
 	}
 	ch := make(chan result, 1)
+	var mu sync.Mutex
+	var openFile *os.File
+	closed := false
 	go func() {
 		// The path comes from tool arguments and can be a FIFO or a device.
 		// O_NONBLOCK keeps the open from stalling, O_NOFOLLOW pins the symlink
@@ -119,13 +138,28 @@ func oldContentOnDisk(path string) string {
 			ch <- result{err: err}
 			return
 		}
-		defer f.Close()
+		mu.Lock()
+		if closed {
+			mu.Unlock()
+			_ = f.Close()
+			return
+		}
+		openFile = f
+		mu.Unlock()
+		defer func() {
+			mu.Lock()
+			if openFile == f {
+				openFile = nil
+			}
+			mu.Unlock()
+			_ = f.Close()
+		}()
 		fi, err := f.Stat()
 		if err != nil || !fi.Mode().IsRegular() {
 			ch <- result{err: err}
 			return
 		}
-		b, err := io.ReadAll(io.LimitReader(f, max+1))
+		b, err := read(f, max)
 		ch <- result{b: b, err: err}
 	}()
 	select {
@@ -137,6 +171,14 @@ func oldContentOnDisk(path string) string {
 	case <-time.After(2 * time.Second):
 		// Slow or pathological file: lose the wipe/deletion arms, never the
 		// secret arm, rather than hold the tool call hostage.
+		mu.Lock()
+		closed = true
+		if openFile != nil {
+			_ = openFile.Close()
+		}
+		mu.Unlock()
+		// shortcut: Close may not wake a kernel-blocked regular-file read;
+		// upgrade with a cancellable descriptor if FUSE/NFS paths appear.
 		return ""
 	}
 }

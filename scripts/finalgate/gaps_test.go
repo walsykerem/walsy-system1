@@ -251,3 +251,70 @@ func TestGapScriptExcerptWindowAndLimit(t *testing.T) {
 		t.Fatal("out-of-range citation did not fail")
 	}
 }
+
+// An operator override exists for loopback mock runs only. It must not receive
+// the key, and a keyless remote endpoint is refused because it could forge a
+// final-gate verdict.
+func TestGapScriptAskDoesNotKeyOverride(t *testing.T) {
+	t.Setenv("EVREN_API_KEY", "gap-dummy-key")
+	t.Setenv("WALSY_SO_ENDPOINT", "http://127.0.0.1:8790/v1/systemone")
+	old := http.DefaultTransport
+	defer func() { http.DefaultTransport = old }()
+	var gotKey, gotURL string
+	http.DefaultTransport = gapRoundTrip(func(r *http.Request) (*http.Response, error) {
+		gotKey = r.Header.Get("x-api-key")
+		gotURL = r.URL.String()
+		return &http.Response{
+			StatusCode: 200,
+			Body:       io.NopCloser(strings.NewReader(`{"model":"clef","answers":{"claim":{"choice":"done","confidence":0.9}}}`)),
+			Header:     make(http.Header),
+		}, nil
+	})
+	if _, _, err := ask(claim{"KX", "claim text"}); err != nil {
+		t.Fatal(err)
+	}
+	if gotURL != "http://127.0.0.1:8790/v1/systemone" {
+		t.Fatalf("url = %q", gotURL)
+	}
+	if gotKey != "" {
+		t.Fatalf("key leaked to override: %q", gotKey)
+	}
+}
+
+func TestGapScriptAskRejectsRemoteKeylessEndpoint(t *testing.T) {
+	t.Setenv("EVREN_API_KEY", "gap-dummy-key")
+	t.Setenv("WALSY_SO_ENDPOINT", "https://mock.example/v1/systemone")
+	called := false
+	old := http.DefaultTransport
+	defer func() { http.DefaultTransport = old }()
+	http.DefaultTransport = gapRoundTrip(func(*http.Request) (*http.Response, error) {
+		called = true
+		return nil, io.EOF
+	})
+	_, _, err := ask(claim{"KX", "claim text"})
+	if err == nil || !strings.Contains(err.Error(), "keyless override must be loopback") {
+		t.Fatalf("err = %v, want loopback refusal", err)
+	}
+	if called {
+		t.Fatal("request was sent to a keyless remote endpoint")
+	}
+}
+
+func TestGapScriptAskRejectsUnsafeEndpoint(t *testing.T) {
+	t.Setenv("EVREN_API_KEY", "")
+	t.Setenv("WALSY_SO_ENDPOINT", "http://evil.example/v1/systemone")
+	called := false
+	old := http.DefaultTransport
+	defer func() { http.DefaultTransport = old }()
+	http.DefaultTransport = gapRoundTrip(func(*http.Request) (*http.Response, error) {
+		called = true
+		return nil, io.EOF
+	})
+	_, _, err := ask(claim{"KX", "claim text"})
+	if err == nil || !strings.Contains(err.Error(), "refuse SO endpoint") {
+		t.Fatalf("err = %v, want refusal", err)
+	}
+	if called {
+		t.Fatal("request was sent to the unsafe endpoint")
+	}
+}

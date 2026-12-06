@@ -170,7 +170,8 @@ func TestHtpMethodGuard405IsJSON(t *testing.T) {
 }
 
 // TestHtpOriginPolicy checks the DNS-rebinding guard: no Origin (native client)
-// passes, a foreign origin is refused, and a loopback origin is admitted.
+// passes, a foreign or different-loopback-port origin is refused, and only the
+// exact request Host is admitted.
 func TestHtpOriginPolicy(t *testing.T) {
 	htp_env(t)
 	srv := httptest.NewServer(mcpHTTPHandler())
@@ -187,8 +188,11 @@ func TestHtpOriginPolicy(t *testing.T) {
 	htp_wantJSONError(t, resp, out, http.StatusForbidden, "origin forbidden")
 
 	resp, out = htp_do(t, htp_client(), srv.URL, http.MethodPost, body, map[string]string{"Origin": "http://127.0.0.1:5173"})
+	htp_wantJSONError(t, resp, out, http.StatusForbidden, "origin forbidden")
+
+	resp, out = htp_do(t, htp_client(), srv.URL, http.MethodPost, body, map[string]string{"Origin": srv.URL})
 	if resp.StatusCode != http.StatusOK || !bytes.Equal(out, body) {
-		t.Fatalf("loopback origin: status = %d body = %q", resp.StatusCode, out)
+		t.Fatalf("exact Host origin: status = %d body = %q", resp.StatusCode, out)
 	}
 }
 

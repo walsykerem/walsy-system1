@@ -358,6 +358,14 @@ func validProviderBase(base string) bool {
 	return baseRejectReason(base) == ""
 }
 
+// SOEndpointRejectReason applies the provider URL boundary before a command
+// loads or sends a key. The core gate calls baseRejectReason directly.
+func SOEndpointRejectReason(base string) string { return baseRejectReason(base) }
+
+// SOEndpointIsLoopback gates keyless local mocks; verdicts must not be forged
+// by an unauthenticated endpoint on a remote host.
+func SOEndpointIsLoopback(base string) bool { return isLoopbackBase(base) }
+
 // baseRejectReason names why a base would leak a key or cannot be called, so
 // the UI can say it instead of silently snapping the field back.
 func baseRejectReason(base string) string {

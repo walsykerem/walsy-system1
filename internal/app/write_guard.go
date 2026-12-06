@@ -67,24 +67,88 @@ func normalizedPath(p string) string {
 	return filepath.Clean(p)
 }
 
-// samePath reports whether a write target (b) names a path this session already
-// touched (a). Two full paths match on a shared suffix, so the client's cwd
-// never has to match the relay's. In the mixed case only a full-path read
-// licenses a bare write: a bare read never licenses a pathed write, which would
-// let a write into an unread directory ride on a same-named file elsewhere.
+// samePath reports whether a write target (b) resolves inside the directory a
+// read of (a) touched. Paths are made absolute so a bare read cannot license an
+// unrelated absolute write, and the write side is resolved through symlinks so
+// a link under the touched directory cannot redirect bytes outside it.
 func samePath(a, b string) bool {
-	if a == b {
-		return true
-	}
-	sepA, sepB := strings.Contains(a, "/"), strings.Contains(b, "/")
-	switch {
-	case sepA && sepB:
-		return strings.HasSuffix(a, "/"+b) || strings.HasSuffix(b, "/"+a)
-	case sepA:
-		return strings.HasSuffix(a, "/"+b)
-	default:
+	root := absoluteDir(a)
+	if root == "" {
 		return false
 	}
+	// A symlink in the read path must not rename the allowed root: if the
+	// lexical parent and its resolved form differ in the final component, the
+	// read crossed a link and the resolved write target is outside the root the
+	// caller touched. macOS /var -> /private/var keeps the final component.
+	if filepath.Base(lexicalDir(a)) != filepath.Base(root) {
+		return false
+	}
+	return pathWithin(root, canonicalPath(b))
+}
+
+func lexicalDir(p string) string {
+	p = normalizedPath(p)
+	if p == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return ""
+	}
+	return filepath.Dir(filepath.Clean(abs))
+}
+
+func absoluteDir(p string) string {
+	p = normalizedPath(p)
+	if p == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return ""
+	}
+	// Resolve the allowed root too: macOS /var -> /private/var would make a
+	// touched path fail its own check after canonicalPath resolved the target.
+	return canonicalPath(filepath.Dir(abs))
+}
+
+// canonicalPath resolves symlinks on the whole path, or on its deepest existing
+// ancestor when the target does not exist yet. A broken symlink therefore still
+// resolves to its lexical location rather than bypassing the root check.
+func canonicalPath(p string) string {
+	p = normalizedPath(p)
+	if p == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return filepath.Clean(resolved)
+	}
+	dir, base := filepath.Split(abs)
+	for {
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			return filepath.Join(resolved, base)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return filepath.Clean(abs)
+		}
+		base = filepath.Join(filepath.Base(dir), base)
+		dir = parent
+	}
+}
+
+func pathWithin(root, target string) bool {
+	if root == "" || target == "" {
+		return false
+	}
+	if root == "/" {
+		return strings.HasPrefix(target, "/")
+	}
+	return target == root || strings.HasPrefix(target, root+string(filepath.Separator))
 }
 
 // check returns a block reason for a write to an unseen path or a runaway
@@ -161,6 +225,58 @@ func guardReasonCode(reason string) string {
 	return "guard"
 }
 
+// Keep every string argument in the diff precheck: an unrecognised key that
+// looks like a body must not ride past the scan because only the first known
+// key was picked. Unknown string metadata is refused rather than guessed.
+var contentArgs = []string{"content", "new_content", "newContent", "text", "data", "patch", "diff", "body", "new_string", "contents", "file_text"}
+
+// ambiguousWriteArgs flags calls whose body or target is not unique. The diff
+// precheck uses one path/body pair; picking the first of several would let a
+// second body or target escape the scan.
+func ambiguousWriteArgs(args json.RawMessage) bool {
+	var m map[string]any
+	if json.Unmarshal(args, &m) != nil {
+		return false
+	}
+	pathSet := make(map[string]bool, len(pathArgs))
+	for _, k := range pathArgs {
+		pathSet[k] = true
+	}
+	known := make(map[string]bool, len(contentArgs))
+	for _, k := range contentArgs {
+		known[k] = true
+	}
+	bodies, unknown := 0, 0
+	for k, v := range m {
+		s, ok := v.(string)
+		if !ok || s == "" || pathSet[k] {
+			continue
+		}
+		if known[k] {
+			bodies++
+		} else {
+			unknown++
+		}
+	}
+	if unknown > 0 || bodies > 1 {
+		return true
+	}
+	if bodies == 0 {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, p := range argumentPaths(args) {
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		if len(seen) > 1 {
+			return true
+		}
+	}
+	return false
+}
+
 // writeContent returns the new file body a write tool carries, if any, so the
 // diff security precheck can scan exactly the text that would be written.
 func writeContent(args json.RawMessage) (string, bool) {
@@ -168,7 +284,7 @@ func writeContent(args json.RawMessage) (string, bool) {
 	if json.Unmarshal(args, &m) != nil {
 		return "", false
 	}
-	for _, k := range []string{"content", "new_content", "newContent", "text", "data", "patch", "diff", "body"} {
+	for _, k := range contentArgs {
 		if v, ok := m[k].(string); ok {
 			return v, true
 		}

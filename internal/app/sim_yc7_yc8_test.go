@@ -183,7 +183,7 @@ func TestSimYC8StrictResponseDecode(t *testing.T) {
 	cases := map[string]string{
 		"duplicate-top":    `{"answers":{},"answers":{}}`,
 		"case-variant-top": `{"answers":{},"ANSWERS":{}}`,
-		"unknown-top":      `{"answers":{},"routed_model":"other"}`,
+		"unknown-top":      `{"answers":{},"future_field":"other"}`,
 		"duplicate-nested": `{"answers":{"gate":{"type":"choice","choice":"yes","confidence":0.95,"CONFIDENCE":0.1}}}`,
 		"two-documents":    `{"answers":{}} {"answers":{}}`,
 		"over-1mib":        string(bytes.Repeat([]byte("x"), 1<<20+16)),
@@ -204,6 +204,13 @@ func TestSimYC8StrictResponseDecode(t *testing.T) {
 	st.setReply(func(int) string { return simYCAnswer("yes", 0.95) })
 	if got := askSOQOnce("decide: classify this", soQuestion{Type: "choice", Criteria: map[string]string{"yes": "admit", "no": "pass"}}); got.Choice != "yes" {
 		t.Fatalf("valid control answer rejected: %+v", got)
+	}
+	st = simYCBase(t)
+	st.setReply(func(int) string {
+		return `{"model":"clef","routed_model":"cloud/clef","answers":{"gate":{"type":"choice","choice":"yes","confidence":0.95}}}`
+	})
+	if got := askSOQOnce("decide: classify this", soQuestion{Type: "choice", Criteria: map[string]string{"yes": "admit", "no": "pass"}}); got.Choice != "yes" {
+		t.Fatalf("relay routing hint caused degradation: %+v", got)
 	}
 }
 

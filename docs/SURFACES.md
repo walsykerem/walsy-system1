@@ -69,7 +69,7 @@ touched in round 9 are marked `UNVERIFIED (source-checked)`, not live-verified.
 
 - E1 `GET /` — PASS · E2 `GET /style.css` — PASS · E3 `GET /favicon.ico` — PASS (204) · E4 `GET /api/health` — PASS
 - E5 unknown route — PASS (JSON 404 for a JSON `Accept`; a browser `Accept` gets the styled HTML 404 page)
-- E6 method and `sameOrigin` guards — PASS (dashboard answers 400 `method or origin not allowed` (`origin not allowed` / `method not allowed` on the split-guard routes) for wrong method or cross-origin; the MCP HTTP transport answers 405 wrong method / 403 cross-origin / 400 malformed)
+- E6 method and `sameOrigin` guards — PASS (dashboard answers 400 `method or origin not allowed` (`origin not allowed` / `method not allowed` on the split-guard routes) for wrong method or cross-origin; the MCP HTTP transport answers 405 wrong method / 403 cross-origin (including another loopback port or a rebinding Host) / 400 malformed)
 - E7 loopback `Host` guard — PASS
 - E8 `Cache-Control: no-store` — PASS (documents, assets, JSON)
 - E9 hash navigation — PASS (back button restores closed state; combo POSTs return to `/` without the hash, accepted)

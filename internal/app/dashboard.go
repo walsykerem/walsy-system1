@@ -338,19 +338,15 @@ var unlockedGet = map[string]bool{
 	"/favicon.ico": true,
 }
 
-// isLoopbackName accepts only the names the dashboard is actually bound to.
-func isLoopbackName(host string) bool {
-	return host == "127.0.0.1" || host == "localhost" || host == "::1"
-}
-
 // loopbackHost rejects DNS rebinding: a hostile name that resolves to
-// 127.0.0.1 would otherwise pass any Origin==Host comparison.
+// 127.0.0.1 would otherwise pass any Origin==Host comparison. Any loopback IP
+// accepted by the listener is accepted here.
 func loopbackHost(r *http.Request) bool {
 	host := r.Host
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
-	return isLoopbackName(strings.Trim(host, "[]"))
+	return isLoopbackHost(strings.Trim(host, "[]"))
 }
 
 // sameOrigin requires the Origin to equal r.Host exactly. Any other localhost

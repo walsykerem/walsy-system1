@@ -1182,6 +1182,8 @@ func (d *decisionBridge) enforcingGate(request []byte, identities ...sessionIden
 			return block("blocked: decision unavailable (so-unpinned-oracle)")
 		}
 	}
+	var writePath, writeBody string
+	var writeCheck bool
 	if f.Method == "tools/call" {
 		args := toolArgs(f.Params)
 		// The raw-args scan always runs, so metadata alongside a file body
@@ -1191,10 +1193,15 @@ func (d *decisionBridge) enforcingGate(request []byte, identities ...sessionIden
 			routerAudit("diffguard", "tool", tool, "reason", v.Code)
 			return block("blocked: " + v.Steer)
 		}
+		if ambiguousWriteArgs(args) {
+			routerAudit("diffguard", "tool", tool, "reason", "diff-ambiguous-args")
+			return block("blocked: ambiguous write arguments")
+		}
 		if body, ok := writeContent(args); ok {
 			p := argumentPath(args)
+			writePath, writeBody, writeCheck = p, body, true
 			// Security precheck over the text this call would add, before it lands.
-			if v := diffSecurityCheck(p, oldContentOnDisk(p), body); v.Refuse {
+			if v := diffSecurityRecheck(p, body); v.Refuse {
 				routerAudit("diffguard", "tool", tool, "reason", v.Code)
 				return block("blocked: " + v.Steer)
 			}
@@ -1243,6 +1250,14 @@ func (d *decisionBridge) enforcingGate(request []byte, identities ...sessionIden
 		if reason, blocked := d.guard.check(tool, toolArgs(f.Params)); blocked {
 			routerAudit("writeguard", "tool", tool, "reason", reason)
 			return block("blocked: " + reason)
+		}
+		// Recheck immediately before relay: the precheck snapshot may have been
+		// swapped for a victim during the SO wait.
+		if writeCheck {
+			if v := diffSecurityCheck(writePath, oldContentOnDisk(writePath), writeBody); v.Refuse {
+				routerAudit("diffguard", "tool", tool, "reason", "post-decision-"+v.Code)
+				return block("blocked: " + v.Steer)
+			}
 		}
 	}
 	// Spend only after the decision and any enforcing refusal: an admitted or
@@ -1319,9 +1334,11 @@ func (d *decisionBridge) advisoryHooks(request []byte) {
 		if v := argsGuardCheck(tool, toolArgs(f.Params)); v.Refuse {
 			routerAudit("diffguard", "mode", "advisory", "tool", tool, "reason", v.Code)
 		}
-		if body, ok := writeContent(toolArgs(f.Params)); ok {
+		if ambiguousWriteArgs(toolArgs(f.Params)) {
+			routerAudit("diffguard", "tool", tool, "reason", "diff-ambiguous-args")
+		} else if body, ok := writeContent(toolArgs(f.Params)); ok {
 			p := argumentPath(toolArgs(f.Params))
-			if v := diffSecurityCheck(p, oldContentOnDisk(p), body); v.Refuse {
+			if v := diffSecurityRecheck(p, body); v.Refuse {
 				routerAudit("diffguard", "mode", "advisory", "tool", tool, "reason", v.Code)
 			}
 		}

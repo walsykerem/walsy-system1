@@ -103,11 +103,12 @@ echo "== 8/10 decision_items checksum =="
 if command -v sha256sum >/dev/null 2>&1; then sha256sum -c decision_items.json.sha256.sig; else shasum -a 256 -c decision_items.json.sha256.sig; fi
 
 echo "== 9/10 release gate =="
-# Opt-in: the release gate needs RELEASE_APPROVAL, EVREN_API_KEY and a config
-# m1_approval_owner, so a fresh clone cannot run it and must not pretend to.
+# Opt-in: the release gate needs RELEASE_APPROVAL, a config m1_approval_owner,
+# m1_approval_tag and m1_approval_digest. The compiled default endpoint also
+# needs EVREN_API_KEY; a validated WALSY_SO_ENDPOINT override is keyless.
 if [ "${WALSY_VERIFY_RELEASE:-0}" != "1" ]; then
   skipped="$skipped 9"
-  echo "SKIP 9/10: set WALSY_VERIFY_RELEASE=1 with RELEASE_APPROVAL, EVREN_API_KEY and a config m1_approval_owner (M1 approval is pending)"
+  echo "SKIP 9/10: set WALSY_VERIFY_RELEASE=1 with RELEASE_APPROVAL and a config m1_approval_owner (compiled default endpoint also needs EVREN_API_KEY; validated override is keyless; M1 approval is pending)"
 else
   go run ./scripts/releasegate -so-final-complete 0.8
 fi

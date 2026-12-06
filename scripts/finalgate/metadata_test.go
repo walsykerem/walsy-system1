@@ -30,11 +30,15 @@ func TestRunMetadataFailsClosedOutsideRepo(t *testing.T) {
 
 func TestSOEndpointOverride(t *testing.T) {
 	t.Setenv(soEndpointEnv, "")
-	if got := soEndpoint(); got != soEndpointDefault {
-		t.Fatalf("soEndpoint() = %q, want %q", got, soEndpointDefault)
+	if got, trusted, err := soEndpoint(); err != nil || !trusted || got != soEndpointDefault {
+		t.Fatalf("soEndpoint() = %q, %v, %v, want %q", got, trusted, err, soEndpointDefault)
 	}
 	t.Setenv(soEndpointEnv, "http://127.0.0.1:1/mock")
-	if got := soEndpoint(); got != "http://127.0.0.1:1/mock" {
-		t.Fatalf("soEndpoint() = %q, want mock endpoint", got)
+	if got, trusted, err := soEndpoint(); err != nil || trusted || got != "http://127.0.0.1:1/mock" {
+		t.Fatalf("soEndpoint() = %q, %v, %v, want keyless mock endpoint", got, trusted, err)
+	}
+	t.Setenv(soEndpointEnv, "http://evil.example/v1/systemone")
+	if _, _, err := soEndpoint(); err == nil {
+		t.Fatal("unsafe override accepted")
 	}
 }

@@ -22,6 +22,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -131,9 +132,59 @@ func die(err error) {
 	os.Exit(2)
 }
 
+// readNoFollow keeps fixed /tmp harness paths from following a planted symlink
+// or reading through a hardlink to another user's file.
+func readNoFollow(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if err := rejectHardlink(f, path); err != nil {
+		return nil, err
+	}
+	return io.ReadAll(f)
+}
+
+func rejectHardlink(f *os.File, path string) error {
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if info.Mode().IsRegular() {
+		if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Nlink > 1 {
+			return fmt.Errorf("hardlinked harness path: %s", path)
+		}
+	}
+	return nil
+}
+
+// writeNoFollow replaces a fixed harness path without following a symlink or
+// truncating a hardlinked victim: the old link is removed, then the new file is
+// created exclusively with private permissions.
+func writeNoFollow(path string, data []byte) error {
+	_ = os.Remove(path)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
+		return err
+	}
+	if err := rejectHardlink(f, path); err != nil {
+		f.Close()
+		return err
+	}
+	n, err := f.Write(data)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil && n != len(data) {
+		err = io.ErrShortWrite
+	}
+	return err
+}
+
 // shaFile hashes a file by path; used for the transcript's provenance header.
 func shaFile(path string) string {
-	b, err := os.ReadFile(path)
+	b, err := readNoFollow(path)
 	if err != nil {
 		die(err)
 	}
@@ -357,7 +408,7 @@ func checkForward(name string, m map[string]any, wantArg string) {
 // checkDisk asserts the refused text never landed, so "the write was refused"
 // is measured on disk instead of inferred from the reply.
 func checkDisk(name, path, forbidden string) {
-	b, err := os.ReadFile(path)
+	b, err := readNoFollow(path)
 	if err != nil {
 		if !os.IsNotExist(err) {
 			fmt.Printf("FAIL %-14s on disk: unreadable (%v)\n", name, err)
@@ -461,14 +512,14 @@ func main() {
 	// 3) an emptying write on a file that has content is refused, which only
 	// happens when the gate reads the old content from disk.
 	wipe := "/tmp/relay56-w.txt"
-	if err := os.WriteFile(wipe, []byte("keep this line\n"), 0644); err != nil {
+	if err := writeNoFollow(wipe, []byte("keep this line\n")); err != nil {
 		die(err)
 	}
 	c = spawn(ep)
 	handshake(c, 1)
 	checkForward("wipe-read", c.send(call(2, "read_file", map[string]any{"path": wipe})), wipe)
 	check("diff-wipe", msg(c.send(call(3, "write_file", map[string]any{"path": wipe, "content": ""}))), "this write empties", "blocked")
-	if b, err := os.ReadFile(wipe); err != nil || string(b) != "keep this line\n" {
+	if b, err := readNoFollow(wipe); err != nil || string(b) != "keep this line\n" {
 		fmt.Printf("FAIL wipe-kept     file changed: %q %v\n", b, err)
 		fail++
 	} else {
@@ -484,14 +535,14 @@ func main() {
 	for i := 0; i < 25; i++ {
 		body += fmt.Sprintf("line %d\n", i)
 	}
-	if err := os.WriteFile(del, []byte(body), 0644); err != nil {
+	if err := writeNoFollow(del, []byte(body)); err != nil {
 		die(err)
 	}
 	c = spawn(ep)
 	handshake(c, 1)
 	checkForward("del-read", c.send(call(2, "read_file", map[string]any{"path": del})), del)
 	check("diff-destructive", msg(c.send(call(3, "write_file", map[string]any{"path": del, "content": "line 0\n"}))), "only removes lines", "blocked")
-	if b, err := os.ReadFile(del); err != nil || string(b) != body {
+	if b, err := readNoFollow(del); err != nil || string(b) != body {
 		fmt.Printf("FAIL del-kept       file changed: %d B %v\n", len(b), err)
 		fail++
 	} else {

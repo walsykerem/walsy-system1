@@ -187,3 +187,61 @@ func TestGapScriptEndpointAnswersGateShape(t *testing.T) {
 		}
 	}
 }
+
+// Fixed harness paths must not follow a planted symlink; otherwise a local
+// user could redirect the wipe fixture over a file they cannot otherwise write.
+func TestGapScriptNoFollowFixedPaths(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim.txt")
+	if err := os.WriteFile(victim, []byte("untouched\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "relay56.txt")
+	if err := os.Symlink(victim, link); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	if _, err := readNoFollow(link); err == nil {
+		t.Fatal("readNoFollow followed a symlink")
+	}
+	if err := writeNoFollow(link, []byte("overwritten\n")); err != nil {
+		t.Fatalf("writeNoFollow refused to replace symlink: %v", err)
+	}
+	info, err := os.Lstat(link)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 {
+		t.Fatalf("harness path is still a symlink: %v, %v", info, err)
+	}
+	if b, err := os.ReadFile(link); err != nil || string(b) != "overwritten\n" {
+		t.Fatalf("harness file = %q, %v", b, err)
+	}
+	b, err := os.ReadFile(victim)
+	if err != nil || string(b) != "untouched\n" {
+		t.Fatalf("victim = %q, %v", b, err)
+	}
+}
+
+// O_NOFOLLOW alone blocks symlinks, not hardlinks: the fixed harness paths must
+// also refuse a same-user hardlink planted over a victim inode.
+func TestGapScriptNoHardlinkFixedPaths(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim.txt")
+	if err := os.WriteFile(victim, []byte("important\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "relay56.txt")
+	if err := os.Link(victim, link); err != nil {
+		t.Skipf("hardlink unsupported: %v", err)
+	}
+	if _, err := readNoFollow(link); err == nil {
+		t.Fatal("readNoFollow followed a hardlink")
+	}
+	if err := writeNoFollow(link, []byte("overwritten\n")); err != nil {
+		t.Fatalf("writeNoFollow refused to replace hardlink: %v", err)
+	}
+	if b, err := os.ReadFile(link); err != nil || string(b) != "overwritten\n" {
+		t.Fatalf("harness file = %q, %v", b, err)
+	}
+	b, err := os.ReadFile(victim)
+	if err != nil || string(b) != "important\n" {
+		t.Fatalf("victim = %q, %v", b, err)
+	}
+}

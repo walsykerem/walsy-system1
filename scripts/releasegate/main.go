@@ -554,15 +554,23 @@ func run(thr float64) error {
 	}
 
 	endpoint := os.Getenv("WALSY_SO_ENDPOINT")
-	if endpoint == "" {
+	trusted := endpoint == ""
+	if trusted {
 		endpoint = defaultEndpoint
+	} else if reason := app.SOEndpointRejectReason(endpoint); reason != "" {
+		return fmt.Errorf("refuse SO endpoint: %s", reason)
+	} else if !app.SOEndpointIsLoopback(endpoint) {
+		return errors.New("refuse SO endpoint: keyless override must be loopback")
 	}
-	key := os.Getenv("EVREN_API_KEY")
-	if key == "" {
-		key = configValue("evren_api_key")
-	}
-	if key == "" {
-		return errors.New("no System One key")
+	key := ""
+	if trusted {
+		key = os.Getenv("EVREN_API_KEY")
+		if key == "" {
+			key = configValue("evren_api_key")
+		}
+		if key == "" {
+			return errors.New("no System One key")
+		}
 	}
 	body := map[string]any{
 		"model": "clef",
@@ -590,7 +598,9 @@ func run(thr float64) error {
 		return err
 	}
 	req.Header.Set("content-type", "application/json")
-	req.Header.Set("x-api-key", key)
+	if trusted {
+		req.Header.Set("x-api-key", key)
+	}
 	// A redirect would carry the key to a host the operator never approved;
 	// Go forwards x-api-key across a hop, so the redirect is refused.
 	resp, err := (&http.Client{CheckRedirect: refuseRedirect}).Do(req)

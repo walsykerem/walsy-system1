@@ -128,7 +128,7 @@ func TestGapScriptRunBuildsRequestAndAcceptsVerdict(t *testing.T) {
 	if err := run(0.8); err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	if got.method != http.MethodPost || got.key != "gap-dummy-key" || !strings.Contains(got.ctype, "application/json") {
+	if got.method != http.MethodPost || got.key != "" || !strings.Contains(got.ctype, "application/json") {
 		t.Fatalf("request = %s, key %q, ctype %q", got.method, got.key, got.ctype)
 	}
 	if got.body["model"] != "clef" {
@@ -172,7 +172,7 @@ func TestGapScriptRunRejections(t *testing.T) {
 		{"tag absent from changelog", "# 2.0.0", "a", "k", good, 200, 0.8, "absent from CHANGELOG"},
 		{"tag only in changelog body", "# Changelog\n\n0.1.0 mentioned in prose\n", "a", "k", good, 200, 0.8, "absent from CHANGELOG"},
 		{"no approver", "## 0.1.0", "", "k", good, 200, 0.8, "approval requires both"},
-		{"no key", "## 0.1.0", "a", "", good, 200, 0.8, "no System One key"},
+		{"keyless override accepted", "## 0.1.0", "a", "", good, 200, 0.8, ""},
 		{"http error", "## 0.1.0", "a", "k", "", 503, 0.8, "System One status 503"},
 		{"no final answer", "## 0.1.0", "a", "k", `{"answers":{}}`, 200, 0.8, "no final answer"},
 		{"bad label", "## 0.1.0", "a", "k", `{"model":"clef","answers":{"final":{"type":"choice","choice":"hold","confidence":0.99}}}`, 200, 0.8, "not complete"},
@@ -205,4 +205,84 @@ func TestGapScriptRunRejections(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Only the compiled default endpoint receives the key. The override is a
+// keyless mock path used by the gap tests, never a credential destination.
+func TestGapScriptRunKeysOnlyDefaultEndpoint(t *testing.T) {
+	gapReleaseSetup(t, "9.9.9", "# 9.9.9\nlocal checks\n", "gap-approver")
+	t.Setenv("RELEASE_APPROVAL", "gap-approver")
+	t.Setenv("EVREN_API_KEY", "gap-dummy-key")
+	t.Setenv("WALSY_SO_ENDPOINT", "")
+	old := http.DefaultTransport
+	defer func() { http.DefaultTransport = old }()
+	var gotKey, gotURL string
+	http.DefaultTransport = gapRoundTrip(func(r *http.Request) (*http.Response, error) {
+		gotKey = r.Header.Get("x-api-key")
+		gotURL = r.URL.String()
+		return &http.Response{
+			StatusCode: 200,
+			Body:       io.NopCloser(strings.NewReader(`{"model":"clef","answers":{"final":{"type":"choice","choice":"complete","confidence":0.9}}}`)),
+			Header:     make(http.Header),
+		}, nil
+	})
+	if err := run(0.8); err != nil {
+		t.Fatal(err)
+	}
+	if gotURL != defaultEndpoint {
+		t.Fatalf("url = %q, want %q", gotURL, defaultEndpoint)
+	}
+	if gotKey != "gap-dummy-key" {
+		t.Fatalf("default endpoint key = %q", gotKey)
+	}
+}
+
+func TestGapScriptRunRejectsUnsafeEndpoint(t *testing.T) {
+	gapReleaseSetup(t, "9.9.9", "# 9.9.9\nlocal checks\n", "gap-approver")
+	t.Setenv("RELEASE_APPROVAL", "gap-approver")
+	t.Setenv("EVREN_API_KEY", "gap-dummy-key")
+	t.Setenv("WALSY_SO_ENDPOINT", "http://evil.example/v1/systemone")
+	called := false
+	old := http.DefaultTransport
+	defer func() { http.DefaultTransport = old }()
+	http.DefaultTransport = gapRoundTrip(func(*http.Request) (*http.Response, error) {
+		called = true
+		return nil, io.EOF
+	})
+	err := run(0.8)
+	if err == nil || !strings.Contains(err.Error(), "refuse SO endpoint") {
+		t.Fatalf("run error = %v, want refusal", err)
+	}
+	if called {
+		t.Fatal("request was sent to the unsafe endpoint")
+	}
+}
+
+func TestGapScriptRunRejectsRemoteKeylessEndpoint(t *testing.T) {
+	gapReleaseSetup(t, "9.9.9", "# 9.9.9\nlocal checks\n", "gap-approver")
+	t.Setenv("RELEASE_APPROVAL", "gap-approver")
+	t.Setenv("EVREN_API_KEY", "gap-dummy-key")
+	t.Setenv("WALSY_SO_ENDPOINT", "https://mock.example/v1/systemone")
+	called := false
+	old := http.DefaultTransport
+	defer func() { http.DefaultTransport = old }()
+	http.DefaultTransport = gapTransport(func(*http.Request) (*http.Response, error) {
+		called = true
+		return nil, io.EOF
+	})
+	err := run(0.8)
+	if err == nil || !strings.Contains(err.Error(), "keyless override must be loopback") {
+		t.Fatalf("run error = %v, want loopback refusal", err)
+	}
+	if called {
+		t.Fatal("request was sent to a keyless remote endpoint")
+	}
+}
+
+type gapTransport func(*http.Request) (*http.Response, error)
+
+func (f gapTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func gapRoundTrip(f func(*http.Request) (*http.Response, error)) http.RoundTripper {
+	return gapTransport(f)
 }

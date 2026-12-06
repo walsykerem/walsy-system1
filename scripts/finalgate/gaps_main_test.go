@@ -124,6 +124,43 @@ func TestGapScriptMain(t *testing.T) {
 	}
 }
 
+// A validated keyless SO override is an intentional mock transport: the API
+// key is neither required nor sent, matching ask() and releasegate.
+func TestGapScriptMainKeylessOverrideAccepted(t *testing.T) {
+	t.Chdir("../..")
+	t.Setenv("EVREN_API_KEY", "")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("WALSY_SO_ENDPOINT", "http://127.0.0.1:8790/v1/systemone")
+	for _, c := range claims {
+		if err := resolve(c); err != nil {
+			t.Fatalf("%s: %v", c.id, err)
+		}
+	}
+	old := http.DefaultTransport
+	defer func() { http.DefaultTransport = old }()
+	sawRequest, sawKey := false, false
+	http.DefaultTransport = gapMainRoundTrip(func(r *http.Request) (*http.Response, error) {
+		sawRequest = r.URL.String() == "http://127.0.0.1:8790/v1/systemone"
+		sawKey = r.Header.Get("x-api-key") != ""
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"model":"clef","answers":{"claim":{"choice":"done","confidence":0.95}}}`)),
+		}, nil
+	})
+	out := gapMainStdout(t, func() {
+		if code := finalgateMain(0.8); code != 0 {
+			t.Fatalf("keyless override exit code = %d, want 0", code)
+		}
+	})
+	if !sawRequest || sawKey {
+		t.Fatalf("keyless override: request=%v x-api-key=%v", sawRequest, sawKey)
+	}
+	if strings.Contains(out, "no API key") || !strings.Contains(out, "VERDICT COMPLETE") {
+		t.Fatalf("keyless override output:\n%s", out)
+	}
+}
+
 // One high-confidence "missing" answer must stay OPEN and must not inflate the
 // aggregate: only done+high-confidence claims are closed evidence.
 func TestGapScriptMainMissingDoesNotInflateAggregate(t *testing.T) {

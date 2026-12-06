@@ -759,11 +759,13 @@ func soAskCandidate(ctx context.Context, cand soCandidate, state string, q soQue
 
 	// Strict SO boundary: <=1 MiB (matching the read cap), exactly one JSON
 	// document, no duplicate/case-variant keys, top-level allowlist only.
-	// "provider" is a routing hint some platforms echo; it never steers.
+	// "provider" and "routed_model" are routing hints some platforms echo;
+	// neither steers. Keep both on the strict allowlist: the real relay echoes
+	// routed_model, and rejecting it degrades every genuine answer.
 	fields, err := strictObject(raw, 1<<20, map[string]bool{
 		"model": true, "answers": true, "usage": true, "id": true,
 		"session_id": true, "prompt_cache_key": true, // FA8: only if echoed
-		"provider": true,
+		"provider": true, "routed_model": true,
 	})
 	if err != nil {
 		outcome = "bad_json"
