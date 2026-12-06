@@ -128,6 +128,8 @@ func TestSimGapTransportUnixConnDeadlineArmed(t *testing.T) {
 	if d := deadline.Sub(before.Add(httpReadTimeout)); d < -2*time.Second || d > 2*time.Second {
 		t.Fatalf("connection deadline = %v, want ~now+%v", deadline, httpReadTimeout)
 	}
+	// No shared deadline at accept: writes are bounded one at a time by
+	// TestSimWriteDeadlineArmedPerWrite, so a long-lived read side is never cut.
 	if accepted.writeDeadlineArmed() {
 		t.Fatal("serveUnix armed a shared write deadline")
 	}

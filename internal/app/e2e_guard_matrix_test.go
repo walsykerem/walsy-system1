@@ -11,8 +11,12 @@ package app
 // printed anywhere, and each refusal's steer text is asserted free of them.
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -788,5 +792,52 @@ func TestGrdRefusedWriteDoesNotPrimeGuard(t *testing.T) {
 	wire, blocked = grdWire(t, d, 2, "write_file", `{"path":`+grdJSON(p)+`,"content":"ok"}`)
 	if !blocked || !strings.Contains(wire, "never touched") {
 		t.Fatalf("refused call primed the write guard: blocked=%v wire=%s", blocked, wire)
+	}
+}
+
+// A decision refusal must not prime the write guard: the path was never read.
+func TestGrdRefusedDecisionDoesNotPrimeGuard(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("WALSY_SO_MODE", "enforcing")
+	t.Setenv("WALSY_SO_APPROVER", "sim-r10-owner")
+	t.Setenv("EVREN_API_KEY", "sim-r10-test-key")
+	t.Setenv("WALSY_SO_ENDPOINT", "")
+	t.Setenv("WALSY_SO_ENDPOINTS", "")
+	t.Setenv("WALSY_ROUTER_DENY", "")
+	t.Setenv("WALSY_ROUTER_RETRY_BUDGET", "9")
+	t.Setenv("WALSY_ROUTER_MIRROR_URL", "")
+	routerReset()
+
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		calls++
+		if calls == 1 {
+			_, _ = io.WriteString(w, `{"answers":{"gate":{"type":"choice","choice":"outside","confidence":0.95}}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"answers":{"gate":{"type":"choice","choice":"yes","confidence":0.95}}}`)
+	}))
+	oldEndpoint := soEndpoint
+	soEndpoint = srv.URL
+	t.Cleanup(func() { soEndpoint = oldEndpoint; srv.Close(); routerReset() })
+
+	capped := func(id int, tool, args string) []byte {
+		return []byte(`{"jsonrpc":"2.0","id":` + strconv.Itoa(id) +
+			`,"method":"tools/call","params":{"name":` + grdJSON(tool) +
+			`,"arguments":` + args +
+			`,"state":"request outside scope","item":"intake.scope","phase":"before-model",` +
+			`"need_label":true,"no_scratch":true,"safe":true,"reversible":true,"authority":true,"calibrated":true,"opt_in":true}}`)
+	}
+	d := newDecisionBridge()
+	p := filepath.Join(home, "x.txt")
+	wire, blocked := d.enforcingGate(capped(1, "read_file", `{"path":`+grdJSON(p)+`}`))
+	if !blocked {
+		t.Fatalf("refused read was admitted: wire=%s calls=%d", wire, calls)
+	}
+	wire, blocked = d.enforcingGate(capped(2, "write_file", `{"path":`+grdJSON(p)+`,"content":"ok"}`))
+	if !blocked || !strings.Contains(string(wire), "never touched") {
+		t.Fatalf("refused decision primed the write guard: blocked=%v wire=%s", blocked, wire)
 	}
 }

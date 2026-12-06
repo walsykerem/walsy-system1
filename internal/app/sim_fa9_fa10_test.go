@@ -163,8 +163,8 @@ func TestW29_FA9DeadlineAndEndpoint(t *testing.T) {
 		// latency-aware gate must still choose the fast one.
 		t.Setenv("WALSY_SO_ENDPOINT", slow.URL)
 		t.Setenv("WALSY_SO_ENDPOINTS", slow.URL+","+fast.URL)
-		soRecordEndpoint(slow.URL, 300*time.Millisecond)
-		soRecordEndpoint(fast.URL, 5*time.Millisecond)
+		soRecordEndpoint(slow.URL, 300*time.Millisecond, true)
+		soRecordEndpoint(fast.URL, 5*time.Millisecond, true)
 		oldEndpoint, oldClient := soEndpoint, soClient
 		soEndpoint, soClient = soEndpointDefault(), &http.Client{}
 		t.Cleanup(func() { soEndpoint, soClient = oldEndpoint, oldClient })
@@ -175,6 +175,37 @@ func TestW29_FA9DeadlineAndEndpoint(t *testing.T) {
 		}
 		if gotSlow, gotFast := atomic.LoadInt32(&slowHits), atomic.LoadInt32(&fastHits); gotSlow != 0 || gotFast != 1 {
 			t.Errorf("FA9 BROKEN: no latency-aware endpoint selection; slow=%d fast=%d, want slow=0 fast=1", gotSlow, gotFast)
+		}
+	})
+
+	t.Run("failed_endpoint_not_selected_first", func(t *testing.T) {
+		w29_base(t)
+		var badHits, goodHits int32
+		bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			atomic.AddInt32(&badHits, 1)
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer bad.Close()
+		good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			atomic.AddInt32(&goodHits, 1)
+			_, _ = io.WriteString(w, w29_validSO)
+		}))
+		defer good.Close()
+
+		// A fast failure is not a fast success: the next call must prefer the healthy candidate.
+		t.Setenv("WALSY_SO_ENDPOINT", bad.URL)
+		t.Setenv("WALSY_SO_ENDPOINTS", bad.URL+","+good.URL)
+		soRecordEndpoint(bad.URL, time.Millisecond, false)
+		soRecordEndpoint(good.URL, 5*time.Millisecond, true)
+		oldEndpoint, oldClient := soEndpoint, soClient
+		soEndpoint, soClient = soEndpointDefault(), &http.Client{}
+		t.Cleanup(func() { soEndpoint, soClient = oldEndpoint, oldClient })
+
+		if d := askSOQ("sim state", w29_question); d.Choice != "yes" {
+			t.Fatalf("SO decision=%+v, want yes", d)
+		}
+		if gotBad, gotGood := atomic.LoadInt32(&badHits), atomic.LoadInt32(&goodHits); gotBad != 0 || gotGood != 1 {
+			t.Errorf("failed endpoint selected first: bad=%d good=%d, want bad=0 good=1", gotBad, gotGood)
 		}
 	})
 

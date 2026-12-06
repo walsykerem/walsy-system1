@@ -1,16 +1,51 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 )
 
 type gapMainRoundTrip func(*http.Request) (*http.Response, error)
+
+func gapMainMetadataWant(t *testing.T) (int, string) {
+	t.Helper()
+	names, err := filepath.Glob("internal/app/*_test.go")
+	if err != nil || len(names) == 0 {
+		t.Fatalf("cannot list app tests: %v", err)
+	}
+	n := 0
+	for _, name := range names {
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range strings.Split(string(raw), "\n") {
+			if strings.HasPrefix(line, "func Test") {
+				n++
+			}
+		}
+	}
+	raw, err := os.ReadFile("walsy-system1.digest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		Target struct {
+			FileSHA256 string `json:"file_sha256"`
+		} `json:"target"`
+	}
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	return n, manifest.Target.FileSHA256
+}
 
 func (f gapMainRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
@@ -72,6 +107,20 @@ func TestGapScriptMain(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Fatalf("finalgate output omits %q:\n%s", want, out)
 		}
+	}
+	n, digest := gapMainMetadataWant(t)
+	for _, want := range []string{
+		currentRunMarker,
+		fmt.Sprintf("app test functions: %d", n),
+		"lrecon digest: " + digest,
+		"CLAIMTEXT " + claimTextFingerprint(claims),
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("finalgate output omits current-run metadata %q:\n%s", want, out)
+		}
+	}
+	if strings.Index(out, "CLAIMTEXT ") > strings.Index(out, "AGGREGATE ") {
+		t.Fatalf("claim fingerprint must precede scores:\n%s", out)
 	}
 }
 

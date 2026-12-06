@@ -34,17 +34,23 @@ var diffSecretPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{12,}`),                   // prefixed client secret / key
 }
 
+// diffEnvRef matches a value that IS an environment reference, so a hash that
+// merely starts with "$" is still refused.
+var diffEnvRef = regexp.MustCompile(`^\$(?:\{[^}]*\}|[A-Z_][A-Z0-9_]*)$`)
+
 // diffSecretAssign matches a credential key assigned a quoted or bare literal.
-var diffSecretAssign = regexp.MustCompile(`(?i)\\?["']?\b(password|passwd|pwd|secret|api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|token|aws_secret_access_key|aws_access_key_id)\b\\?["']?\s*[:=]\s*("([^"]*)"|'([^']*)'|([^\s,;#]{6,}))`)
+// An auth scheme prefix (Bearer/Basic/...) is skipped so the literal after it
+// is judged, not the short scheme word.
+var diffSecretAssign = regexp.MustCompile(`(?i)\\?["']?\b(password|passwd|pwd|secret|api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|proxy[_-]?authorization|authorization|set[_-]?cookie|cookie|token|aws_secret_access_key|aws_access_key_id)\b\\?["']?\s*[:=]\s*(?:(?:bearer|basic|token|digest|negotiate)\s+)?("([^"]*)"|'([^']*)'|([^\s,;#]{6,}))`)
 
 // destructiveCommand shapes a shell command that removes or overwrites data
 // wholesale, where there is no file body to diff. The leading class includes a
-// quote, because the raw JSON arguments wrap the command in one.
+// quote or backtick, because raw arguments and shell substitution wrap the command in one.
 // shortcut: long-option and path-prefixed forms of rm/truncate are matched;
 // other wholesale deleters (find -delete, git clean, redirect-to-empty) are
 // not. Upgrade when a client ships tools/list schemas that name a shell, so the
 // scan can be wider.
-var destructiveCommand = regexp.MustCompile("(?i)(^|[\\s;&|(\"'])(?:\\S*/)?(rm\\s+[^|;&\\n]*(?:-[a-z]*[rf]\\b|--[a-z-]*(?:recursive|force))|mkfs(\\.[a-z0-9]+)?\\b|dd\\s+[^|;]*\\bof=|shred\\b|truncate\\s+(-s\\s*|--size[=\\s]*)?0\\b)")
+var destructiveCommand = regexp.MustCompile("(?i)(^|[\\s;&|(\"'\\x60])(?:\\S*/)?(rm\\s+[^|;&\\n]*(?:-[firvdR]*[rfR][firvdR]*\\b|--[a-z-]*(?:recursive|force))|mkfs(\\.[a-z0-9]+)?\\b|dd\\s+[^|;]*\\bof=|shred\\b|truncate\\s+(-s\\s*|--size[=\\s]*)?0\\b)")
 
 // diffSecurityCheck is the write gate's security precheck: it scans only the
 // lines the write ADDS, so a file that already carries a secret does not block
@@ -233,18 +239,21 @@ func diffSecretKind(line string) string {
 			return "credential-shaped literal"
 		}
 	}
-	m := diffSecretAssign.FindStringSubmatch(line)
-	if m == nil {
-		return ""
+	// Every assignment on the line is judged: an env ref or placeholder in
+	// the first one must not hide a literal secret in a later one.
+	for _, m := range diffSecretAssign.FindAllStringSubmatch(line, -1) {
+		val := m[3]
+		if val == "" {
+			val = m[4]
+		}
+		if val == "" {
+			val = m[5]
+		}
+		if kind := literalSecretKind(m[1], val); kind != "" {
+			return kind
+		}
 	}
-	val := m[3]
-	if val == "" {
-		val = m[4]
-	}
-	if val == "" {
-		val = m[5]
-	}
-	return literalSecretKind(m[1], val)
+	return ""
 }
 
 // placeholderValues are values that are placeholders in their entirety, not
@@ -265,10 +274,15 @@ func literalSecretKind(key, val string) string {
 	lower := strings.ToLower(v)
 	// Env refs are prefixes. A placeholder is skipped only when it IS the whole
 	// value: a real secret containing "your"/"$"/"example" must not ride along.
-	for _, p := range []string{"$", "os.", "env.", "process.env", "{{", "<"} {
+	for _, p := range []string{"os.", "env.", "process.env", "{{", "<"} {
 		if strings.HasPrefix(lower, p) {
 			return ""
 		}
+	}
+	// A leading $ alone is not an env ref: bcrypt ($2a$...), argon2 and random
+	// literals start with one. Only ${...} and $UPPER_CASE are references.
+	if diffEnvRef.MatchString(v) {
+		return ""
 	}
 	if placeholderValues[lower] {
 		return ""

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -121,5 +122,40 @@ func TestDigestFileSHAIs64Hex(t *testing.T) {
 	}
 	if _, err := hex.DecodeString(s); err != nil {
 		t.Fatalf("target.file_sha256 is not hex: %v", err)
+	}
+}
+
+// The K12 claim quotes the test-function count that scripts/verify.sh prints;
+// a stale number would let the recorded verdict describe another tree.
+func TestK12ClaimQuotesLiveTestCount(t *testing.T) {
+	t.Chdir("../..")
+	files, err := filepath.Glob("internal/app/*_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := 0
+	for _, p := range files {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, l := range strings.Split(string(b), "\n") {
+			if strings.HasPrefix(l, "func Test") {
+				live++
+			}
+		}
+	}
+	want := "app test functions: " + strconv.Itoa(live)
+	for _, c := range claims {
+		if c.id == "K12" && !strings.Contains(c.text, want) {
+			t.Errorf("K12 claim does not quote %q", want)
+		}
+	}
+	ev, err := os.ReadFile("scripts/finalgate/evidence/K12.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(ev), want) {
+		t.Errorf("K12.txt does not record %q", want)
 	}
 }

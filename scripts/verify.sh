@@ -66,9 +66,12 @@ else
     echo "lrecon binary sha256 $lrecon_sum != pinned LRECON_SHA256 $LRECON_SHA256" >&2
     exit 1
   fi
-  RECON="${TMPDIR:-/tmp}/walsy_verify_lrecon.json"
+  # A predictable path lets a planted symlink capture the write and race a
+  # crafted report past recondigest.
+  RECON="$(mktemp "${TMPDIR:-/tmp}/walsy_verify_lrecon.XXXXXX")"
   "$LRECON" --json ./walsy-system1 > "$RECON"
   report="$(go run ./scripts/recondigest "$RECON")"
+  rm -f "$RECON"
   got="$(printf '%s\n' "$report" | sed -n 's/^lrecon digest: //p' | head -1)"
   kind="$(printf '%s\n' "$report" | sed -n 's/^lrecon kind: //p' | head -1)"
   want="$(tr -d ' \n' < walsy-system1.digest.json | sed -n 's/.*"file_sha256":"\([0-9a-f]\{64\}\)".*/\1/p')"

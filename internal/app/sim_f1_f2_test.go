@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -414,29 +415,98 @@ func TestHTTPSessionPinCatchesMidSessionRotation(t *testing.T) {
 	d := newDecisionBridge()
 	req := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},` + w01_caps + `}}`)
 
-	d.refreshIdentityForSession("s1")
+	s1, ok := d.refreshIdentityForSession("s1")
+	if !ok {
+		t.Fatal("initial session pin unavailable")
+	}
 	t.Setenv("EVREN_API_KEY", "sim-key-b")
 	t.Setenv("WALSY_SO_MODE", soModeEnforcing)
-	blockedNow := func() bool {
-		resp, blocked := d.enforcingGate(req)
+	blockedNow := func(ident sessionIdentity) bool {
+		resp, blocked := d.enforcingGate(req, ident)
 		if blocked && !strings.Contains(string(resp), "so-unpinned-oracle") {
 			t.Fatalf("blocked without the drift reason: %s", resp)
 		}
 		return blocked
 	}
-	if !blockedNow() {
+	if !blockedNow(s1) {
 		t.Fatal("MUST: a key rotated inside one session was not caught")
 	}
-	d.refreshIdentityForSession("s1") // same session: the pin must survive
-	if !blockedNow() {
+	s1Again, ok := d.refreshIdentityForSession("s1") // same session: the pin must survive
+	if !ok {
+		t.Fatal("same-session pin unavailable")
+	}
+	if !blockedNow(s1Again) {
 		t.Fatal("same session id re-pinned identity, so the drift guard can never fire on HTTP")
 	}
-	d.refreshIdentityForSession("s2")
-	if blockedNow() {
+	s2, ok := d.refreshIdentityForSession("s2")
+	if !ok {
+		t.Fatal("fresh-session pin unavailable")
+	}
+	if blockedNow(s2) {
 		t.Fatal("a fresh session was refused the rotated key (no-restart contract broken)")
 	}
-	d.refreshIdentityForSession("")
-	if blockedNow() {
+	stateless, ok := d.refreshIdentityForSession("")
+	if !ok {
+		t.Fatal("stateless pin unavailable")
+	}
+	if blockedNow(stateless) {
 		t.Fatal("a stateless request was refused the rotated key")
+	}
+}
+
+// Interleaved sessions must keep separate pins: alternating two session ids
+// after a rotation may not launder the older session's stale identity.
+func TestHTTPInterleavedSessionsKeepOwnPin(t *testing.T) {
+	w01_env(t)
+	w01_so(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(w01_answer("yes", 0.9)))
+	}))
+	t.Setenv("EVREN_API_KEY", "sim-key-a")
+	d := newDecisionBridge()
+	req := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},` + w01_caps + `}}`)
+	s1, ok := d.refreshIdentityForSession("s1")
+	if !ok {
+		t.Fatal("s1 pin unavailable")
+	}
+	t.Setenv("EVREN_API_KEY", "sim-key-b")
+	s2, ok := d.refreshIdentityForSession("s2")
+	if !ok {
+		t.Fatal("s2 pin unavailable")
+	}
+	t.Setenv("WALSY_SO_MODE", soModeEnforcing)
+	if _, blocked := d.enforcingGate(req, s2); blocked {
+		t.Fatal("s2 adopted a stale pin")
+	}
+	// Refreshing s2 again must not reset s1's pin.
+	if _, ok := d.refreshIdentityForSession("s2"); !ok {
+		t.Fatal("s2 refresh unavailable")
+	}
+	if resp, blocked := d.enforcingGate(req, s1); !blocked || !strings.Contains(string(resp), "so-unpinned-oracle") {
+		t.Fatalf("interleaved s2 reset s1's pin: blocked=%v resp=%s", blocked, resp)
+	}
+}
+
+// Session ids arrive in a client header, so the pin map is bounded. A new
+// session past the cap must fail closed instead of silently re-pinning.
+func TestHTTPSessionPinCapFailsClosed(t *testing.T) {
+	w01_env(t)
+	w01_so(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(w01_answer("yes", 0.9)))
+	}))
+	t.Setenv("EVREN_API_KEY", "sim-key-a")
+	d := newDecisionBridge()
+	for i := 0; i < maxSessionPins; i++ {
+		if _, ok := d.refreshIdentityForSession("s-" + strconv.Itoa(i)); !ok {
+			t.Fatalf("session pin %d unavailable", i)
+		}
+	}
+	ident, ok := d.refreshIdentityForSession("over-cap")
+	if ok {
+		t.Fatal("cap accepted a new session id")
+	}
+	t.Setenv("WALSY_SO_MODE", soModeEnforcing)
+	req := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},` + w01_caps + `}}`)
+	if resp, blocked := d.enforcingGate(req, ident); !blocked || !strings.Contains(string(resp), "so-unpinned-oracle") {
+		t.Fatalf("over-cap session was not refused: blocked=%v resp=%s", blocked, resp)
 	}
 }

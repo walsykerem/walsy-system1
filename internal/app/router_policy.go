@@ -15,14 +15,17 @@ import (
 )
 
 const (
-	routerDir             = ".walsy-system1"
-	routerAuditName       = "audit.jsonl"
-	routerAuditMaxBytes   = 8 << 20
-	routerDefaultBudget   = 3
-	routerDefaultFailures = 3
-	routerDefaultCooldown = 30 * time.Second
-	routerMaxConfigBytes  = 64 << 10
-	routerMaxFieldLen     = 64
+	routerDir           = ".walsy-system1"
+	routerAuditName     = "audit.jsonl"
+	routerAuditMaxBytes = 8 << 20
+	// A stopped daemon can hold the audit flock indefinitely; O_NONBLOCK on
+	// open does not bound flock(2). Bound the decision path instead.
+	routerAuditLockTimeout = 500 * time.Millisecond
+	routerDefaultBudget    = 3
+	routerDefaultFailures  = 3
+	routerDefaultCooldown  = 30 * time.Second
+	routerMaxConfigBytes   = 64 << 10
+	routerMaxFieldLen      = 64
 	// routerMaxBreakers bounds the per-tool breaker table; the key is a
 	// caller-supplied tool name, so the table needs a ceiling.
 	routerMaxBreakers = 512
@@ -432,58 +435,190 @@ func routerAudit(event string, kv ...string) {
 	if err != nil {
 		return
 	}
-	dir := filepath.Join(home, routerDir)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		warnAuditUnavailable(err)
+	if !auditDirReady(home) {
 		return
 	}
-	path := filepath.Join(dir, routerAuditName)
-	truncate := false
-	if st, err := os.Lstat(path); err == nil {
-		if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
-			warnAuditUnavailable(fmt.Errorf("audit path is not a regular file"))
-			return
+	path := filepath.Join(home, routerDir, routerAuditName)
+	err = appendAuditLine(path, line)
+	if os.IsNotExist(err) {
+		// The cached directory vanished; recreate it once and retry.
+		auditDirForget(home)
+		if auditDirReady(home) {
+			err = appendAuditLine(path, line)
 		}
-		if st.Size() > routerAuditMaxBytes {
-			if err := os.Rename(path, path+".1"); err != nil {
-				// ".1" cannot be replaced (for example it is a directory).
-				// Truncating in place keeps the live audit bounded and still
-				// lands new rows: unbounded growth on the relay hot path is the
-				// worse failure, and a dropped row is an audit gap.
-				truncate = true
-			}
-		}
-	} else if !os.IsNotExist(err) {
-		warnAuditUnavailable(err)
-		return
 	}
-	// O_NOFOLLOW: a symlink swapped in after the Lstat check must not receive
-	// the append, and fstat proves the opened inode is still a regular file.
-	// O_NONBLOCK: a FIFO swapped in after the Lstat check must not stall the
-	// append open (the writer is on the relay hot path) before fstat rejects it.
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
 	if err != nil {
 		warnAuditUnavailable(err)
-		return
+	}
+}
+
+var (
+	auditDirMu   sync.Mutex
+	auditFileMu  sync.Mutex
+	auditDirPath string
+)
+
+// auditDirReady creates ~/.walsy-system1 once per HOME. Auditing every relay
+// frame makes MkdirAll's stat per row pure overhead; a changed HOME re-runs it,
+// and a vanished directory is retried by the caller.
+func auditDirReady(home string) bool {
+	dir := filepath.Join(home, routerDir)
+	auditDirMu.Lock()
+	defer auditDirMu.Unlock()
+	if auditDirPath == dir {
+		return true
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		warnAuditUnavailable(err)
+		return false
+	}
+	auditDirPath = dir
+	return true
+}
+
+func auditDirForget(home string) {
+	dir := filepath.Join(home, routerDir)
+	auditDirMu.Lock()
+	if auditDirPath == dir {
+		auditDirPath = ""
+	}
+	auditDirMu.Unlock()
+}
+
+// openAuditFile opens the audit path for append and proves the opened inode is
+// a regular file. It is used by tests; the hot path uses appendAuditLine so the
+// lock spans the write too.
+func openAuditFile(path string) (*os.File, error) {
+	// Standalone callers never ran auditDirReady, so the directory is prepared
+	// here instead of on every locked row.
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return nil, err
+	}
+	// Take the cross-process lock first so a foreign flock holder cannot pin
+	// auditFileMu while this process waits.
+	lf, err := lockAuditFile(path)
+	if err != nil {
+		return nil, err
+	}
+	defer unlockAuditFile(lf)
+	auditFileMu.Lock()
+	defer auditFileMu.Unlock()
+	return openAuditFileLocked(path)
+}
+
+// appendAuditLine opens, rotates and appends under one cross-process lock. If
+// the lock ended at open, a competing process could rotate the live inode to
+// ".1" and this row would be written to the old inode, then lost when the next
+// rotation replaces ".1".
+func appendAuditLine(path string, line []byte) error {
+	lf, err := lockAuditFile(path)
+	if err != nil {
+		return err
+	}
+	defer unlockAuditFile(lf)
+	auditFileMu.Lock()
+	defer auditFileMu.Unlock()
+	f, err := openAuditFileLocked(path)
+	if err != nil {
+		return err
 	}
 	defer f.Close()
-	if st, err := f.Stat(); err != nil {
-		warnAuditUnavailable(err)
-		return
-	} else if !st.Mode().IsRegular() {
-		warnAuditUnavailable(fmt.Errorf("audit path is not a regular file"))
-		return
+	_, err = f.Write(append(line, '\n'))
+	return err
+}
+
+// lockAuditFile takes the cross-process lock: the in-process mutex does not stop
+// two daemons from racing os.Rename/truncate on the shared audit file. The
+// caller holds an exclusive flock for the whole open+rotation+append. Acquisition
+// is bounded with LOCK_NB so a stopped lock holder cannot park the decision path.
+// The directory is not created here: routerAudit caches auditDirReady and
+// retries on ENOENT, and the standalone opener prepares its own.
+func lockAuditFile(path string) (*os.File, error) {
+	lockPath := path + ".lock"
+	lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+	if err != nil {
+		return nil, err
 	}
-	_ = f.Chmod(0600)
-	if truncate {
-		if err := f.Truncate(0); err != nil {
-			warnAuditUnavailable(err)
-			return
+	if st, err := lf.Stat(); err != nil {
+		lf.Close()
+		return nil, err
+	} else if !st.Mode().IsRegular() {
+		lf.Close()
+		return nil, fmt.Errorf("audit lock path is not a regular file")
+	}
+	deadline := time.Now().Add(routerAuditLockTimeout)
+	for {
+		err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return lf, nil
+		}
+		if err != syscall.EWOULDBLOCK {
+			lf.Close()
+			return nil, err
+		}
+		if !time.Now().Before(deadline) {
+			lf.Close()
+			return nil, fmt.Errorf("audit lock timeout after %s: %w", routerAuditLockTimeout, err)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func unlockAuditFile(lf *os.File) {
+	_ = syscall.Flock(int(lf.Fd()), syscall.LOCK_UN)
+	lf.Close()
+}
+
+// openAuditFileLocked opens and rotates the live audit file. O_NOFOLLOW rejects
+// a symlink and O_NONBLOCK keeps a FIFO from stalling the relay hot path; the
+// same fstat also drives rotation, so the hot path needs no pre-open Lstat. The
+// caller holds the audit lock.
+func openAuditFileLocked(path string) (*os.File, error) {
+	flags := os.O_WRONLY | os.O_CREATE | os.O_APPEND | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+	f, err := os.OpenFile(path, flags, 0600)
+	if err != nil {
+		return nil, err
+	}
+	st, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		f.Close()
+		return nil, fmt.Errorf("audit path is not a regular file")
+	}
+	if st.Size() > routerAuditMaxBytes {
+		if err := os.Rename(path, path+".1"); err != nil {
+			// ".1" cannot be replaced (for example it is a directory).
+			// Truncating in place keeps the live audit bounded and still
+			// lands new rows: unbounded growth on the relay hot path is the
+			// worse failure, and a dropped row is an audit gap.
+			if err := f.Truncate(0); err != nil {
+				f.Close()
+				return nil, err
+			}
+		} else {
+			// The rename moved the open inode to ".1"; open a fresh live file.
+			f.Close()
+			if f, err = os.OpenFile(path, flags, 0600); err != nil {
+				return nil, err
+			}
+			if st, err = f.Stat(); err != nil {
+				f.Close()
+				return nil, err
+			}
+			if !st.Mode().IsRegular() {
+				f.Close()
+				return nil, fmt.Errorf("audit path is not a regular file")
+			}
 		}
 	}
-	if _, err := f.Write(append(line, '\n')); err != nil {
-		warnAuditUnavailable(err)
+	if st.Mode().Perm() != 0600 {
+		// Only repair a wrong mode; a file this call created is already 0600.
+		_ = f.Chmod(0600)
 	}
+	return f, nil
 }
 
 // routerSafeField accepts short names and bucket labels only, never free text.

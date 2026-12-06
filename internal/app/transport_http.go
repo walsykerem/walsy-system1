@@ -179,7 +179,9 @@ func newUpstreamHTTPClient() *http.Client {
 	tr := t.Clone()
 	tr.MaxIdleConns = 256
 	tr.MaxIdleConnsPerHost = 256
-	return &http.Client{Timeout: upstreamHTTPTimeout, Transport: tr}
+	// A 30x would replay the body and Mcp-Session-Id to a host the operator
+	// never approved; keep the same refusal the provider gate uses.
+	return &http.Client{Timeout: upstreamHTTPTimeout, Transport: tr, CheckRedirect: refuseRedirect}
 }
 
 var upstreamHTTPClient = newUpstreamHTTPClient()
@@ -239,6 +241,13 @@ func proxyHTTP(ctx context.Context, upstream string, body []byte, r *http.Reques
 		return proxyResult{status: http.StatusOK,
 			body: rpcError(requestID(body), -32002, "upstream conditional response"), failed: true}
 	}
+	// CheckRedirect stops the client from following, but the 30x response
+	// itself still carries a body the frontend could replay; refuse it here so
+	// no redirect target ever sees the request or its session header.
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return proxyResult{status: http.StatusOK,
+			body: rpcError(requestID(body), -32003, "upstream redirect refused"), failed: true}
+	}
 	return proxyResult{status: resp.StatusCode, body: out, headers: resp.Header}
 }
 
@@ -284,7 +293,6 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 		// oracle pin is re-read at each session start, so a key or endpoint
 		// rotated between sessions takes effect without a restart while a
 		// rotation inside one session still trips the drift guard.
-		d.refreshIdentityForSession(r.Header.Get(mcpSessionHeader))
 		enforcing := soMode() == "enforcing"
 		// Reply bodies are state snapshots: no heuristic cache may reuse them,
 		// including on the error paths below.
@@ -329,8 +337,19 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 			return
 		}
 
+		// Reserve the session pin only now: a request refused above (method,
+		// origin, body, frame, protocol version) must not consume one of the
+		// maxSessionPins slots that legitimate sessions need.
+		identity, pinned := d.refreshIdentityForSession(r.Header.Get(mcpSessionHeader))
 		if enforcing {
-			if resp, blocked := d.enforcingGate(body); blocked {
+			if !pinned {
+				routerAudit("gate", "reason", "session-pin-unavailable", "method", f.Method)
+				recordDenial("http-enforcing")
+				mirrorSEP2243(w, r)
+				writeHTTPJSONError(w, http.StatusServiceUnavailable, "decision unavailable (session pin)")
+				return
+			}
+			if resp, blocked := d.enforcingGate(body, identity); blocked {
 				recordDenial("http-enforcing")
 				setMCPProtocolVersion(w, r)
 				mirrorSEP2243(w, r)

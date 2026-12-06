@@ -33,6 +33,10 @@ func (r *uxs_oneByteReader) Read(p []byte) (int, error) {
 	return 1, nil
 }
 
+// Len marks this as a finite input so bridgeStdio waits for a slow reader
+// instead of abandoning it after its 100ms stream quiet window.
+func (r *uxs_oneByteReader) Len() int { return len(r.b) - r.i }
+
 // uxs_env isolates HOME receipts and pins advisory mode.
 func uxs_env(t *testing.T) {
 	t.Helper()
@@ -488,7 +492,11 @@ func TestUxsServeUnixConcurrentClientsAndFreedSlot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
+	served := make(chan struct{})
+	defer func() {
+		_ = l.Close()
+		<-served
+	}()
 
 	var mu sync.Mutex
 	var ups []net.Conn
@@ -500,7 +508,10 @@ func TestUxsServeUnixConcurrentClientsAndFreedSlot(t *testing.T) {
 		go uxs_echoUpstream(t, b)
 		return a, nil
 	}
-	go serveUnix(l, dial)
+	go func() {
+		defer close(served)
+		serveUnix(l, dial)
+	}()
 
 	N := unixMaxConns
 	if N > 24 {

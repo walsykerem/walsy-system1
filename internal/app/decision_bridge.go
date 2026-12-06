@@ -17,7 +17,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 // soConfigMu serialises SO config rotation against the decision goroutines.
@@ -34,12 +36,29 @@ var soConfigMu sync.RWMutex
 // terminal admit is cached, so a transient failure is retried rather than
 // poisoning the cache. Never log raw payload, secret, conf, token or cost.
 
+// sessionIdentity is the oracle identity pinned at one session's start.
+// valid=false means the session could not be pinned and must fail closed.
+type sessionIdentity struct {
+	keySet   bool
+	pin      []byte
+	endpoint string
+	valid    bool
+}
+
+// pinnedSession adds a lease to the identity so an idle/completed session can
+// release its slot without letting an active session re-pin a rotated oracle.
+type pinnedSession struct {
+	identity sessionIdentity
+	lastSeen time.Time
+}
+
 type decisionBridge struct {
 	mu               sync.RWMutex
 	cache            *shardedCache
 	pin              *pin
 	keySet           bool
-	sessionID        string // Streamable HTTP session the pin belongs to
+	sessionID        string // last Streamable HTTP session that refreshed the shared identity
+	sessionPins      map[string]pinnedSession
 	marker           sync.Once
 	guard            *writeGuard
 	preflight        *preflightCalibration
@@ -69,30 +88,88 @@ func newDecisionBridge() *decisionBridge {
 		list = bakedRegistry()
 	}
 	return &decisionBridge{cache: newShardedCache(), pin: newPin(list), keySet: keySet,
-		guard: newWriteGuard(), preflight: newPreflightCalibration(), chain: loadReceiptChain(),
+		sessionPins: make(map[string]pinnedSession),
+		guard:       newWriteGuard(), preflight: newPreflightCalibration(), chain: loadReceiptChain(),
 		flight: newSOFlightGroup(), oraclePin: oraclePin, endpointSnapshot: endpointSnapshot}
 }
 
-// refreshIdentityForSession re-reads the oracle pin and key presence from live
-// config at the start of a session. A request that names no session is its own
-// session and re-reads every time; a request that keeps its session id keeps
-// the pin it started with, so a key or endpoint rotated mid-session is caught
-// by the so-unpinned-oracle guard instead of silently changing identity.
-// shortcut: one pin per server, not one per session id; a client that
-// interleaves two sessions resets the pin between them. Upgrade to a session
-// map when a real multi-session client shows up.
-func (d *decisionBridge) refreshIdentityForSession(sid string) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if sid != "" && sid == d.sessionID {
+// maxSessionPins bounds the client-controlled session-id pin map. A new
+// session past the cap is refused in enforcing mode rather than re-pinning.
+const maxSessionPins = 4096
+
+// maxSessionIDLen bounds a client-supplied header before it can claim a pin.
+const maxSessionIDLen = 128
+
+// sessionPinIdleTTL is the session-end signal available to this relay: a pin
+// with no request for this long is released so its slot can be reused. Tests
+// shorten it; active sessions refresh the lease on every validated request.
+// shortcut: no MCP DELETE hook reaches these files, so idle is the lifecycle end.
+var sessionPinIdleTTL = 5 * time.Minute
+
+func validSessionID(sid string) bool {
+	if sid == "" || len(sid) > maxSessionIDLen || !utf8.ValidString(sid) {
+		return false
+	}
+	for _, r := range sid {
+		if r <= ' ' || r == 0x7f || r == '"' || r == ',' || r == '\\' {
+			return false
+		}
+	}
+	return true
+}
+
+func (d *decisionBridge) pruneSessionPins(now time.Time) {
+	for sid, p := range d.sessionPins {
+		if now.Sub(p.lastSeen) >= sessionPinIdleTTL {
+			delete(d.sessionPins, sid)
+		}
+	}
+}
+
+// releaseSessionPin frees a completed session's slot. The returned identity is
+// never reused: a fresh request after release pins the then-current oracle.
+func (d *decisionBridge) releaseSessionPin(sid string) {
+	if sid == "" {
 		return
 	}
-	d.sessionID = sid
+	d.mu.Lock()
+	delete(d.sessionPins, sid)
+	d.mu.Unlock()
+}
+
+// refreshIdentityForSession captures the live oracle identity once per session.
+// A request with no session id is its own session and re-reads every time.
+// Interleaved sessions keep their own pins, so a rotation inside one session
+// still fails closed. The shared fields remain for legacy callers and advisory
+// receipts; the returned snapshot is what the enforcing gate compares.
+func (d *decisionBridge) refreshIdentityForSession(sid string) (sessionIdentity, bool) {
+	if sid != "" && !validSessionID(sid) {
+		return sessionIdentity{}, false
+	}
+	now := time.Now()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if sid != "" {
+		d.pruneSessionPins(now)
+		if p, ok := d.sessionPins[sid]; ok {
+			p.lastSeen = now
+			d.sessionPins[sid] = p
+			return p.identity, true
+		}
+		if len(d.sessionPins) >= maxSessionPins {
+			return sessionIdentity{}, false
+		}
+	}
 	soConfigMu.RLock()
-	d.keySet = soAPIKey() != ""
-	d.oraclePin = soOracleIdentity()
-	d.endpointSnapshot = soEndpoint
+	ident := sessionIdentity{keySet: soAPIKey() != "", pin: soOracleIdentity(),
+		endpoint: soEndpoint, valid: true}
 	soConfigMu.RUnlock()
+	d.sessionID = sid
+	d.keySet, d.oraclePin, d.endpointSnapshot = ident.keySet, ident.pin, ident.endpoint
+	if sid != "" {
+		d.sessionPins[sid] = pinnedSession{identity: ident, lastSeen: now}
+	}
+	return ident, true
 }
 
 // identityEndpoint and identityPin read the session identity under the same
@@ -158,7 +235,57 @@ var registryVersion = func() string {
 
 // promptSetHash binds the key to the active prompt set without putting prompt
 // bodies into SO state. Names are sorted; only digests cross the boundary.
+// gateKeyBytes runs on every decision, including cache hits, so the digest is
+// memoised by the prompts file stamp: rereading and re-hashing it there costs
+// hundreds of allocations per frame.
+var promptHashMu sync.Mutex
+var promptHashStamp os.FileInfo
+var promptHashValue string
+var promptSetReads atomic.Int64 // test seam: counts prompt-file rereads
+
 func promptSetHash() string {
+	// Use the strict 0600 stamp so an unsafe shape (e.g. 0644) is never cached:
+	// loadPrompts reads it as empty, and caching that digest would outlive the
+	// mode restore because inode/size/mtime do not change.
+	before, have := promptStamp()
+	if have {
+		promptHashMu.Lock()
+		if promptHashStamp != nil && samePromptStamp(promptHashStamp, before) {
+			v := promptHashValue
+			promptHashMu.Unlock()
+			return v
+		}
+		promptHashMu.Unlock()
+	}
+	promptSetReads.Add(1)
+	v := computePromptSetHash()
+	// Cache only when the file was stable across the read; a change in flight
+	// must reach the next caller, not stay pinned to the old bytes.
+	if after, ok := promptStamp(); have && ok && samePromptStamp(before, after) {
+		promptHashMu.Lock()
+		promptHashStamp, promptHashValue = after, v
+		promptHashMu.Unlock()
+	}
+	return v
+}
+
+func promptFileStamp() (os.FileInfo, bool) {
+	path, err := promptsPath()
+	if err != nil {
+		return nil, false
+	}
+	st, err := os.Lstat(path)
+	if err != nil || st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+		return nil, false
+	}
+	return st, true
+}
+
+func samePromptStamp(a, b os.FileInfo) bool {
+	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+}
+
+func computePromptSetHash() string {
 	ps := loadPrompts()
 	names := make([]string, 0, len(ps))
 	for _, p := range ps {
@@ -469,18 +596,42 @@ func (d *decisionBridge) reaskLowConfidence(state string, first routeResult) rou
 	return first
 }
 
+// checkedIdentity returns the request-scoped snapshot when a caller supplied
+// one. An explicitly supplied invalid identity stays invalid and fails closed;
+// only legacy callers that pass none fall back to shared fields.
+func checkedIdentity(identities []sessionIdentity) (sessionIdentity, bool) {
+	if len(identities) == 0 {
+		return sessionIdentity{}, false
+	}
+	return identities[0], true
+}
+
+func (d *decisionBridge) sharedIdentity() sessionIdentity {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return sessionIdentity{keySet: d.keySet, pin: d.oraclePin,
+		endpoint: d.endpointSnapshot, valid: true}
+}
+
 // cacheKey binds the request key to the engine generation and pinned oracle
 // identity. A rotated or swapped-out engine never reads another engine's cell;
 // generation is identity, not a TTL.
-func (d *decisionBridge) cacheKey(request []byte, cap capabilityConfig, gen uint64) [32]byte {
-	return d.cacheKeyFromBase(gateKeyBytes(request, cap), gen)
+func (d *decisionBridge) cacheKey(request []byte, cap capabilityConfig, gen uint64, identities ...sessionIdentity) [32]byte {
+	return d.cacheKeyFromBase(gateKeyBytes(request, cap), gen, identities...)
 }
 
 // cacheKeyFromBase binds an already-computed gate key to engine identity.
-func (d *decisionBridge) cacheKeyFromBase(base [32]byte, gen uint64) [32]byte {
+func (d *decisionBridge) cacheKeyFromBase(base [32]byte, gen uint64, identities ...sessionIdentity) [32]byte {
+	if ident, ok := checkedIdentity(identities); ok {
+		return cacheKeyForIdentity(base, gen, ident.pin, ident.endpoint)
+	}
 	d.mu.Lock()
 	pin, endpoint := d.oraclePin, d.endpointSnapshot
 	d.mu.Unlock()
+	return cacheKeyForIdentity(base, gen, pin, endpoint)
+}
+
+func cacheKeyForIdentity(base [32]byte, gen uint64, pin []byte, endpoint string) [32]byte {
 	h := sha256.New()
 	_, _ = h.Write(base[:])
 	_ = binary.Write(h, binary.BigEndian, gen)
@@ -500,10 +651,15 @@ func (d *decisionBridge) decide(request []byte) routeResult {
 // decideWithKey reuses a gate key the caller already computed for this exact
 // request; gateKeyBytes reads prompts from disk, so a frame-level caller must
 // not pay for it twice.
-func (d *decisionBridge) decideWithKey(request []byte, base *[32]byte) routeResult {
-	d.mu.Lock()
-	keySet := d.keySet
-	d.mu.Unlock()
+func (d *decisionBridge) decideWithKey(request []byte, base *[32]byte, identities ...sessionIdentity) routeResult {
+	keySet := false
+	if ident, ok := checkedIdentity(identities); ok {
+		keySet = ident.keySet
+	} else {
+		d.mu.RLock()
+		keySet = d.keySet
+		d.mu.RUnlock()
+	}
 	if keySet {
 		d.marker.Do(func() {
 			emitMetric(metric{Seq: 1, PID: os.Getpid(), Route: markerKey, Reason: "key_set"})
@@ -544,9 +700,9 @@ func (d *decisionBridge) decideWithKey(request []byte, base *[32]byte) routeResu
 	d.syncHold(gen)
 	var key [32]byte
 	if base != nil {
-		key = d.cacheKeyFromBase(*base, gen)
+		key = d.cacheKeyFromBase(*base, gen, identities...)
 	} else {
-		key = d.cacheKey(request, cap, gen)
+		key = d.cacheKey(request, cap, gen, identities...)
 	}
 	if cached, hit := d.cache.lookupForDecision(key); hit {
 		r := cachedResult(cached)
@@ -657,6 +813,9 @@ func unwrapParams(raw []byte, f frame) []byte {
 			dec := json.NewDecoder(bytes.NewReader(params))
 			dec.UseNumber()
 			if dec.Decode(&p) == nil {
+				if p == nil {
+					p = map[string]any{}
+				}
 				p["method"] = f.Method
 				if b, err := json.Marshal(p); err == nil {
 					return b
@@ -678,13 +837,49 @@ func (d *decisionBridge) decideFrame(raw []byte) routeResult {
 	return r
 }
 
-var decideFrameDetailedFn = (*decisionBridge).decideFrameDetailedInner
+// decideFrameDetailedFn is kept as any so an existing two-argument test hook
+// still compiles; the production path uses the checked three-argument form.
+type decideFrameDetailedLegacyFn func(*decisionBridge, []byte) (routeResult, soDecision)
+type decideFrameDetailedCheckedFn func(*decisionBridge, []byte, ...sessionIdentity) (routeResult, soDecision)
 
-func (d *decisionBridge) decideFrameDetailed(raw []byte) (routeResult, soDecision) {
-	return decideFrameDetailedFn(d, raw)
+var decideFrameDetailedFn any = decideFrameDetailedCheckedFn((*decisionBridge).decideFrameDetailedInner)
+
+func (d *decisionBridge) callDecideFrameDetailed(raw []byte, identities []sessionIdentity) (routeResult, soDecision) {
+	ident, ok := checkedIdentity(identities)
+	if !ok {
+		ident = d.sharedIdentity()
+	}
+	switch fn := decideFrameDetailedFn.(type) {
+	case decideFrameDetailedCheckedFn:
+		return fn(d, raw, ident)
+	case func(*decisionBridge, []byte, sessionIdentity) (routeResult, soDecision):
+		return fn(d, raw, ident)
+	case decideFrameDetailedLegacyFn:
+		return fn(d, raw)
+	case func(*decisionBridge, []byte) (routeResult, soDecision):
+		return fn(d, raw)
+	default:
+		return d.decideFrameDetailedInner(raw, ident)
+	}
 }
 
-func safeDecideFrameDetailed(d *decisionBridge, raw []byte) (r routeResult, dec soDecision, panicked bool) {
+func (d *decisionBridge) decideFrameDetailed(raw []byte) (routeResult, soDecision) {
+	return d.callDecideFrameDetailed(raw, nil)
+}
+
+func (d *decisionBridge) decideFrameDetailedChecked(raw []byte, ident sessionIdentity) (routeResult, soDecision) {
+	return d.callDecideFrameDetailed(raw, []sessionIdentity{ident})
+}
+
+func safeDecideFrameDetailed(d *decisionBridge, raw []byte) (routeResult, soDecision, bool) {
+	return safeDecideFrameDetailedIdentities(d, raw, nil)
+}
+
+func safeDecideFrameDetailedChecked(d *decisionBridge, raw []byte, ident sessionIdentity) (routeResult, soDecision, bool) {
+	return safeDecideFrameDetailedIdentities(d, raw, []sessionIdentity{ident})
+}
+
+func safeDecideFrameDetailedIdentities(d *decisionBridge, raw []byte, identities []sessionIdentity) (r routeResult, dec soDecision, panicked bool) {
 	defer func() {
 		if recover() != nil {
 			panicked = true
@@ -703,11 +898,11 @@ func safeDecideFrameDetailed(d *decisionBridge, raw []byte) (r routeResult, dec 
 			}
 		}
 	}()
-	r, dec = d.decideFrameDetailed(raw)
+	r, dec = d.callDecideFrameDetailed(raw, identities)
 	return
 }
 
-func (d *decisionBridge) decideFrameDetailedInner(raw []byte) (routeResult, soDecision) {
+func (d *decisionBridge) decideFrameDetailedInner(raw []byte, identities ...sessionIdentity) (routeResult, soDecision) {
 	// YC8 trust boundary: refuse a frame above the transport budget before any parse or SO call.
 	if len(raw) > maxHTTPFrame {
 		return passResult("frame-too-large", false), soDecision{}
@@ -723,7 +918,7 @@ func (d *decisionBridge) decideFrameDetailedInner(raw []byte) (routeResult, soDe
 	}
 	params := unwrapParams(raw, f)
 	keyHash := gateKeyBytes(params, soCapability())
-	r := d.decideWithKey(params, &keyHash)
+	r := d.decideWithKey(params, &keyHash, identities...)
 	tool := toolName(f.Params)
 	det := receiptDetails{
 		Force:     true, // every in-scope frame is chained, including local passes
@@ -737,7 +932,15 @@ func (d *decisionBridge) decideFrameDetailedInner(raw []byte) (routeResult, soDe
 	}
 	// A degraded advisory exception must be on the ledger before the caller
 	// reads it; every other receipt stays off the reply path.
-	d.emitReceiptDetailed(r, f.Method, tool, det)
+	// A frame this enforcing gate will steer-block (enforcingGate:1080) must
+	// chain its final enforcement action, not the upstream admit: use a deny
+	// copy with a bounded outcome. The returned routeResult is unchanged.
+	receiptR := r
+	if soMode() == soModeEnforcing && steerBlocks(r) {
+		receiptR.Decision = decDeny
+		det.Outcome = "steer-block"
+	}
+	d.emitReceiptDetailed(receiptR, f.Method, tool, det)
 	return r, r.LastDecision
 }
 
@@ -923,8 +1126,10 @@ func rpcError(id json.RawMessage, code int, msg string) []byte {
 }
 
 // enforcingGate inspects before forwarding. Write/diff guards and a spent
-// session budget block; a missing router policy still fails open.
-func (d *decisionBridge) enforcingGate(request []byte) ([]byte, bool) {
+// session budget block; a missing router policy still fails open. An optional
+// sessionIdentity pins the calling Streamable HTTP session instead of the
+// bridge-wide shared fields.
+func (d *decisionBridge) enforcingGate(request []byte, identities ...sessionIdentity) ([]byte, bool) {
 	f, err := decodeFrame(request)
 	if err != nil {
 		// A frame the relay cannot decode cannot be gated. decodeFrame rejects
@@ -964,12 +1169,18 @@ func (d *decisionBridge) enforcingGate(request []byte) ([]byte, bool) {
 	// that prevents a second, earlier guard here.
 	// Endpoint/key identity pinned at session start; drift fails closed only
 	// in enforcing mode. Advisory mode never consults the pin.
-	d.mu.Lock()
-	keySet, pin := d.keySet, d.oraclePin
-	d.mu.Unlock()
-	if soMode() == soModeEnforcing && (keySet != (soAPIKey() != "") || string(soOracleIdentity()) != string(pin)) {
-		routerAudit("gate", "reason", "so-unpinned-oracle", "method", f.Method)
-		return block("blocked: decision unavailable (so-unpinned-oracle)")
+	ident, ok := checkedIdentity(identities)
+	if !ok {
+		ident = d.sharedIdentity()
+	}
+	if soMode() == soModeEnforcing {
+		soConfigMu.RLock()
+		liveKeySet, livePin := soAPIKey() != "", soOracleIdentity()
+		soConfigMu.RUnlock()
+		if !ident.valid || ident.keySet != liveKeySet || string(ident.pin) != string(livePin) || ident.endpoint != soEndpoint {
+			routerAudit("gate", "reason", "so-unpinned-oracle", "method", f.Method)
+			return block("blocked: decision unavailable (so-unpinned-oracle)")
+		}
 	}
 	if f.Method == "tools/call" {
 		args := toolArgs(f.Params)
@@ -995,17 +1206,9 @@ func (d *decisionBridge) enforcingGate(request []byte) ([]byte, bool) {
 	if soMode() == "enforcing" && !allowed {
 		return block("blocked: tool denied by router policy")
 	}
-	// Only a call that passed every refusal may license a later write. Checking
-	// earlier let a refused call record a path as touched.
-	if f.Method == "tools/call" {
-		if reason, blocked := d.guard.check(tool, toolArgs(f.Params)); blocked {
-			routerAudit("writeguard", "tool", tool, "reason", reason)
-			return block("blocked: " + reason)
-		}
-	}
 	// No SO latency charge: askSOQ keeps its own attempt counter, and charging
 	// the tool-call retry budget for oracle slowness refused the next call.
-	r, _, _ := safeDecideFrameDetailed(d, request)
+	r, _, _ := safeDecideFrameDetailedChecked(d, request, ident)
 	routerAudit("decision", "method", f.Method, "decision", r.Decision, "reason", r.Reason)
 	// GOV-1: enforcing mode relays nothing the gate refused. Any deny - an SO
 	// outage, a local guard (open breaker / full POST cap) or a decision panic -
@@ -1028,6 +1231,19 @@ func (d *decisionBridge) enforcingGate(request []byte) ([]byte, bool) {
 	// item's Steer is its own "continue" action, not a refusal to relay.
 	if soMode() == "enforcing" && steerBlocks(r) {
 		return block(withSteer("blocked", r.Steer))
+	}
+	if f.Method == "tools/call" && r.Decision == decDeny {
+		// A refusal never touched its target. Advisory mode relays it, but it
+		// must not license a later write to the same path.
+		return nil, false
+	}
+	// Only a call that passed every refusal may license a later write. Checking
+	// earlier let a refused call record a path as touched.
+	if f.Method == "tools/call" {
+		if reason, blocked := d.guard.check(tool, toolArgs(f.Params)); blocked {
+			routerAudit("writeguard", "tool", tool, "reason", reason)
+			return block("blocked: " + reason)
+		}
 	}
 	// Spend only after the decision and any enforcing refusal: an admitted or
 	// steered tool call is the budget boundary, not every policy check.
@@ -1230,6 +1446,46 @@ func armReadDeadline(r io.Reader, d time.Time) {
 	}
 }
 
+// writeDeadlineCapable is a pure capability probe: it must not arm a deadline
+// where no write follows, or a queued write would inherit an enqueue-time mark.
+func writeDeadlineCapable(w io.Writer) bool {
+	if _, ok := w.(interface{ SetWriteDeadline(time.Time) error }); ok {
+		return true
+	}
+	_, ok := w.(interface{ SetDeadline(time.Time) error })
+	return ok
+}
+
+// armWriteDeadlineOK reports whether w can be bounded in place. Deadline-capable
+// writers keep the direct-write path; unarmed writers use a bounded goroutine.
+func armWriteDeadlineOK(w io.Writer, timeout time.Duration) bool {
+	if !writeDeadlineCapable(w) {
+		return false
+	}
+	if c, ok := w.(interface{ SetWriteDeadline(time.Time) error }); ok {
+		_ = c.SetWriteDeadline(time.Now().Add(timeout))
+		return true
+	}
+	if c, ok := w.(interface{ SetDeadline(time.Time) error }); ok {
+		_ = c.SetDeadline(time.Now().Add(timeout))
+		return true
+	}
+	return false
+}
+
+// interruptUpstreamReader unblocks a serverLoop that is waiting on a silent or
+// half-closed child. Normal EOF still uses halfCloseWriter, so a child can flush
+// its replies before the client side closes.
+func interruptUpstreamReader(r io.Reader) {
+	if c, ok := r.(io.Closer); ok {
+		_ = c.Close()
+		return
+	}
+	if readDeadlineCapable(r) {
+		armReadDeadline(r, time.Now())
+	}
+}
+
 // bridgeStdio is the fail-safe stdio interceptor. Advisory client frames are
 // forwarded byte-for-byte before any decision work; enforcing frames are
 // gated first. Initialize results get the MCP marker added.
@@ -1241,17 +1497,78 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 	clientReplies := make(chan []byte, 64)
 	stopWriting := make(chan struct{})
 	writerDone := make(chan struct{})
+	// A client that never reads blocks its first write; without a fresh write
+	// deadline that frame, its slot and its fds stay pinned. writeFailed lets
+	// both loops abandon the connection instead of queueing into the void.
+	writeFailed := make(chan struct{})
+	var writeFailedOnce sync.Once
+	failWrite := func() {
+		writeFailedOnce.Do(func() {
+			close(writeFailed)
+			interruptUpstreamReader(upstreamOut)
+		})
+	}
 	go func() {
 		defer close(writerDone)
 		for {
 			select {
 			case resp := <-clientReplies:
-				_, _ = clientOut.Write(resp)
+				if armWriteDeadlineOK(clientOut, httpReadTimeout) {
+					if _, err := clientOut.Write(resp); err != nil {
+						failWrite()
+						return
+					}
+				} else {
+					ch := make(chan error, 1)
+					go func() {
+						_, err := clientOut.Write(resp)
+						ch <- err
+					}()
+					select {
+					case err := <-ch:
+						if err != nil {
+							failWrite()
+							return
+						}
+					case <-writeFailed:
+						// shortcut: a writer without SetWriteDeadline can stay blocked
+						// on caller-owned stdout; abandon it, do not join it at teardown.
+						return
+					case <-time.After(httpReadTimeout):
+						failWrite()
+						return
+					}
+				}
 			case <-stopWriting:
 				for {
+					// shortcut: no stopWriting arm here -- teardown must finish the
+					// buffered refusal; the timeout bounds a writer that never returns.
 					select {
 					case resp := <-clientReplies:
-						_, _ = clientOut.Write(resp)
+						if armWriteDeadlineOK(clientOut, httpReadTimeout) {
+							if _, err := clientOut.Write(resp); err != nil {
+								failWrite()
+								return
+							}
+						} else {
+							ch := make(chan error, 1)
+							go func() {
+								_, err := clientOut.Write(resp)
+								ch <- err
+							}()
+							select {
+							case err := <-ch:
+								if err != nil {
+									failWrite()
+									return
+								}
+							case <-writeFailed:
+								return
+							case <-time.After(httpReadTimeout):
+								failWrite()
+								return
+							}
+						}
 					default:
 						return
 					}
@@ -1260,22 +1577,45 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 		}
 	}()
 	abandon := make(chan struct{})
-	ready := make(chan struct{}, 1)
 	// Advisory decision work runs on one worker off the read loop, so a slow
 	// SO call never stalls the frames behind it. Enforcing gating stays inline
 	// because a refusal must be answered before the frame is forwarded.
 	advCh := make(chan []byte, 64)
 	advDone := make(chan struct{})
+	advStop := make(chan struct{})
 	go func() {
 		defer close(advDone)
-		for frame := range advCh {
+		process := func(frame []byte) {
 			if soMode() == "enforcing" {
-				continue
+				return
 			}
 			soConfigMu.RLock()
 			d.inspectClient(frame)
 			d.advisoryHooks(frame)
 			soConfigMu.RUnlock()
+		}
+		for {
+			select {
+			case frame, ok := <-advCh:
+				if !ok {
+					return
+				}
+				process(frame)
+			case <-advStop:
+				// shortcut: drain queued advisory work before exit; caller-owned
+				// stdin can keep readLoop alive, so advCh close cannot unblock us.
+				for {
+					select {
+					case frame, ok := <-advCh:
+						if !ok {
+							return
+						}
+						process(frame)
+					default:
+						return
+					}
+				}
+			}
 		}
 	}()
 	done := make(chan struct{})
@@ -1288,6 +1628,8 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 			select {
 			case <-abandon:
 				break readLoop
+			case <-writeFailed:
+				break readLoop
 			default:
 			}
 			// Refresh per frame so a long-lived socket session with traffic is
@@ -1296,12 +1638,8 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 				armReadDeadline(clientIn, deadline)
 			}
 			frame, err := readFrame(br)
-			if len(frame) > 0 {
+			if len(frame) > 0 && (err == nil || err == io.EOF) {
 				relayLog("client", frame)
-				select {
-				case ready <- struct{}{}:
-				default:
-				}
 				enforcing := soMode() == "enforcing"
 				if enforcing {
 					soConfigMu.RLock()
@@ -1310,9 +1648,13 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 					if blocked {
 						select {
 						case clientReplies <- resp:
+						case <-writeFailed:
+							break readLoop
 						default: // queue first so an EOF abandon cannot drop it
 							select {
 							case clientReplies <- resp:
+							case <-writeFailed:
+								break readLoop
 							case <-abandon:
 								break readLoop
 							}
@@ -1324,7 +1666,11 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 					}
 				}
 				// Forward first in advisory: never hold a client frame hostage.
-				_, _ = upstreamIn.Write(frame)
+				// A dead upstream must end this loop, not keep the slot alive.
+				if err := writeUpstreamFrame(upstreamIn, frame); err != nil {
+					failWrite()
+					break readLoop
+				}
 				if !enforcing {
 					select {
 					case advCh <- append([]byte(nil), frame...):
@@ -1339,21 +1685,51 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 		halfCloseWriter(upstreamIn)
 	}()
 	br := bufio.NewReader(upstreamOut)
+serverLoop:
 	for {
+		select {
+		case <-writeFailed:
+			break serverLoop
+		default:
+		}
 		// Mirror the client read loop: a silent socket must not hold one of the
 		// 64 unix-transport slots forever; a stdio session stays exempt.
 		if deadline, arm := idleReadDeadline(upstreamOut); arm {
 			armReadDeadline(upstreamOut, deadline)
 		}
 		frame, err := readFrame(br)
-		if len(frame) > 0 {
+		if len(frame) > 0 && (err == nil || err == io.EOF) {
 			relayLog("server", frame)
 			enforcing := soMode() == "enforcing"
 			soConfigMu.RLock()
 			out := d.inspectServer(frame)
+			soConfigMu.RUnlock()
+			// Deliver before chaining the receipt, matching the HTTP path's
+			// post-flush receipt: a stalled ledger must not withhold a reply.
+			// For clients without SetWriteDeadline the writer goroutine cannot
+			// unblock serverLoop when it fills the queue; detect the full queue
+			// and fail fast before serverLoop deadlocks.
+			// Pure probe: the writer goroutine arms the deadline immediately
+			// before its actual Write. Arming here would leave a stale mark.
+			if writeDeadlineCapable(clientOut) {
+				select {
+				case clientReplies <- out:
+				case <-writeFailed:
+					break serverLoop
+				}
+			} else {
+				select {
+				case clientReplies <- out:
+				case <-writeFailed:
+					break serverLoop
+				default:
+					failWrite()
+					break serverLoop
+				}
+			}
+			soConfigMu.RLock()
 			d.inspectServerResponse(out, enforcing)
 			soConfigMu.RUnlock()
-			clientReplies <- out
 		}
 		if err != nil {
 			break
@@ -1371,8 +1747,8 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 			select {
 			case <-done:
 				break waitClient
-			case <-ready:
-				continue
+			case <-writeFailed:
+				break waitClient
 			case <-time.After(100 * time.Millisecond):
 				break waitClient
 			}
@@ -1381,11 +1757,8 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 	close(abandon)
 	close(stopWriting)
 	<-writerDone
-	select {
-	case <-done: // advCh closed by the same goroutine before done
-		<-advDone
-	default: // a stream reader may still be blocked on caller-owned stdin
-	}
+	close(advStop)
+	<-advDone
 }
 
 func (d *decisionBridge) inspectClient(frame []byte) {
@@ -1444,5 +1817,26 @@ func halfCloseWriter(w io.Writer) {
 	}
 	if c, ok := w.(interface{ Close() error }); ok {
 		_ = c.Close()
+	}
+}
+
+// writeUpstreamFrame bounds a write to upstreamIn. Deadline-capable writers get
+// a fresh per-write deadline; unarmed writers (e.g. io.Pipe) get a short
+// goroutine-based fallback so a stalled upstream cannot pin the bridge forever.
+func writeUpstreamFrame(w io.Writer, frame []byte) error {
+	if armWriteDeadlineOK(w, httpReadTimeout) {
+		_, err := w.Write(frame)
+		return err
+	}
+	ch := make(chan error, 1)
+	go func() {
+		_, err := w.Write(frame)
+		ch <- err
+	}()
+	select {
+	case err := <-ch:
+		return err
+	case <-time.After(100 * time.Millisecond):
+		return errors.New("upstream write timeout")
 	}
 }

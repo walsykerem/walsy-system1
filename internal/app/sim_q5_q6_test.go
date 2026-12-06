@@ -113,6 +113,8 @@ func w23_Pipelines(report string) []string {
 // a real JSON-RPC frame through mcpHTTPHandler, and a real SO POST to a stub.
 func TestSimQ5(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	// Cleanup is LIFO: wait for the advisory goroutine before HOME is removed.
+	t.Cleanup(advisoryWG.Wait)
 	t.Setenv("WALSY_SO_MODE", "")
 	_, _ = w23_ReadBinary(t)
 
