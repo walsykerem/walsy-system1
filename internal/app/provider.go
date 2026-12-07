@@ -38,6 +38,8 @@ var bakedProviders = [...]provider{
 	{Name: "Flide Local", Base: "http://127.0.0.1:8788/v1/systemone"},
 	{Name: "Cloudflare Clef", Base: "https://api.cloudflare.com/client/v4/accounts/YOUR_ACCOUNT_ID/ai/run/@cf/cloudflare/clef"},
 	{Name: "OpenCode Zen", Base: "https://opencode.ai/zen/v1/systemone"},
+	// Decision endpoint from opencode.ai/docs/console/go; model jev-1.14.
+	{Name: "OpenCode Go", Base: "https://opencode.ai/inference/go/systemone/v1/systemone", KeyEnv: "OPENCODE_API_KEY"},
 }
 
 func bakedRegistry() []provider {

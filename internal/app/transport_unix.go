@@ -19,7 +19,7 @@ import (
 // socket path fails with an error naming the live owner instead of racing it.
 func lockUnixSocket(path string) (*os.File, error) {
 	lockPath := path + ".lock"
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|noFollowFlag, 0600)
 	if err != nil {
 		return nil, err
 	}
@@ -28,10 +28,10 @@ func lockUnixSocket(path string) (*os.File, error) {
 		return nil, fmt.Errorf("socket lock is not a regular file: %s", lockPath)
 	}
 	_ = f.Chmod(0600)
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := tryLockFileExclusive(f); err != nil {
 		owner, _ := io.ReadAll(f)
 		_ = f.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) {
+		if lockWouldBlock(err) {
 			msg := "socket lock held by a live daemon"
 			if pid := strings.TrimSpace(string(owner)); pid != "" {
 				msg += " (pid " + pid + ")"

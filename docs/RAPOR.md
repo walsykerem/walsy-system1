@@ -32,7 +32,7 @@ elevation via capability opt-in and no config backfill (CWE-862, A01).
 | --- | --- | --- |
 | 20 | Supervising process | no `KeepAlive+RunAtLoad` launch agent; runs inside the MCP process via `-dashboard-listen` |
 | 21 | Config parsing | `so_mode` must be set (`WALSY_SO_MODE` or config); unset or invalid is a startup refusal (exit 2), not a silent advisory default |
-| 22 | Mach-O constants | aes_sbox at 0x8d14c0 lives in __DATA,__noptrdata |
+| 22 | Mach-O constants | aes_sbox at 0x8d94c0 lives in __DATA,__noptrdata |
 | 23 | Procedures | procedures are pclntab names only; Go names recovered from __gopclntab |
 
 ## Decision path (single surviving diagram)

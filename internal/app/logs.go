@@ -224,7 +224,7 @@ func auditLogRows() ([]auditRow, error) {
 	// O_NOFOLLOW closes the swap window a Lstat-then-open pair leaves open: a
 	// symlink planted at the path is refused by the open itself, and fstat then
 	// proves the opened inode is a regular file (a FIFO would otherwise block).
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := os.OpenFile(path, os.O_RDONLY|noFollowFlag|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return []auditRow{}, nil
@@ -281,7 +281,7 @@ func auditLogRowsTail(limit int) ([]auditRow, error) {
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := os.OpenFile(path, os.O_RDONLY|noFollowFlag|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return []auditRow{}, nil

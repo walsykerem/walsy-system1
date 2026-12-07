@@ -135,11 +135,20 @@ func die(err error) {
 // readNoFollow keeps fixed /tmp harness paths from following a planted symlink
 // or reading through a hardlink to another user's file.
 func readNoFollow(path string) ([]byte, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	f, err := os.OpenFile(path, os.O_RDONLY|noFollowOpenFlag|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	// O_NONBLOCK keeps a planted FIFO from blocking the open; reject its inode
+	// before any read, as the receipt store does.
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("unsafe harness inode (not regular): %s", path)
+	}
 	if err := rejectHardlink(f, path); err != nil {
 		return nil, err
 	}
@@ -147,14 +156,8 @@ func readNoFollow(path string) ([]byte, error) {
 }
 
 func rejectHardlink(f *os.File, path string) error {
-	info, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if info.Mode().IsRegular() {
-		if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Nlink > 1 {
-			return fmt.Errorf("hardlinked harness path: %s", path)
-		}
+	if n, ok := hardlinkCount(f); ok && n > 1 {
+		return fmt.Errorf("hardlinked harness path: %s", path)
 	}
 	return nil
 }
@@ -164,7 +167,7 @@ func rejectHardlink(f *os.File, path string) error {
 // created exclusively with private permissions.
 func writeNoFollow(path string, data []byte) error {
 	_ = os.Remove(path)
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0600)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|noFollowOpenFlag, 0600)
 	if err != nil {
 		return err
 	}
@@ -435,7 +438,7 @@ func checkDisk(name, path, forbidden string) {
 // code. The audit JSONL is the only observable that names a reason: a forwarded
 // frame's reply is the upstream echo and never carries the code.
 func checkReason(name, home, reason string) {
-	b, err := os.ReadFile(filepath.Join(home, ".walsy-system1", "audit.jsonl"))
+	b, err := readNoFollow(filepath.Join(home, ".walsy-system1", "audit.jsonl"))
 	if err != nil {
 		fmt.Printf("FAIL %-18s no audit log: %v\n", name, err)
 		fail++
@@ -473,6 +476,8 @@ func main() {
 	fmt.Println("timestamp: " + time.Now().UTC().Format(time.RFC3339))
 	fmt.Println("harness: scripts/relay56/main.go sha256=" + shaFile(file))
 	fmt.Println("harness test: scripts/relay56/main_test.go sha256=" + shaFile(filepath.Join(dir, "main_test.go")))
+	fmt.Println("harness unix shim: scripts/relay56/harness_unix.go sha256=" + shaFile(filepath.Join(dir, "harness_unix.go")))
+	fmt.Println("harness windows shim: scripts/relay56/harness_windows.go sha256=" + shaFile(filepath.Join(dir, "harness_windows.go")))
 	fmt.Printf("binary: %s relay56-test (source copy, only soEndpointDefaultBase overridden; shipped %s walsy-system1 untouched)\n", shaFile(bin), shipped)
 	fmt.Println("command: go run ./scripts/relay56 (CGO_ENABLED=0, private HOME per child)")
 	fmt.Println("--- run")

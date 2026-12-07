@@ -219,6 +219,33 @@ func TestGapScriptNoFollowFixedPaths(t *testing.T) {
 	}
 }
 
+// A FIFO planted at a fixed /tmp/relay56-* path must not block readNoFollow:
+// O_NONBLOCK lets the open return, and the fstat rejects the non-regular inode.
+func TestGapScriptNoFifoFixedPaths(t *testing.T) {
+	dir := t.TempDir()
+	fifo := filepath.Join(dir, "relay56.txt")
+	if err := mkfifo(fifo, 0o600); err != nil {
+		t.Skipf("mkfifo unsupported: %v", err)
+	}
+	type result struct {
+		b   []byte
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		b, err := readNoFollow(fifo)
+		ch <- result{b: b, err: err}
+	}()
+	select {
+	case got := <-ch:
+		if got.err == nil {
+			t.Fatalf("readNoFollow accepted a FIFO: %q", got.b)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("readNoFollow blocked on a FIFO")
+	}
+}
+
 // O_NOFOLLOW alone blocks symlinks, not hardlinks: the fixed harness paths must
 // also refuse a same-user hardlink planted over a victim inode.
 func TestGapScriptNoHardlinkFixedPaths(t *testing.T) {
@@ -243,5 +270,29 @@ func TestGapScriptNoHardlinkFixedPaths(t *testing.T) {
 	b, err := os.ReadFile(victim)
 	if err != nil || string(b) != "important\n" {
 		t.Fatalf("victim = %q, %v", b, err)
+	}
+}
+
+// checkReason must not trust a symplanted audit log: the reason code is the
+// only observable that turns a failed relay into a PASS.
+func TestGapCheckReasonRefusesSymlinkedAuditLog(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, ".walsy-system1")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	victim := filepath.Join(t.TempDir(), "victim.jsonl")
+	if err := os.WriteFile(victim, []byte("{\"reason\":\"so-no\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, filepath.Join(dir, "audit.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	oldFail, oldPass := fail, pass
+	defer func() { fail, pass = oldFail, oldPass }()
+	fail, pass = 0, 0
+	checkReason("symlink", home, "so-no")
+	if pass != 0 || fail != 1 {
+		t.Fatalf("symlinked audit log: pass=%d fail=%d, want 0/1", pass, fail)
 	}
 }

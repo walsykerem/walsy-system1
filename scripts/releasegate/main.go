@@ -56,10 +56,22 @@ func main() {
 	thr := flag.Float64("so-final-complete", minClaimConfidence, "minimum System One confidence")
 	flag.Parse()
 	if err := run(*thr); err != nil {
-		fmt.Fprintln(os.Stderr, "release gate failed:", err)
+		fmt.Fprintln(os.Stderr, "release gate failed:", redactKey(err.Error()))
 		os.Exit(1)
 	}
 	fmt.Println("release gate: PASS")
+}
+
+// redactKey keeps a trusted endpoint that echoes x-api-key out of gate errors;
+// SO-derived strings can re-enter an error after the response body is parsed.
+func redactKey(s string) string {
+	for _, k := range []string{os.Getenv("EVREN_API_KEY"), configValue("evren_api_key")} {
+		if k == "" {
+			continue
+		}
+		s = strings.ReplaceAll(s, k, "[REDACTED]")
+	}
+	return s
 }
 
 // State quotes recorded local evidence verbatim; it never re-runs or asserts a
@@ -613,7 +625,7 @@ func run(thr float64) error {
 	}
 	out, err := decodeResponse(resp.Body)
 	if err != nil {
-		return fmt.Errorf("System One response: %w", err)
+		return fmt.Errorf("System One response: %s", redactKey(err.Error()))
 	}
 	a, ok := out.Answers["final"]
 	if !ok {
@@ -663,7 +675,7 @@ func checkModel(out soResponse) error {
 			last = got[i+1:]
 		}
 		if last != "clef" {
-			return fmt.Errorf("System One model %q is not clef", got)
+			return fmt.Errorf("System One model %q is not clef", redactKey(got))
 		}
 	}
 	return nil

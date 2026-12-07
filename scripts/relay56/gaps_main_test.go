@@ -151,6 +151,36 @@ func TestGapRelayMainTranscript(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("main exit code = %d, want 0\n%s", code, out)
 	}
+	transcript, err := os.ReadFile("TRANSCRIPT.txt")
+	if err != nil {
+		t.Fatalf("read shipped transcript: %v", err)
+	}
+	for _, line := range strings.Split(string(transcript), "\n") {
+		if line == "" || strings.HasPrefix(line, "# ") || strings.HasPrefix(line, "timestamp: ") || line == "--- run" {
+			continue
+		}
+		if strings.HasPrefix(line, "--- ") {
+			break
+		}
+		// The harness-test binary is rebuilt for this test, so its hash is
+		// intentionally not reproducible from the shipped transcript. The
+		// shipped binary hash is still pinned and must match current output.
+		if strings.HasPrefix(line, "binary: ") {
+			fields := strings.Fields(line)
+			for i, tok := range fields {
+				if tok == "shipped" && i+2 < len(fields) {
+					pinned := strings.Join(fields[i:], " ")
+					if !strings.Contains(out, pinned) {
+						t.Fatalf("current output lacks shipped binary pin %q:\n%s", pinned, out)
+					}
+				}
+			}
+			continue
+		}
+		if !strings.Contains(out, line) {
+			t.Fatalf("current output lacks shipped transcript header %q:\n%s", line, out)
+		}
+	}
 	if !strings.Contains(out, "RELAY-OK") {
 		t.Fatalf("main output lacks RELAY-OK:\n%s", out)
 	}

@@ -279,6 +279,46 @@ func TestGapScriptRunRejectsRemoteKeylessEndpoint(t *testing.T) {
 	}
 }
 
+// SO-derived strings can re-enter an error after the body is parsed; redaction
+// must cover them before the release gate prints its failure.
+func TestGapReleaseRedactsSOErrors(t *testing.T) {
+	const sentinel = "release-sentinel-key-do-not-echo"
+	t.Setenv("EVREN_API_KEY", sentinel)
+	err := checkModel(soResponse{Model: sentinel, RoutedModel: "clef"})
+	if err == nil || !strings.Contains(err.Error(), "not clef") {
+		t.Fatalf("checkModel error = %v", err)
+	}
+	if strings.Contains(err.Error(), sentinel) || !strings.Contains(err.Error(), "[REDACTED]") {
+		t.Fatalf("checkModel error did not redact the key: %v", err)
+	}
+	_, derr := decodeResponse(strings.NewReader(`{"model":"clef","` + sentinel + `":1,"answers":{}}`))
+	if derr == nil {
+		t.Fatal("decodeResponse accepted an unknown key")
+	}
+	got := redactKey(derr.Error())
+	if strings.Contains(got, sentinel) || !strings.Contains(got, "[REDACTED]") {
+		t.Fatalf("decode error did not redact the key: %v", derr)
+	}
+}
+
+func TestGapRedactKeyCoversConfigKey(t *testing.T) {
+	const sentinel = "release-config-key-do-not-echo"
+	t.Setenv("EVREN_API_KEY", "")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".walsy-system1")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.txt"), []byte("evren_api_key="+sentinel+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := redactKey("echo " + sentinel + " done")
+	if strings.Contains(got, sentinel) || !strings.Contains(got, "[REDACTED]") {
+		t.Fatalf("redactKey = %q", got)
+	}
+}
+
 type gapTransport func(*http.Request) (*http.Response, error)
 
 func (f gapTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

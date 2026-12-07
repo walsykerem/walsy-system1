@@ -394,7 +394,7 @@ func toolsAudit(limit int, errorsOnly bool) (string, error) {
 	if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
 		return "", fmt.Errorf("audit path %s is not a regular file", path)
 	}
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := os.OpenFile(path, os.O_RDONLY|noFollowFlag|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return "", err
 	}

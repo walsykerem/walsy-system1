@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -316,5 +317,119 @@ func TestGapScriptAskRejectsUnsafeEndpoint(t *testing.T) {
 	}
 	if called {
 		t.Fatal("request was sent to the unsafe endpoint")
+	}
+}
+
+// A trusted endpoint echoing the header must not persist the live credential
+// in an error that finalgate prints into its transcript.
+func TestGapScriptAskRedactsKeyFromBodyErrors(t *testing.T) {
+	const sentinel = "SENTINEL-KEY-DO-NOT-ECHO"
+	t.Setenv("EVREN_API_KEY", sentinel)
+	old := http.DefaultTransport
+	defer func() { http.DefaultTransport = old }()
+	cases := []struct {
+		name   string
+		status int
+		reply  string
+		want   string
+	}{
+		{"http error", 503, `x-api-key: ` + sentinel, "http 503"},
+		{"no label", 200, `{"model":"clef","prompt_cache_key":"` + sentinel + `","answers":{}}`, "no label"},
+		{"invalid confidence", 200, `{"model":"clef","prompt_cache_key":"` + sentinel + `","answers":{"claim":{"choice":"done","confidence":2}}}`, "invalid confidence"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			http.DefaultTransport = gapRoundTrip(func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: tc.status,
+					Body:       io.NopCloser(strings.NewReader(tc.reply)),
+					Header:     make(http.Header),
+				}, nil
+			})
+			_, _, err := ask(claim{"KX", "claim text"})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("ask error = %v, want %q", err, tc.want)
+			}
+			if strings.Contains(err.Error(), sentinel) {
+				t.Fatalf("ask error echoed the key: %v", err)
+			}
+			if !strings.Contains(err.Error(), "[REDACTED]") {
+				t.Fatalf("ask error did not redact the key: %v", err)
+			}
+		})
+	}
+}
+
+// A trusted endpoint that echoes x-api-key must not turn the live credential
+// into a gate error (and then into FINALGATE-CURRENT.txt).
+func TestGapScriptAskRedactsEchoedKey(t *testing.T) {
+	const sentinel = "gap-sentinel-key-do-not-echo"
+	t.Setenv("EVREN_API_KEY", sentinel)
+	old := http.DefaultTransport
+	defer func() { http.DefaultTransport = old }()
+	cases := []struct {
+		name, reply, wantErr string
+		status               int
+	}{
+		{"http error", "x-api-key: " + sentinel, "http 503", 503},
+		{"no label", `{"model":"clef","prompt_cache_key":"` + sentinel + `","answers":{}}`, "no label", 200},
+		{"bad confidence", `{"model":"clef","prompt_cache_key":"` + sentinel + `","answers":{"claim":{"choice":"done","confidence":2}}}`, "invalid confidence", 200},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			http.DefaultTransport = gapRoundTrip(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.reply)), Header: make(http.Header)}, nil
+			})
+			_, _, err := ask(claim{"KX", "claim text"})
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want %q", err, tc.wantErr)
+			}
+			if strings.Contains(err.Error(), sentinel) {
+				t.Fatalf("error echoed key: %v", err)
+			}
+			if !strings.Contains(err.Error(), "[REDACTED]") {
+				t.Fatalf("error lacked redaction marker: %v", err)
+			}
+		})
+	}
+}
+
+// A key supplied through the operator config file reaches redactKey without
+// EVREN_API_KEY; the transcript sink must still redact it.
+func TestGapFinalgateRedactsConfigKey(t *testing.T) {
+	const sentinel = "finalgate-config-key-do-not-echo"
+	t.Setenv("EVREN_API_KEY", "")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".walsy-system1")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.txt"), []byte("evren_api_key="+sentinel+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := redactKey("echo " + sentinel + " done")
+	if strings.Contains(got, sentinel) || !strings.Contains(got, "[REDACTED]") {
+		t.Fatalf("redactKey = %q", got)
+	}
+}
+
+// Errors that re-enter after the response body was redacted must still be safe
+// at the transcript sink: an unknown key or a model echo can carry the secret.
+func TestGapFinalgateMainRedactsSOErrorsAtSink(t *testing.T) {
+	t.Chdir("../..")
+	const sentinel = "sink-sentinel-key-do-not-echo"
+	t.Setenv("EVREN_API_KEY", sentinel)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"model":"clef","%s":1,"answers":{}}`, sentinel)
+	}))
+	defer srv.Close()
+	t.Setenv("WALSY_SO_ENDPOINT", srv.URL)
+	out := gapMainStdout(t, func() { finalgateMain(0.8) })
+	if strings.Contains(out, sentinel) {
+		t.Fatalf("finalgate transcript echoed the key:\n%s", out)
+	}
+	if !strings.Contains(out, "[REDACTED]") {
+		t.Fatalf("finalgate transcript lacked redaction marker:\n%s", out)
 	}
 }

@@ -1193,7 +1193,7 @@ func (d *decisionBridge) enforcingGate(request []byte, identities ...sessionIden
 			routerAudit("diffguard", "tool", tool, "reason", v.Code)
 			return block("blocked: " + v.Steer)
 		}
-		if ambiguousWriteArgs(args) {
+		if ambiguousWriteArgsForTool(tool, args) {
 			routerAudit("diffguard", "tool", tool, "reason", "diff-ambiguous-args")
 			return block("blocked: ambiguous write arguments")
 		}
@@ -1334,7 +1334,7 @@ func (d *decisionBridge) advisoryHooks(request []byte) {
 		if v := argsGuardCheck(tool, toolArgs(f.Params)); v.Refuse {
 			routerAudit("diffguard", "mode", "advisory", "tool", tool, "reason", v.Code)
 		}
-		if ambiguousWriteArgs(toolArgs(f.Params)) {
+		if ambiguousWriteArgsForTool(tool, toolArgs(f.Params)) {
 			routerAudit("diffguard", "tool", tool, "reason", "diff-ambiguous-args")
 		} else if body, ok := writeContent(toolArgs(f.Params)); ok {
 			p := argumentPath(toolArgs(f.Params))

@@ -535,7 +535,7 @@ func appendAuditLine(path string, line []byte) error {
 // retries on ENOENT, and the standalone opener prepares its own.
 func lockAuditFile(path string) (*os.File, error) {
 	lockPath := path + ".lock"
-	lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+	lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|noFollowFlag|syscall.O_NONBLOCK, 0600)
 	if err != nil {
 		return nil, err
 	}
@@ -548,11 +548,11 @@ func lockAuditFile(path string) (*os.File, error) {
 	}
 	deadline := time.Now().Add(routerAuditLockTimeout)
 	for {
-		err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		err := tryLockFileExclusive(lf)
 		if err == nil {
 			return lf, nil
 		}
-		if err != syscall.EWOULDBLOCK {
+		if !lockWouldBlock(err) {
 			lf.Close()
 			return nil, err
 		}
@@ -565,7 +565,7 @@ func lockAuditFile(path string) (*os.File, error) {
 }
 
 func unlockAuditFile(lf *os.File) {
-	_ = syscall.Flock(int(lf.Fd()), syscall.LOCK_UN)
+	_ = unlockFile(lf)
 	lf.Close()
 }
 
@@ -574,7 +574,7 @@ func unlockAuditFile(lf *os.File) {
 // same fstat also drives rotation, so the hot path needs no pre-open Lstat. The
 // caller holds the audit lock.
 func openAuditFileLocked(path string) (*os.File, error) {
-	flags := os.O_WRONLY | os.O_CREATE | os.O_APPEND | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+	flags := os.O_WRONLY | os.O_CREATE | os.O_APPEND | noFollowFlag | syscall.O_NONBLOCK
 	f, err := os.OpenFile(path, flags, 0600)
 	if err != nil {
 		return nil, err

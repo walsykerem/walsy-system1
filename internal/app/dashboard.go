@@ -166,6 +166,9 @@ func saveCustomProvider(name, base, keyEnv string) error {
 	found := false
 	for i := range lines {
 		if lines[i].Name == name {
+			// The form has no cost field; replacing a line must not silently
+			// drop an explicit loopback slot marker.
+			next.Cost = lines[i].Cost
 			lines[i] = next
 			found = true
 			break
@@ -743,18 +746,28 @@ func NewDashboardHandler() http.Handler {
 			// itself (400/404/422/429/5xx) ends it: another key would not change it.
 			// A 429 is quota, not the credential: back off once, audit it, and
 			// retry the same key before giving up.
-			probe429 := func(index int) (status int, retryAfter string) {
-				keys, err := loadKeys(req.Provider)
-				if err != nil || index < 1 || index > len(keys) {
-					return http.StatusUnauthorized, ""
-				}
-				view, err := providerView()
+			keys, err := loadKeys(req.Provider)
+			if err != nil || len(keys) == 0 {
+				outcome := http.StatusBadRequest
 				if err != nil {
-					return 0, ""
+					outcome = http.StatusUnauthorized
 				}
-				base := providerBase(view, req.Provider)
-				if !validProviderBase(base) {
-					return 0, ""
+				writeJSON(w, http.StatusOK, map[string]any{"status": outcome, "result": keyTestResult(outcome), "winner": ""})
+				return
+			}
+			view, err := providerView()
+			if err != nil {
+				writeJSON(w, http.StatusOK, map[string]any{"status": 0, "result": keyTestResult(0), "winner": ""})
+				return
+			}
+			base := providerBase(view, req.Provider)
+			if !validProviderBase(base) {
+				writeJSON(w, http.StatusOK, map[string]any{"status": 0, "result": keyTestResult(0), "winner": ""})
+				return
+			}
+			probe429 := func(index int) (status int, retryAfter string) {
+				if index < 1 || index > len(keys) {
+					return http.StatusUnauthorized, ""
 				}
 				httpReq, err := http.NewRequest(http.MethodPost, base, strings.NewReader(soProbeBody(providerModel(req.Provider, selected))))
 				if err != nil {
@@ -772,7 +785,7 @@ func NewDashboardHandler() http.Handler {
 				return resp.StatusCode, resp.Header.Get("Retry-After")
 			}
 			outcome := http.StatusUnauthorized
-			for k := 1; k <= stored; k++ {
+			for k := 1; k <= len(keys); k++ {
 				status, retryAfter := probe429(k)
 				if status == http.StatusTooManyRequests {
 					secs := retryAfterSeconds(retryAfter, time.Now())

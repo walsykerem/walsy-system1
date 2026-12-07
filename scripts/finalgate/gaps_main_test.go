@@ -229,3 +229,29 @@ func TestGapScriptMainThresholdComesFromFlag(t *testing.T) {
 		}
 	}
 }
+
+func TestGapScriptMainRedactsSOChoiceAtSink(t *testing.T) {
+	t.Chdir("../..")
+	const sentinel = "finalgate-choice-sentinel-do-not-echo"
+	t.Setenv("EVREN_API_KEY", sentinel)
+	old := http.DefaultTransport
+	defer func() { http.DefaultTransport = old }()
+	for _, conf := range []float64{0.95, 0.5} {
+		c := conf
+		http.DefaultTransport = gapMainRoundTrip(func(*http.Request) (*http.Response, error) {
+			body := fmt.Sprintf(`{"model":"clef","answers":{"claim":{"choice":%q,"confidence":%v}}}`, sentinel, c)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(body)),
+			}, nil
+		})
+		out := gapMainStdout(t, func() { _ = finalgateMain(0.8) })
+		if strings.Contains(out, sentinel) {
+			t.Fatalf("choice leaked at confidence %v:\n%s", c, out)
+		}
+		if !strings.Contains(out, "[REDACTED]") {
+			t.Fatalf("choice was not redacted at confidence %v:\n%s", c, out)
+		}
+	}
+}

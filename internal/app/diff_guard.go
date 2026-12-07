@@ -133,7 +133,7 @@ func oldContentOnDiskRead(path string, read func(*os.File, int) ([]byte, error))
 		// The path comes from tool arguments and can be a FIFO or a device.
 		// O_NONBLOCK keeps the open from stalling, O_NOFOLLOW pins the symlink
 		// target, and fstat rejects every non-regular target.
-		f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		f, err := os.OpenFile(path, os.O_RDONLY|noFollowFlag|syscall.O_NONBLOCK, 0)
 		if err != nil {
 			ch <- result{err: err}
 			return

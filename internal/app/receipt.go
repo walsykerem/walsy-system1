@@ -126,7 +126,7 @@ func withReceiptLock(fn func() error) error {
 	// let a symlink swapped in between be followed. O_NOFOLLOW refuses a symlink
 	// at the path outright, O_NONBLOCK keeps a FIFO from blocking the open, and
 	// fstat then proves the locked inode is regular.
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|noFollowFlag|syscall.O_NONBLOCK, 0600)
 	if err != nil {
 		return err
 	}
@@ -136,10 +136,10 @@ func withReceiptLock(fn func() error) error {
 	} else if !st.Mode().IsRegular() {
 		return errReceiptUnsafeFile
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+	if err := lockFileExclusive(f); err != nil {
 		return err
 	}
-	defer func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }()
+	defer func() { _ = unlockFile(f) }()
 	return fn()
 }
 
@@ -307,7 +307,7 @@ func loadReceiptChainLocked() *receiptChain {
 		// O_NOFOLLOW: a symlink planted at the store path must not turn a torn
 		// tail repair into a truncate of some other same-uid file. O_NONBLOCK:
 		// a FIFO swapped in here must fail the open, never hang it.
-		f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+		f, err := os.OpenFile(path, os.O_WRONLY|noFollowFlag|syscall.O_NONBLOCK, 0600)
 		if err != nil {
 			return nil
 		}
@@ -339,7 +339,7 @@ func isReceiptHeaderOnly(raw []byte) bool {
 func readReceiptStore(path string) ([]byte, error) {
 	// O_NONBLOCK keeps a FIFO planted at the store path from blocking startup;
 	// the fstat below then rejects the non-regular inode.
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := os.OpenFile(path, os.O_RDONLY|noFollowFlag|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -400,7 +400,7 @@ func rotateReceiptStore(path string, baseSeq int, baseHead []byte) error {
 		return err
 	}
 	archive := filepath.Join(filepath.Dir(path), "receipt.chain."+strconv.Itoa(baseSeq)+".archive")
-	af, err := os.OpenFile(archive, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+	af, err := os.OpenFile(archive, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|noFollowFlag|syscall.O_NONBLOCK, 0600)
 	if err != nil {
 		return err
 	}
@@ -579,7 +579,7 @@ func validReceiptDigest(s string) bool {
 // terminateReceiptLine appends the newline a crash may have dropped so the next
 // append cannot splice two JSON objects onto one line.
 func terminateReceiptLine(path string) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|noFollowFlag|syscall.O_NONBLOCK, 0600)
 	if err != nil {
 		return err
 	}
@@ -694,7 +694,7 @@ func (c *receiptChain) appendReceipt(r receipt) (string, error) {
 			disk.frames = make(map[string]bool)
 			c.frames = disk.frames
 		}
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND|noFollowFlag|syscall.O_NONBLOCK, 0600)
 		if err != nil {
 			return err
 		}
@@ -806,7 +806,7 @@ func receiptSegmentHeader(baseSeq int, baseHead []byte) ([]byte, error) {
 }
 
 func writeReceiptSegment(path string, header []byte) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC|noFollowFlag|syscall.O_NONBLOCK, 0600)
 	if err != nil {
 		return err
 	}
@@ -898,7 +898,7 @@ func recoverRotatedReceiptStore(path string) *receiptChain {
 	if err != nil {
 		return nil
 	}
-	mf, err := os.OpenFile(mp, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	mf, err := os.OpenFile(mp, os.O_RDONLY|noFollowFlag|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil
 	}
@@ -982,7 +982,7 @@ func verifyArchivedReceiptSegment(archive string) *receiptChain {
 	if !errors.Is(err, errReceiptStoreTooLarge) {
 		return nil
 	}
-	f, err := os.OpenFile(archive, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := os.OpenFile(archive, os.O_RDONLY|noFollowFlag|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil
 	}
@@ -1014,7 +1014,7 @@ func verifyArchivedReceiptSegment(archive string) *receiptChain {
 // migrateOversizedReceiptStore verifies a legacy >cap store with bounded
 // memory, archives it once, then resumes from the verified head.
 func migrateOversizedReceiptStore(path string, populated bool) *receiptChain {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := os.OpenFile(path, os.O_RDONLY|noFollowFlag|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil
 	}
@@ -1063,7 +1063,7 @@ func migrateOversizedReceiptStore(path string, populated bool) *receiptChain {
 	archiveIndex := 0
 	var af *os.File
 	for n := 1; ; n++ {
-		af, err = os.OpenFile(archive, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+		af, err = os.OpenFile(archive, os.O_WRONLY|os.O_CREATE|os.O_EXCL|noFollowFlag|syscall.O_NONBLOCK, 0600)
 		if os.IsExist(err) {
 			archiveIndex = n
 			archive = filepath.Join(dir, "receipt.chain."+strconv.Itoa(chain.seq)+"."+strconv.Itoa(n)+".archive")

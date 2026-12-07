@@ -60,10 +60,11 @@ touched in round 9 are marked `UNVERIFIED (source-checked)`, not live-verified.
 
 ## D — Build
 
-- D1 six target buttons → `POST /ui/build-target` — PASS (selection readable from `TARGET:` line only, no `aria-pressed`)
+- D1 seven target buttons (darwin/arm64, darwin/amd64, linux/amd64, linux/arm64, windows/amd64, windows/arm64, native) → `POST /ui/build-target` — PASS (selection readable from `TARGET:` line only, no `aria-pressed`; `TestE2EPlatformTargetsUIAndRoute`)
 - D2 `NATIVE` → `POST /ui/build-target` — PASS (`darwin/arm64`)
-- D3 `BUILD SELECTED TARGET` → `POST /ui/build` — PASS (`BUILD OK: dist/…`, concurrent → `BUILD ALREADY RUNNING`, uncommitted working tree → `BUILD REFUSED: WORKING TREE HAS UNCOMMITTED CHANGES`)
+- D3 `BUILD SELECTED TARGET` → `POST /ui/build` — PASS (`BUILD OK: dist/…`, concurrent → `BUILD ALREADY RUNNING`, uncommitted working tree → `BUILD REFUSED: WORKING TREE HAS UNCOMMITTED CHANGES`; target → `GOOS`/`GOARCH` and `.exe` naming pinned by `TestE2EPlatformBuildPipeline`)
 - D4 build result page and `dist/` output — PASS (`dist/` gitignored)
+- D5 Windows cross-build — PASS (`GOOS=windows GOARCH=amd64|arm64 go build` rc=0 via stdlib `LockFileEx` + `noFollowFlag` shims; `os.OpenFile` maps `FILE_FLAG_OPEN_REPARSE_POINT` from the high flag bits, and the fstat regular-file check rejects symlink handles; no Windows binary executed. shortcut: Windows shim cannot inspect `Nlink`, so the hardlink read check is Unix-only; upgrade: query `GetFileInformationByHandle`)
 
 ## E — Infrastructure / global
 
