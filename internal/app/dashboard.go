@@ -1248,6 +1248,7 @@ func startDashboardWithMCP(ctx context.Context, port string) {
 		addr := ln.Addr().String()
 		mcpDashboardAddr.Store(addr)
 		emitMetric(metric{Seq: 1, PID: os.Getpid(), Decision: "passthrough", Reason: "shadow", Passthrough: true, ListenAddr: addr})
+		go maybeOpenDashboard(addr)
 		go func() {
 			if err := serveDashboardContext(ctx, ln); err != nil && err != http.ErrServerClosed {
 				fmt.Fprintln(os.Stderr, "dashboard:", err)

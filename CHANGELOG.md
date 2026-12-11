@@ -1,5 +1,11 @@
 # Changelog
 
+## fix12 (2026-12-11) - unreleased (M1 approval pending)
+
+- Dashboard companion opens the live dashboard once per owner: the MCP process that wins the 0600 claim file under the user cache dir calls the platform opener, and other MCP processes leave the existing tab alone. Set `WALSY_SYSTEM1_NO_DASHBOARD_OPEN=1` to opt out. Regressions in `internal/app/dashboard_open_test.go` and `internal/app/dashboard_open_e2e_test.go`.
+- Fresh local build digest `355795a888bd767c6207789b5c7bbe0688b85bf566ec1b51a23674f62e49af5a` (size `14241122`, `pclntab:11439`, gitoid `gitoid:blob:sha1:1d633a0aac8e7d5d34d84f0f5587fbf7b1c3d171`); `walsy-system1.digest.json`, `docs/VERIFY.md`, finalgate K12/K13 claims and relay transcript re-pinned. App test count is 910.
+- Full `scripts/verify.sh` is green with `app test functions: 910`, `ascii clean: 314 files`, `PASS 9/10, skipped: 9` and `EXIT=0`. Live finalgate rerun after the K12 count re-pin scored `CLAIMTEXT 8db225813dc55fb8f66e62b37ded220919f8b26753fb8d808852766cf537e09e closed 24/24`, `AGGREGATE 0.8567 mean over 24 closed claims, min 0.8066, open 0` / `VERDICT COMPLETE 24/24`, captured verbatim in `scripts/finalgate/evidence/FINALGATE-CURRENT.txt`. Stage 9 remains SKIP: M1 approval pending.
+
 ## fix11 R1 (2026-12-06) - unreleased (M1 approval pending)
 
 - Six MEDIUM R1 audit findings closed: keyless validated `WALSY_SO_ENDPOINT` overrides with no key on non-default endpoints, `routed_model` accepted by the strict SO decoder, `O_NOFOLLOW` on fixed relay harness paths, timeout FD cleanup in `oldContentOnDisk`, correct local-build artifact wording plus threat model/STRIDE/OWASP/CWE mapping. Report: `scripts/finalgate/evidence/FIX11-R1-REPORT.md`.
