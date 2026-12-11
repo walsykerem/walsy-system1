@@ -2,6 +2,8 @@
 
 Bu rapor grepika, embedding, rerank ve System One zinciriyle üretildi. Kaynak kodu değiştirmez.
 
+Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar o denetim anındaki ağaca aittir. Güncel değerler `walsy-system1.digest.json`, `scripts/finalgate/evidence/K12.txt` ve `scripts/finalgate/evidence/FINALGATE-CURRENT.txt` dosyalarındadır.
+
 ## Yöntem
 
 - grepika ile 312 dosya indekslendi. 58 üretim Go dosyasının sembol haritası çıkarıldı.
