@@ -1,0 +1,1 @@
+../../tests/testdata/internal/app/mcp_instance_e2e_test.go

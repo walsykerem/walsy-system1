@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -128,29 +129,39 @@ func releaseDashboardClaim(path, addr string) {
 }
 
 func claimDashboard(path, addr string) bool {
+	_, ok, err := claimOwner(path, dashboardClaim{PID: os.Getpid(), Addr: addr, ClaimedAt: time.Now().Unix()}, func(prev dashboardClaim) bool {
+		return processAlive(prev.PID) && dashboardReachable(prev.Addr)
+	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "dashboard: auto-open skipped:", err)
+		return false
+	}
+	return ok
+}
+
+// claimOwner writes a claim only when no live owner holds path. The live test
+// belongs to the caller: a dashboard claim needs a reachable tab, an instance
+// claim only needs a live PID.
+func claimOwner(path string, claim dashboardClaim, live func(dashboardClaim) bool) (dashboardClaim, bool, error) {
 	for attempt := 0; attempt < 3; attempt++ {
 		if b, err := os.ReadFile(path); err == nil {
 			var prev dashboardClaim
-			if json.Unmarshal(b, &prev) == nil && processAlive(prev.PID) && dashboardReachable(prev.Addr) {
-				return false
+			if json.Unmarshal(b, &prev) == nil && live(prev) {
+				return prev, false, nil
 			}
 			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-				fmt.Fprintln(os.Stderr, "dashboard: auto-open skipped:", err)
-				return false
+				return dashboardClaim{}, false, err
 			}
 		} else if !os.IsNotExist(err) {
-			fmt.Fprintln(os.Stderr, "dashboard: auto-open skipped:", err)
-			return false
+			return dashboardClaim{}, false, err
 		}
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if os.IsExist(err) {
 			continue
 		}
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "dashboard: auto-open skipped:", err)
-			return false
+			return dashboardClaim{}, false, err
 		}
-		claim := dashboardClaim{PID: os.Getpid(), Addr: addr, ClaimedAt: time.Now().Unix()}
 		b, err := json.Marshal(claim)
 		if err == nil {
 			_, err = f.Write(b)
@@ -163,12 +174,50 @@ func claimDashboard(path, addr string) bool {
 		}
 		if err != nil {
 			_ = os.Remove(path)
-			fmt.Fprintln(os.Stderr, "dashboard: auto-open skipped:", err)
-			return false
+			return dashboardClaim{}, false, err
 		}
-		return true
+		return claim, true, nil
 	}
-	return false
+	return dashboardClaim{}, false, nil
+}
+
+var errMCPInstanceLive = errors.New("another walsy-system1 MCP process is running")
+
+func mcpInstanceClaimPath() (string, error) {
+	path, err := dashboardClaimPath()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(filepath.Dir(path), "instance.json"), nil
+}
+
+func claimMCPInstance() (dashboardClaim, string, error) {
+	path, err := mcpInstanceClaimPath()
+	if err != nil {
+		return dashboardClaim{}, "", err
+	}
+	claim, ok, err := claimOwner(path, dashboardClaim{PID: os.Getpid(), ClaimedAt: time.Now().Unix()}, func(prev dashboardClaim) bool {
+		return prev.PID > 0 && processAlive(prev.PID)
+	})
+	if err != nil {
+		return dashboardClaim{}, path, err
+	}
+	if !ok {
+		return claim, path, fmt.Errorf("%w (pid %d)", errMCPInstanceLive, claim.PID)
+	}
+	return claim, path, nil
+}
+
+func releaseMCPInstance(path string, claim dashboardClaim) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var cur dashboardClaim
+	if json.Unmarshal(b, &cur) != nil || cur.PID != claim.PID {
+		return
+	}
+	_ = os.Remove(path)
 }
 
 func dashboardReachable(addr string) bool {

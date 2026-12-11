@@ -106,4 +106,5 @@ func TestDashboardAutoOpenE2E(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	t.Run("mcp single instance and log clear", checkMCPInstanceSingleOwnerAndLogClear)
 }
