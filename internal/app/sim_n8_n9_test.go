@@ -165,15 +165,16 @@ func n89Has(m map[string]any, names ...string) bool {
 
 func n89QuietMetrics(t *testing.T) {
 	t.Helper()
-	old := metricOut
-	metricOut = io.Discard
-	t.Cleanup(func() { metricOut = old })
+	captureMetricOut(t, io.Discard)
 }
 
 func n89RunBinary(t *testing.T, home, mode string) (int, string) {
 	t.Helper()
 	bin := w33_Build(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// 30s, not 5s: the point is "exits on its own instead of hanging", and a
+	// fresh ad-hoc-signed binary on a loaded -race machine can take seconds to
+	// launch. A hang still fails this bound.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	env := []string{"HOME=" + home}
 	for _, kv := range os.Environ() {
@@ -191,7 +192,7 @@ func n89RunBinary(t *testing.T, home, mode string) (int, string) {
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err := cmd.Run()
 	if ctx.Err() != nil {
-		t.Fatalf("binary did not exit within 5s (mode %q)", mode)
+		t.Fatalf("binary did not exit within 30s (mode %q)", mode)
 	}
 	if err == nil {
 		return 0, out.String()

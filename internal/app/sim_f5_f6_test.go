@@ -318,6 +318,23 @@ func w03_audit(home string) string {
 	return string(data)
 }
 
+// Advisory SO work runs after the HTTP reply is flushed, so a test reading the
+// stub immediately can see an incomplete POST count under a loaded race run.
+func w03_waitSOPosts(t *testing.T, s *w03_SOStub, want int) ([]w03_SOPost, int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		posts, inFlight := s.snapshot()
+		if len(posts) >= want {
+			return posts, inFlight
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("SO POST count = %d, want %d", len(posts), want)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func w03_receiptLines(t *testing.T, home string) []string {
 	t.Helper()
 	path := filepath.Join(home, ".walsy-system1", "receipt.chain")
@@ -360,7 +377,7 @@ func TestSimF5(t *testing.T) {
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("first frame: status=%d err=%v", status, err)
 	}
-	posts, _ := stub.snapshot()
+	posts, _ := w03_waitSOPosts(t, stub, 1)
 	if len(posts) != 1 {
 		t.Fatalf("SO POST count = %d, want 1", len(posts))
 	}
@@ -407,7 +424,7 @@ func TestSimF5(t *testing.T) {
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("second frame: status=%d err=%v", status, err)
 	}
-	posts, _ = stub.snapshot()
+	posts, _ = w03_waitSOPosts(t, stub, 2)
 	if len(posts) != 2 {
 		t.Fatalf("SO POST count = %d, want 2", len(posts))
 	}
@@ -580,6 +597,7 @@ func TestSimF6(t *testing.T) {
 		t.Errorf("reply waited %v extra on SO/receipt work (baseline %v, delayed %v), want < 150ms", wait, baseElapsed, nbElapsed)
 	}
 	stub.setDelay(0)
+	routerReset() // drain delayed advisory receipts before the layer0 ledger check
 
 	tools := w03_spawnTools(t, bin, home, stub.srv.URL)
 	reply, err := tools.roundTrip(w03_frame(1, "classify sim receipt one"))

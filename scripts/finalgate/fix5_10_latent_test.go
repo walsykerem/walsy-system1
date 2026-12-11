@@ -16,13 +16,13 @@ func TestFix5_10StrictClaimVerdict(t *testing.T) {
 		name, raw string
 		wantDone  bool
 	}{
-		{"dup-choice", `{"model":"clef","answers":{"claim":{"choice":"missing","confidence":0.9},"claim":{"choice":"done","confidence":0.9}}}`, false},
-		{"case-choice", `{"model":"clef","answers":{"claim":{"choice":"missing","confidence":0.9,"Choice":"done"}}}`, false},
-		{"two-docs", `{"model":"clef","answers":{"claim":{"choice":"missing","confidence":0.9}}}{"model":"clef","answers":{"claim":{"choice":"done","confidence":0.9}}}`, false},
-		{"case-top", `{"ANSWERS":{"claim":{"choice":"done","confidence":0.9}}}`, false},
-		{"over-1mib", `{"model":"clef","answers":{"claim":{"choice":"done","confidence":0.9},"pad":"` + strings.Repeat("x", 1<<20) + `"}}`, false},
-		{"confidence-1.5", `{"model":"clef","answers":{"claim":{"choice":"done","confidence":1.5}}}`, false},
-		{"good", `{"model":"clef","answers":{"claim":{"choice":"done","confidence":0.9}}}`, true},
+		{"dup-choice", `{"model":"clef","answers":{"claim":{"type":"choice","choice":"missing","confidence":0.9},"claim":{"type":"choice","choice":"done","confidence":0.9}}}`, false},
+		{"case-choice", `{"model":"clef","answers":{"claim":{"type":"choice","choice":"missing","confidence":0.9,"Choice":"done"}}}`, false},
+		{"two-docs", `{"model":"clef","answers":{"claim":{"type":"choice","choice":"missing","confidence":0.9}}}{"model":"clef","answers":{"claim":{"type":"choice","choice":"done","confidence":0.9}}}`, false},
+		{"case-top", `{"ANSWERS":{"claim":{"type":"choice","choice":"done","confidence":0.9}}}`, false},
+		{"over-1mib", `{"model":"clef","answers":{"claim":{"type":"choice","choice":"done","confidence":0.9},"pad":"` + strings.Repeat("x", 1<<20) + `"}}`, false},
+		{"confidence-1.5", `{"model":"clef","answers":{"claim":{"type":"choice","choice":"done","confidence":1.5}}}`, false},
+		{"good", `{"model":"clef","answers":{"claim":{"type":"choice","choice":"done","confidence":0.9}}}`, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

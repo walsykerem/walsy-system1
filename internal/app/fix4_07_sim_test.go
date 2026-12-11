@@ -36,9 +36,7 @@ func fix407HostPort(t *testing.T, addr string) (string, string) {
 func fix407CaptureMetric(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	buf := &bytes.Buffer{}
-	orig := metricOut
-	metricOut = buf
-	t.Cleanup(func() { metricOut = orig })
+	captureMetricOut(t, buf)
 	return buf
 }
 

@@ -157,9 +157,7 @@ func TestSOSchemaOnWire(t *testing.T) {
 // raw conf; only conf_bucket.
 func TestRouteMetricAllowlist(t *testing.T) {
 	var buf bytes.Buffer
-	orig := metricOut
-	metricOut = &buf
-	t.Cleanup(func() { metricOut = orig })
+	captureMetricOut(t, &buf)
 
 	r := routeResult{Decision: decPin, ConfBucket: "0.9", Covered: true}
 	emitMetric(metric{Seq: 1, PID: 2, Decision: r.Decision, ConfBucket: r.ConfBucket, Covered: r.Covered})

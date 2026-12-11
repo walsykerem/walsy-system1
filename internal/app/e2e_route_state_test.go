@@ -142,6 +142,27 @@ func TestRtsUntrustedTextScrubbedAtProjection(t *testing.T) {
 	}
 }
 
+// Method and phase arrive from the caller, so credential-shaped text in either
+// must be scrubbed at projection too, not only in the state body.
+func TestRtsMethodAndPhaseScrubbedAtProjection(t *testing.T) {
+	got, err := soStateFromEnvelope(stateEnvelope{
+		State:  "classify this request",
+		Method: "tools/call password=methodsecret",
+		Phase:  "before_model api_key=phasesecret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, leak := range []string{"methodsecret", "phasesecret"} {
+		if strings.Contains(got, leak) {
+			t.Fatalf("projection leaked %q: %s", leak, got)
+		}
+	}
+	if !strings.Contains(got, `"method"`) || !strings.Contains(got, `"phase"`) {
+		t.Fatalf("method or phase key lost: %s", got)
+	}
+}
+
 // TestRtsInvalidSOProbabilities rejects every malformed distribution shape and
 // counts rejected vs accepted.
 func TestRtsInvalidSOProbabilities(t *testing.T) {

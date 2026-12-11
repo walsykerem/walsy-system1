@@ -258,9 +258,7 @@ func TestSimFA11(t *testing.T) {
 		p := &w30_probe{}
 		p.install(t)
 		var metricBuf bytes.Buffer
-		oldMetric := metricOut
-		metricOut = &metricBuf
-		t.Cleanup(func() { metricOut = oldMetric })
+		captureMetricOut(t, &metricBuf)
 		var slogBuf bytes.Buffer
 		oldLog := slog.Default()
 		slog.SetDefault(slog.New(slog.NewJSONHandler(&slogBuf, nil)))

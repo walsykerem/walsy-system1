@@ -62,9 +62,7 @@ func w24_Hermetic(t *testing.T) string {
 	t.Setenv("EVREN_API_KEY", "w24-local-dummy-key")
 	routerReset()
 	t.Cleanup(routerReset)
-	oldMetric := metricOut
-	metricOut = io.Discard
-	t.Cleanup(func() { metricOut = oldMetric })
+	captureMetricOut(t, io.Discard)
 	return home
 }
 

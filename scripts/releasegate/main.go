@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -70,8 +71,96 @@ func redactKey(s string) string {
 			continue
 		}
 		s = strings.ReplaceAll(s, k, "[REDACTED]")
+		// A key echoed back through %q or a JSON body carries escapes the raw
+		// spelling does not, so redact those forms too.
+		if q := strconv.Quote(k); len(q) > 2 {
+			s = strings.ReplaceAll(s, q[1:len(q)-1], "[REDACTED]")
+		}
+		s = strings.ReplaceAll(s, base64.StdEncoding.EncodeToString([]byte(k)), "[REDACTED]")
+		s = strings.ReplaceAll(s, base64.RawStdEncoding.EncodeToString([]byte(k)), "[REDACTED]")
+		s = strings.ReplaceAll(s, base64.URLEncoding.EncodeToString([]byte(k)), "[REDACTED]")
+		s = strings.ReplaceAll(s, base64.RawURLEncoding.EncodeToString([]byte(k)), "[REDACTED]")
+		// A key echoed through JSON can spell each character as \uXXXX (or
+		// escape / as \/), so a raw ReplaceAll misses it. Match each key
+		// character as its raw or escaped spelling.
+		s = redactKeyEcho(s, k)
+		// A key split by arbitrary whitespace (line-wrapped echo) still leaks the live credential.
+		s = redactBrokenKey(s, k)
 	}
 	return s
+}
+
+// redactBrokenKey removes k from s even when whitespace is interleaved between
+// its characters (a line-wrapped or indented echo). It is O(n*m) on strings
+// this size and never matches ordinary text: the compaction must equal k.
+// redactKeyEcho removes k from s when a JSON encoder spelled its characters
+// with \uXXXX escapes (or escaped a slash as \/). Each key character may be
+// raw or escaped, so mixed echoes are covered without over-matching pixels of
+// ordinary text: the full key pattern must match in order.
+func redactKeyEcho(s, k string) string {
+	if k == "" {
+		return s
+	}
+	var b strings.Builder
+	b.WriteString("(?i)")
+	for _, r := range k {
+		lit := regexp.QuoteMeta(string(r))
+		esc := fmt.Sprintf("\\\\u%04x", r)
+		if r == '/' {
+			b.WriteString("(?:" + lit + "|" + esc + "|\\\\/)")
+		} else {
+			b.WriteString("(?:" + lit + "|" + esc + ")")
+		}
+	}
+	re, err := regexp.Compile(b.String())
+	if err != nil {
+		return s
+	}
+	return re.ReplaceAllString(s, "[REDACTED]")
+}
+
+func redactBrokenKey(s, k string) string {
+	if len(k) == 0 {
+		return s
+	}
+	isWS := func(c byte) bool { return c == ' ' || c == '\n' || c == '\r' || c == '\t' }
+	for {
+		found := -1
+		for i := 0; i < len(s) && found < 0; i++ {
+			j, m := i, 0
+			for j < len(s) && m < len(k) {
+				if isWS(s[j]) {
+					j++
+					continue
+				}
+				if s[j] != k[m] {
+					break
+				}
+				j++
+				m++
+			}
+			if m == len(k) {
+				found = i
+				_ = j
+				// span is [i, end) where end re-walks to the same match
+				end := i
+				mm := 0
+				for end < len(s) && mm < len(k) {
+					if isWS(s[end]) {
+						end++
+						continue
+					}
+					end++
+					mm++
+				}
+				s = s[:i] + "[REDACTED]" + s[end:]
+				break
+			}
+		}
+		if found < 0 {
+			return s
+		}
+	}
 }
 
 // State quotes recorded local evidence verbatim; it never re-runs or asserts a
@@ -307,7 +396,7 @@ func testShape(rel, body, test string) error {
 	if !regexp.MustCompile(`(?m)^=== RUN\s+` + regexp.QuoteMeta(test) + `\s*$`).MatchString(body) {
 		return fmt.Errorf("evidence %s lacks the %s run line", rel, test)
 	}
-	if !strings.Contains(body, "--- PASS: "+test) {
+	if !regexp.MustCompile(`(?m)^--- PASS:\s+` + regexp.QuoteMeta(test) + `\s*(\(|$)`).MatchString(body) {
 		return fmt.Errorf("evidence %s lacks the %s PASS line", rel, test)
 	}
 	if !recordedOK.MatchString(body) {

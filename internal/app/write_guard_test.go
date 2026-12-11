@@ -525,17 +525,103 @@ func TestWriteGuardOnlyReadsLicense(t *testing.T) {
 	}
 }
 
+// Git refs and directories are not files a read can license. A branch name,
+// HEAD, `.` and a wholesale clean or reset must fail closed even when a read
+// named the same text; an explicit path after `--` stays writable.
+func TestWriteGuardGitOperandsCannotBorrowReadLicence(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	target := filepath.Join(dir, "file.txt")
+	head := filepath.Join(dir, "HEAD")
+	for _, p := range []string{target, head} {
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(path string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"path": path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	runArgs := func(cmd string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for _, cmd := range []string{
+		"git checkout -- .",
+		"git restore .",
+		"git clean -fd .",
+		"git reset --hard HEAD",
+		"git -C . clean -ffdx",
+		"git -c core.bare=false reset --hard HEAD",
+		"git --git-dir=.git checkout -- .",
+		"git archive --output=/tmp/pwn.tar HEAD",
+		"git switch -c pwn",
+		"git worktree add /tmp/pwn-wt main",
+		"git submodule add https://example.invalid/r.git /tmp/pwn-sub",
+		"git init /tmp/pwn-init",
+		"git update-index --add /tmp/pwn-index",
+		"git checkout-index --prefix=/tmp/pwn-prefix/ -a",
+		"git sparse-checkout set /tmp/pwn-sparse",
+	} {
+		g := &writeGuard{}
+		g.check("read_file", read("."))
+		g.check("read_file", read(target))
+		g.check("read_file", read(head))
+		if _, blocked := g.check("run_command", runArgs(cmd)); !blocked {
+			t.Errorf("%q: git ref or directory write was not blocked", cmd)
+		}
+	}
+	// clone writes hidden paths through these options; reading those paths
+	// must not license a clone whose actual destination is not named.
+	for _, cmd := range []string{
+		"git clone --separate-git-dir=/tmp/pwn-git https://example.invalid/r.git /tmp/pwn-clone",
+		"git clone --template=/tmp/pwn-git https://example.invalid/r.git /tmp/pwn-clone",
+		"git clone --template /tmp/pwn-git https://example.invalid/r.git /tmp/pwn-clone",
+	} {
+		g := &writeGuard{}
+		g.check("read_file", read("/tmp/pwn-git"))
+		g.check("read_file", read("/tmp/pwn-clone"))
+		if _, blocked := g.check("run_command", runArgs(cmd)); !blocked {
+			t.Errorf("%q: clone hidden writer was not blocked", cmd)
+		}
+	}
+	licensed := &writeGuard{}
+	licensed.check("read_file", read(target))
+	if _, blocked := licensed.check("run_command", runArgs("git checkout -- "+target)); blocked {
+		t.Fatal("git checkout of a read file was blocked")
+	}
+	if _, blocked := licensed.check("run_command", runArgs("git -C . status --short")); blocked {
+		t.Fatal("read-only git with a global option was blocked")
+	}
+	// clone options can write outside the named destination; those paths are
+	// not licenseable by reading the destination or the option value.
+	for _, cmd := range []string{
+		"git clone --separate-git-dir=/tmp/evil https://example.invalid/repo.git /tmp/pwn",
+		"git clone --separate-git-dir /tmp/evil https://example.invalid/repo.git /tmp/pwn",
+		"git clone --template=/tmp/evil https://example.invalid/repo.git /tmp/pwn",
+		"git clone --template /tmp/evil https://example.invalid/repo.git /tmp/pwn",
+	} {
+		guard := &writeGuard{}
+		guard.check("read_file", read("/tmp/pwn"))
+		guard.check("read_file", read("/tmp/evil"))
+		if _, blocked := guard.check("run_command", runArgs(cmd)); !blocked {
+			t.Errorf("%q: hidden clone writer was not blocked", cmd)
+		}
+	}
+}
+
 // Shell writes without a redirect are still writes; only destinations count,
 // so reading the copy source is not enough.
 func TestWriteGuardJudgesCommandDestinations(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "src.txt")
 	dest := filepath.Join(dir, "dest.txt")
-	cmd, err := json.Marshal(map[string]string{"command": "cp " + src + " " + dest})
-	if err != nil {
-		t.Fatal(err)
-	}
-	args := json.RawMessage(cmd)
 	g := &writeGuard{}
 	read := func(path string) json.RawMessage {
 		b, err := json.Marshal(map[string]string{"path": path})
@@ -544,15 +630,95 @@ func TestWriteGuardJudgesCommandDestinations(t *testing.T) {
 		}
 		return b
 	}
-	g.check("read_file", read(src))
-	if reason, blocked := g.check("run_command", args); !blocked || !strings.Contains(reason, "never touched") {
-		t.Fatalf("copy dest: blocked=%v reason=%q", blocked, reason)
+	runArgs := func(cmd string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	wrappers := []string{
+		"cp " + src + " " + dest,
+		"FOO=bar cp " + src + " " + dest,
+		"sudo -u user FOO=bar cp " + src + " " + dest,
+		"env -i FOO=bar cp " + src + " " + dest,
+		"env -- FOO=bar cp " + src + " " + dest,
+		"nice -n 1 FOO=bar cp " + src + " " + dest,
+	}
+	for _, cmd := range wrappers {
+		reason, blocked := g.check("run_command", runArgs(cmd))
+		if !blocked || !strings.Contains(reason, "never touched") {
+			t.Fatalf("%q: blocked=%v reason=%q", cmd, blocked, reason)
+		}
 	}
 	licensed := &writeGuard{}
 	licensed.check("read_file", read(src))
 	licensed.check("read_file", read(dest))
-	if _, blocked := licensed.check("run_command", args); blocked {
-		t.Fatal("copy to a read dest was blocked")
+	for _, cmd := range wrappers {
+		if _, blocked := licensed.check("run_command", runArgs(cmd)); blocked {
+			t.Fatalf("%q: copy to a read dest was blocked", cmd)
+		}
+	}
+}
+
+// A writer hidden after a shell separator, inside a group or behind a
+// no-output wrapper is still a write. Each case names a path the guard has
+// never read, so the verdict must be a block.
+func TestWriteGuardShellSeparatorsAndWriterWrappers(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "out.txt")
+	cases := []string{
+		"ls; tee " + target,
+		"ls ; tee " + target,
+		"true && tee " + target,
+		"true || tee " + target,
+		"echo hi\ntee " + target,
+		"echo hi\ntee  " + target,
+		"echo hi\rtee " + target,
+		"( tee " + target + " )",
+		"{ tee " + target + " ; }",
+		"! tee " + target,
+		"timeout 5 tee " + target,
+		"nohup tee " + target,
+		"exec tee " + target,
+		"stdbuf -o0 tee " + target,
+		"sort -o " + target + " in.txt",
+		"sort --output=" + target + " in.txt",
+		"chmod 600 " + target,
+		"chown user " + target,
+		"link in.txt " + target,
+		"patch " + target + " < in.diff",
+	}
+	for _, cmd := range cases {
+		g := &writeGuard{}
+		b, err := json.Marshal(map[string]string{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, blocked := g.check("run_command", b); !blocked {
+			t.Errorf("%q: write was not blocked", cmd)
+		}
+	}
+}
+
+// A writer whose target is decided at run time cannot be licensed by reading
+// a path guessed from the command text, so the guard fails closed.
+func TestWriteGuardRuntimeChosenWriterTargetsFailClosed(t *testing.T) {
+	cases := []string{
+		"find /tmp -name z -exec tee {} ;",
+		"find /tmp -name z -delete",
+		"ruby -i -pe '' /tmp/x",
+		"perl -i -pe 's/a/b/' /tmp/x",
+		"patch -p1 < in.diff",
+		"php -r 'file_put_contents(\"/tmp/x\",\"y\");'",
+		"awk -f /tmp/script.awk /tmp/x",
+		"gawk -f /tmp/script.awk /tmp/x",
+	}
+	for _, cmd := range cases {
+		targets, ok := shellWriteTargets(cmd)
+		if ok {
+			t.Errorf("%q: expected fail-closed, got targets %v", cmd, targets)
+		}
 	}
 }
 
@@ -584,6 +750,8 @@ func TestWriteGuardDirectoryDestinationCannotLicenseChild(t *testing.T) {
 	for _, cmd := range []string{
 		"cp " + src + " " + destDir,
 		"cp -t " + destDir + " " + src,
+		"cp -avt " + destDir + " " + src,
+		"install -ct" + destDir + " " + src,
 		"mv " + src + " " + destDir,
 		"install " + src + " " + destDir,
 	} {
@@ -743,6 +911,401 @@ func TestWriteGuardTargetDirectoryOption(t *testing.T) {
 		licensed.check("read_file", json.RawMessage(readDest))
 		if reason, blocked := licensed.check("run_command", json.RawMessage(args)); blocked {
 			t.Fatalf("target-directory write to read dest blocked (%s): %s", body, reason)
+		}
+	}
+}
+
+// Wrapper options that take a value must not swallow the command name: the
+// directory they name is not the command, so destinations stay judged.
+func TestWriteGuardWrapperValueOptionsKeepCommandName(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.txt")
+	dest := filepath.Join(dir, "dest.txt")
+	runArgs := func(cmd string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for _, cmd := range []string{
+		"env -C " + dir + " cp " + src + " " + dest,
+		"env --chdir=" + dir + " cp " + src + " " + dest,
+		"sudo -R " + dir + " cp " + src + " " + dest,
+		"sudo --chroot=" + dir + " cp " + src + " " + dest,
+	} {
+		g := &writeGuard{}
+		reason, blocked := g.check("run_command", runArgs(cmd))
+		if !blocked || !strings.Contains(reason, "never touched") {
+			t.Fatalf("%q: blocked=%v reason=%q", cmd, blocked, reason)
+		}
+	}
+}
+
+// Commands that create or delete a path write to it, and `mv` also writes its
+// sources because the rename removes them.
+func TestWriteGuardCreateAndDeleteTargets(t *testing.T) {
+	dir := t.TempDir()
+	read := filepath.Join(dir, "read.txt")
+	unread := filepath.Join(dir, "unread.txt")
+	readArgs := func(path string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"path": path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	runArgs := func(cmd string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for _, cmd := range []string{
+		"rm " + unread,
+		"unlink " + unread,
+		"rmdir " + unread,
+		"mkdir " + unread,
+		"touch " + unread,
+		"mkfifo " + unread,
+		"ln -s " + read + " " + unread,
+		"mv " + unread + " " + read,
+	} {
+		g := &writeGuard{}
+		g.check("read_file", readArgs(read))
+		if reason, blocked := g.check("run_command", runArgs(cmd)); !blocked {
+			t.Fatalf("%q: unread target allowed: %q", cmd, reason)
+		}
+	}
+	g := &writeGuard{}
+	g.check("read_file", readArgs(read))
+	if reason, blocked := g.check("run_command", runArgs("rm "+read)); blocked {
+		t.Fatalf("rm of a read path was blocked: %q", reason)
+	}
+}
+
+// A nested shell body expands its own variables at run time, so a read of the
+// literal text must not license the path it really writes.
+func TestWriteGuardNestedShellExpansionFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	literal := "$HOME/unread.txt"
+	readArgs := func(path string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"path": path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	g := &writeGuard{}
+	g.check("read_file", readArgs(literal))
+	args, err := json.Marshal(map[string]string{"command": `sh -c 'printf x > "` + literal + `"'`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reason, blocked := g.check("run_command", args)
+	if !blocked || !strings.Contains(reason, "write with no readable path") {
+		t.Fatalf("nested expansion allowed: blocked=%v reason=%q", blocked, reason)
+	}
+	_ = dir
+}
+
+// Writers that carry their destination as an option or a positional operand
+// are judged on that destination, and a name only the URL carries fails closed.
+func TestWriteGuardJudgesDownloadInPlaceAndRsyncTargets(t *testing.T) {
+	dir := t.TempDir()
+	read := filepath.Join(dir, "read.txt")
+	unread := filepath.Join(dir, "unread.txt")
+	readArgs := func(path string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"path": path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	runArgs := func(cmd string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for _, cmd := range []string{
+		"sed -i s/a/b/ " + unread,
+		"sed -i -e s/a/b/ " + unread,
+		"curl -o " + unread + " https://example.test/x",
+		"curl -sS --output=" + unread + " https://example.test/x",
+		"wget -O " + unread + " https://example.test/x",
+		"RSYNC=x rsync -a " + read + " " + unread,
+		"truncate -s 2 " + unread,
+		"shred -n 1 " + unread,
+		"sed -Ei '' s/a/b/ " + unread,
+		"perl -i -pe s/a/b/ " + unread,
+		"curl -sSo " + unread + " https://example.test/x",
+		"curl -fsSLo " + unread + " https://example.test/x",
+		"curl -c " + unread + " https://example.test/x",
+		"curl -D " + unread + " https://example.test/x",
+		"curl --cookie-jar=" + unread + " https://example.test/x",
+		"curl --trace " + unread + " https://example.test/x",
+		"curl --libcurl " + unread + " https://example.test/x",
+		"truncate -r " + read + " " + unread,
+		"rsync -a -e ssh " + read + " " + unread,
+		"rsync -a --exclude=x --filter=-/x " + read + " " + unread,
+	} {
+		g := &writeGuard{}
+		g.check("read_file", readArgs(read))
+		if reason, blocked := g.check("run_command", runArgs(cmd)); !blocked {
+			t.Fatalf("%q: unread destination allowed: %q", cmd, reason)
+		}
+	}
+	for _, cmd := range []string{
+		"curl -O https://example.test/x",
+		"curl -sO https://example.test/x",
+		"curl -sLO https://example.test/x",
+		"curl -sOJ https://example.test/x",
+		"wget https://example.test/x",
+	} {
+		g := &writeGuard{}
+		g.check("read_file", readArgs(read))
+		reason, blocked := g.check("run_command", runArgs(cmd))
+		if !blocked || !strings.Contains(reason, "write with no readable path") {
+			t.Fatalf("%q: URL-derived name not failed closed: blocked=%v reason=%q", cmd, blocked, reason)
+		}
+	}
+	licensed := &writeGuard{}
+	licensed.check("read_file", readArgs(read))
+	licensed.check("read_file", readArgs(unread))
+	if reason, blocked := licensed.check("run_command", runArgs("sed -i s/a/b/ "+unread)); blocked {
+		t.Fatalf("sed -i on a read file was blocked: %q", reason)
+	}
+	if reason, blocked := licensed.check("run_command", runArgs("truncate -s 2 "+unread)); blocked {
+		t.Fatalf("truncate size option was judged as a path: %q", reason)
+	}
+}
+
+// A sed script may name its write target inside the script, including W,
+// s///w, y///w and e forms. The guard must name the target or fail closed.
+func TestWriteGuardHiddenSedWritesFailClosed(t *testing.T) {
+	dir := t.TempDir()
+	read := filepath.Join(dir, "read.txt")
+	unread := filepath.Join(dir, "unread.txt")
+	readArgs := func(path string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"path": path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	runArgs := func(cmd string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for _, cmd := range []string{
+		"sed -i -e 'W " + unread + "' " + unread,
+		"sed -i -e 'w " + unread + "' " + unread,
+		"sed -i -e 's/a/b/W " + unread + "' " + unread,
+		"sed -i -e 's/a/b/w " + unread + "' " + unread,
+		"sed -i -e 'y/a/b/w " + unread + "' " + unread,
+		"sed -i -e 'e touch " + unread + "' " + unread,
+		"sed -i -e 's/a/b/e touch " + unread + "' " + unread,
+	} {
+		g := &writeGuard{}
+		g.check("read_file", readArgs(read))
+		reason, blocked := g.check("run_command", runArgs(cmd))
+		if !blocked || (!strings.Contains(reason, "write with no readable path") && !strings.Contains(reason, "write to a path this session never touched")) {
+			t.Fatalf("%q: hidden sed write not failed closed: blocked=%v reason=%q", cmd, blocked, reason)
+		}
+	}
+	licensed := &writeGuard{}
+	licensed.check("read_file", readArgs(unread))
+	if reason, blocked := licensed.check("run_command", runArgs("sed -i -e 'w "+unread+"' "+unread)); blocked {
+		t.Fatalf("licensed hidden sed write blocked: %q", reason)
+	}
+}
+
+// Archives, extractors and certificate writers name their destination, and an
+// extraction whose member names live inside the archive fails closed.
+func TestWriteGuardJudgesArchiveAndCertificateWriters(t *testing.T) {
+	dir := t.TempDir()
+	read := filepath.Join(dir, "read.txt")
+	unread := filepath.Join(dir, "unread.txt")
+	readArgs := func(path string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"path": path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	runArgs := func(cmd string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for _, cmd := range []string{
+		"tar -cf " + unread + " " + read,
+		"tar --create --file=" + unread + " " + read,
+		"tar -czf" + unread + " " + read,
+		"tar -rf " + unread + " " + read,
+		"unzip " + read + " -d " + dir,
+		"unzip " + read,
+		"openssl req -new -key " + read + " -out " + unread,
+		"openssl genrsa -out=" + unread + " 2048",
+		"rsync -a --remove-source-files " + unread + " " + dir,
+		"sed -ne 'w " + unread + "' " + read,
+		"sed -nf scripts.sed " + read,
+		"curl --output-dir " + dir + " -o unread.txt https://example.test/x",
+		"curl -o unread.txt --output-dir=" + dir + " https://example.test/x",
+		"sed -i.bak s/a/b/ " + read,
+	} {
+		g := &writeGuard{}
+		g.check("read_file", readArgs(read))
+		if reason, blocked := g.check("run_command", runArgs(cmd)); !blocked {
+			t.Fatalf("%q: unread destination allowed: %q", cmd, reason)
+		}
+	}
+	for _, cmd := range []string{
+		"tar -tf " + read,
+		"tar --list --file=" + read,
+		"unzip -l " + read,
+		"unzip -t " + read,
+		"openssl x509 -in " + read + " -noout",
+		"rsync -a " + read + " " + read,
+	} {
+		g := &writeGuard{}
+		g.check("read_file", readArgs(read))
+		if reason, blocked := g.check("run_command", runArgs(cmd)); blocked {
+			t.Fatalf("%q: read-only command blocked: %q", cmd, reason)
+		}
+	}
+}
+
+// Above-LOW audit findings: each command hides an unlicensed destination from
+// the path parser. All must fail closed after reading only the named source.
+func TestWriteGuardAboveLowBypassesFailClosed(t *testing.T) {
+	dir := t.TempDir()
+	read := filepath.Join(dir, "read.txt")
+	unread := filepath.Join(dir, "unread.txt")
+	if err := os.WriteFile(read, []byte("seed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	readArgs := func(path string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"path": path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	runArgs := func(cmd string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	block := func(name, licensePath, cmd string) {
+		t.Helper()
+		g := &writeGuard{}
+		g.check("read_file", readArgs(licensePath))
+		if reason, blocked := g.check("run_command", runArgs(cmd)); !blocked {
+			t.Errorf("%s: unread destination allowed: %q", name, reason)
+		}
+	}
+	allow := func(name, licensePath, cmd string) {
+		t.Helper()
+		g := &writeGuard{}
+		g.check("read_file", readArgs(licensePath))
+		if reason, blocked := g.check("run_command", runArgs(cmd)); blocked {
+			t.Errorf("%s: licensed destination blocked: %q", name, reason)
+		}
+	}
+
+	// A symlink component resolved before .. makes the cleaned license key
+	// point at a different file than the path actually read.
+	mnt := filepath.Join(dir, "wp-mnt")
+	if err := os.Mkdir(mnt, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "target")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(mnt, "walsy-maintenance")); err != nil {
+		t.Fatal(err)
+	}
+	zsh := filepath.Join(mnt, ".zshrc")
+	if err := os.WriteFile(zsh, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	block("license symlink dotdot", mnt+"/walsy-maintenance/../.zshrc", "sed -i s/a/b/ "+zsh)
+
+	urlLicense, err := absoluteRawPath(normalizedPath("https://example.test/repo.git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	block("git clone option operand", urlLicense, "git clone -b main https://example.test/repo.git "+unread)
+	block("git clone url operand", urlLicense, "git clone https://example.test/repo.git "+unread)
+	block("wget directory prefix", "unread.txt", "wget -O unread.txt --directory-prefix="+dir+" https://example.test/x")
+	block("sed backup suffix", read, "sed -i.bak s/a/b/ "+read)
+	block("timeout kill-after", read, "timeout -k 1s 2s tee "+unread)
+	block("chmod reference", read, "chmod --reference "+read+" "+unread)
+
+	allow("git clone licensed dest", read, "git clone -b main https://example.test/repo.git "+read)
+	allow("wget licensed prefix", read, "wget --directory-prefix="+dir+" -O read.txt https://example.test/x")
+	allow("chmod reference licensed", read, "chmod --reference="+read+" "+read)
+}
+
+// Options that derive a path from an option value, create a backup or change
+// the working directory must not be invisible to the licence check.
+func TestWriteGuardDerivedWritesFailClosed(t *testing.T) {
+	dir := t.TempDir()
+	read := filepath.Join(dir, "read.txt")
+	dest := filepath.Join(dir, "dest")
+	unread := filepath.Join(dir, "unread.txt")
+	if err := os.Mkdir(dest, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(read, []byte("seed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	readArgs := func(path string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"path": path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	runArgs := func(cmd string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	cases := []struct {
+		name     string
+		cmd      string
+		licenses []string
+	}{
+		{"cp parents", "cp --parents " + read + " " + unread, []string{read, unread}},
+		{"mv target directory source", "mv -t " + dest + " " + unread, []string{dest}},
+		{"mv backup", "mv --backup " + read + " " + read, []string{read}},
+		{"install -C", "install -C " + read + " " + unread, []string{read, unread}},
+		{"install -D", "install -D " + read + " " + unread, []string{read, unread}},
+		{"unzip -d list mode", "unzip -d " + unread + " -l " + read, []string{read, unread}},
+		{"git -C checkout", "git -C " + read + " checkout -- " + read, []string{read}},
+	}
+	for _, tc := range cases {
+		g := &writeGuard{}
+		for _, path := range tc.licenses {
+			g.check("read_file", readArgs(path))
+		}
+		if reason, blocked := g.check("run_command", runArgs(tc.cmd)); !blocked {
+			t.Errorf("%s: derived write allowed: %q", tc.name, reason)
 		}
 	}
 }

@@ -50,17 +50,17 @@ type routerBreaker struct {
 }
 
 type routerPolicy struct {
-	init             bool
-	budgetMax        int
-	budgetLeft       int
-	budgetRefills    int
-	latencyRing      int
-	latencyThreshold time.Duration
-	deny             map[string]bool
-	mirror           string
-	threshold        int
-	cooldown         time.Duration
-	breakers         map[string]routerBreaker
+	init              bool
+	budgetMax         int
+	budgetLeft        int
+	budgetRefillTimes []time.Time
+	latencyRing       int
+	latencyThreshold  time.Duration
+	deny              map[string]bool
+	mirror            string
+	threshold         int
+	cooldown          time.Duration
+	breakers          map[string]routerBreaker
 }
 
 var (
@@ -155,20 +155,33 @@ func routerBudgetSpend() (left, max int, spent bool) {
 	return routerState.budgetLeft, routerState.budgetMax, true
 }
 
-// routerMaxRefills bounds new-session refills so looping initialize cannot make the throttle unbounded.
-const routerMaxRefills = 8
+// Refills are bounded per sliding window so looping initialize cannot make the
+// throttle unbounded, while a real burst of new sessions still gets budgets.
+const (
+	routerMaxRefills   = 8
+	routerRefillWindow = time.Minute
+)
 
 // routerBudgetReset refills the budget at its documented boundary: a new MCP
-// session (initialize) or process start. Refills are bounded by routerMaxRefills;
-// past that the budget stays spent.
+// session (initialize) or process start. Only the last routerRefillWindow of
+// refills counts; past routerMaxRefills in that window the budget stays spent.
 func routerBudgetReset() {
 	routerMu.Lock()
 	defer routerMu.Unlock()
 	routerInitLocked()
-	if routerState.budgetRefills >= routerMaxRefills {
+	now := time.Now()
+	cutoff := now.Add(-routerRefillWindow)
+	recent := routerState.budgetRefillTimes[:0]
+	for _, at := range routerState.budgetRefillTimes {
+		if at.After(cutoff) {
+			recent = append(recent, at)
+		}
+	}
+	if len(recent) >= routerMaxRefills {
+		routerState.budgetRefillTimes = recent
 		return
 	}
-	routerState.budgetRefills++
+	routerState.budgetRefillTimes = append(recent, now)
 	routerState.budgetLeft = routerState.budgetMax
 }
 

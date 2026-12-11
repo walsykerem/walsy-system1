@@ -52,9 +52,9 @@ func gapRelaySubprocess(t *testing.T, testName, envKey string, timeout time.Dura
 		shipped := filepath.Join(root, "walsy-system1")
 		if _, err := os.Stat(shipped); err != nil {
 			shipped = filepath.Join(t.TempDir(), "walsy-system1")
-			build := exec.Command("go", "build", "-trimpath", "-o", shipped, "./cmd/walsy-system1")
+			build := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-o", shipped, "./cmd/walsy-system1")
 			build.Dir = root
-			build.Env = append(os.Environ(), "CGO_ENABLED=0")
+			build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=")
 			if out, err := build.CombinedOutput(); err != nil {
 				t.Fatalf("build relay56 shipped binary: %v\n%s", err, out)
 			}

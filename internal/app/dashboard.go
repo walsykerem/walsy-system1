@@ -94,10 +94,17 @@ func providerView() (providersResponse, error) {
 		if list == nil {
 			list = []string{}
 		}
-		count := keyCount(p.Name)
+		count, err := keyCountErr(p.Name)
+		if err != nil {
+			return providersResponse{}, err
+		}
+		slots := make([]int, 0, count)
+		for i := 1; i <= count; i++ {
+			slots = append(slots, i)
+		}
 		out.Providers = append(out.Providers, dashboardProvider{
 			Name: p.Name, Base: p.Base, KeyEnv: p.KeyEnv, Baked: baked,
-			Models: list, KeySet: count > 0, KeyCount: count, KeySlots: keySlots(p.Name),
+			Models: list, KeySet: count > 0, KeyCount: count, KeySlots: slots,
 			DefaultBase: bakedBase(p.Name), CanReset: overrides[p.Name] && bakedBase(p.Name) != "",
 		})
 		if !baked {
@@ -284,11 +291,6 @@ var stateMu sync.Mutex
 // mcpDashboardAddr holds the chosen loopback address for system1_status.
 var mcpDashboardAddr atomic.Value
 
-// unlockedPost lists POST routes the router leaves unlocked. The probe/run
-// routes never write state; /ui/providers/keys takes stateMu itself for its
-// add/remove/clear actions so a 2s key TEST cannot stall every other save.
-// /api/release writes no state either and makes an outbound SO call, so the
-// write lock must not be held across it.
 // retryAfterSeconds reads RFC 7231 delay-seconds or an HTTP-date. The caller
 // clamps the result so a key test never blocks for minutes.
 func retryAfterSeconds(v string, now time.Time) int {
@@ -325,6 +327,11 @@ func keyTestResult(status int) string {
 	}
 }
 
+// unlockedPost lists POST routes the router leaves unlocked. The probe/run
+// routes never write state; /ui/providers/keys takes stateMu itself for its
+// add/remove/clear actions so a 2s key TEST cannot stall every other save.
+// /api/release writes no state either and makes an outbound SO call, so the
+// write lock must not be held across it.
 var unlockedPost = map[string]bool{
 	"/api/keytest":       true,
 	"/api/combo/run":     true,
@@ -655,14 +662,46 @@ func soReleaseComplete() bool {
 	if err != nil || len(raw) > 1<<20 {
 		return false
 	}
-	var out struct {
-		Answers map[string]soAnswer `json:"answers"`
+	if _, err := StrictSOObject(raw, map[string]bool{
+		"model": true, "routed_model": true, "answers": true, "usage": true,
+		"session_id": true, "prompt_cache_key": true, "id": true,
+	}); err != nil {
+		return false
 	}
-	if err := json.Unmarshal(raw, &out); err != nil {
+	var out struct {
+		Model          string              `json:"model"`
+		RoutedModel    string              `json:"routed_model"`
+		Answers        map[string]soAnswer `json:"answers"`
+		Usage          json.RawMessage     `json:"usage"`
+		SessionID      string              `json:"session_id"`
+		PromptCacheKey string              `json:"prompt_cache_key"`
+		ID             string              `json:"id"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&out); err != nil {
 		return false
 	}
 	a, ok := out.Answers["release"]
-	return ok && strings.EqualFold(a.Choice, "complete") && a.Confidence >= 0.8
+	if !ok || a.Type != "choice" || !strings.EqualFold(a.Choice, "complete") || a.Confidence < 0.8 || a.Confidence > 1 {
+		return false
+	}
+	models := []string{out.Model, out.RoutedModel}
+	seen := false
+	for _, got := range models {
+		if got == "" {
+			continue
+		}
+		seen = true
+		last := got
+		if i := strings.LastIndex(got, "/"); i >= 0 {
+			last = got[i+1:]
+		}
+		if last != "clef" {
+			return false
+		}
+	}
+	return seen
 }
 
 // feedbackMutationReject is the single guard for every feedback mutation path.
@@ -727,18 +766,30 @@ func NewDashboardHandler() http.Handler {
 				writeJSON(w, http.StatusOK, map[string]any{"status": 400, "result": "NO MODEL CONFIGURED", "winner": ""})
 				return
 			}
-			stored, keyErr := keyCountErr(req.Provider)
+			keys, keyErr := loadKeys(req.Provider)
 			if keyErr != nil {
 				writeJSON(w, http.StatusOK, map[string]any{"status": 500, "result": "STATE UNAVAILABLE", "winner": ""})
 				return
 			}
-			if stored == 0 {
+			if len(keys) == 0 {
 				writeJSON(w, http.StatusOK, map[string]any{"status": 400, "result": "NO KEY STORED", "winner": ""})
 				return
 			}
 			selected := req.Model
 			if selected == "" {
 				selected = models[req.Provider][0]
+			} else {
+				configured := false
+				for _, m := range models[req.Provider] {
+					if m == selected {
+						configured = true
+						break
+					}
+				}
+				if !configured {
+					writeJSON(w, http.StatusOK, map[string]any{"status": http.StatusNotFound, "result": keyTestResult(http.StatusNotFound), "winner": ""})
+					return
+				}
 			}
 			// Test every stored key for the selected model: the first key the
 			// endpoint accepts wins. A rejected key does not end the test, the
@@ -746,15 +797,6 @@ func NewDashboardHandler() http.Handler {
 			// itself (400/404/422/429/5xx) ends it: another key would not change it.
 			// A 429 is quota, not the credential: back off once, audit it, and
 			// retry the same key before giving up.
-			keys, err := loadKeys(req.Provider)
-			if err != nil || len(keys) == 0 {
-				outcome := http.StatusBadRequest
-				if err != nil {
-					outcome = http.StatusUnauthorized
-				}
-				writeJSON(w, http.StatusOK, map[string]any{"status": outcome, "result": keyTestResult(outcome), "winner": ""})
-				return
-			}
 			view, err := providerView()
 			if err != nil {
 				writeJSON(w, http.StatusOK, map[string]any{"status": 0, "result": keyTestResult(0), "winner": ""})

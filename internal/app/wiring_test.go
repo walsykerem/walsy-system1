@@ -44,13 +44,15 @@ func TestHTTPBodyCap(t *testing.T) {
 // TestHTTPNoSecretLogging verifies the handler emits no payload/token/conf.
 func TestHTTPNoSecretLogging(t *testing.T) {
 	var buf bytes.Buffer
-	orig := metricOut
-	metricOut = &buf
-	defer func() { metricOut = orig }()
+	captureMetricOut(t, &buf)
 	t.Setenv("EVREN_API_KEY", "test-key")
 	frame := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"token":"SECRET-TOKEN","conf":0.95,"cost":918273645,"email":"a@b.com","protocolVersion":"2025-06-18","capabilities":{}}}` + "\n")
 	rec := httptest.NewRecorder()
 	mcpHTTPHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(frame)))
+	// The reply is flushed before advisory work runs, so the handler's
+	// goroutine can still be writing metric lines into buf here. Drain it
+	// first; reading the buffer while it writes is a data race.
+	advisoryWG.Wait()
 	if bytes.Contains(buf.Bytes(), []byte("SECRET-TOKEN")) || bytes.Contains(buf.Bytes(), []byte("a@b.com")) || bytes.Contains(buf.Bytes(), []byte("918273645")) || bytes.Contains(buf.Bytes(), []byte("0.95")) {
 		t.Fatalf("secret leaked in metrics: %q", buf.String())
 	}
@@ -104,9 +106,9 @@ func TestRunStdioUpstreamExitMetric(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("WALSY_SO_MODE", "advisory")
 	var buf bytes.Buffer
-	origOut, origIn, origStdout := metricOut, os.Stdin, os.Stdout
-	metricOut = &buf
-	t.Cleanup(func() { metricOut, os.Stdin, os.Stdout = origOut, origIn, origStdout })
+	captureMetricOut(t, &buf)
+	origIn, origStdout := os.Stdin, os.Stdout
+	t.Cleanup(func() { os.Stdin, os.Stdout = origIn, origStdout })
 
 	inR, inW, err := os.Pipe()
 	if err != nil {

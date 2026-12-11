@@ -659,32 +659,20 @@ func TestRunRejectsBadVerdictSchemaAndModel(t *testing.T) {
 	}
 }
 
-// The transcript files the repo carries must be present and non-empty.
-// checkEvidence stops at the missing FINALGATE-CURRENT.txt before it reaches
-// them, so this test checks those artifacts directly. It does not claim the
-// gate's anchor/shape/freshness checks have run on the shipped files.
-// No current successful finalgate run exists in this environment (live System
-// One key is invalid). The shipped gate must fail closed instead of falling
-// back to round-9 scores; the historical record is not current evidence.
-func TestShippedEvidenceFailsClosedWithoutCurrentRun(t *testing.T) {
+// The transcript files the repo carries must be present, non-empty and current.
+// checkEvidence applies its anchor/shape/freshness checks to the shipped files;
+// this test also pins the historical record so a later run cannot overwrite it.
+func TestShippedEvidencePresentAndCurrent(t *testing.T) {
 	root, err := findRoot()
 	if err != nil {
 		t.Fatalf("repo root not found: %v", err)
-	}
-	// Presence/non-emptiness only: anchor/shape/freshness are exercised by the
-	// live-run test, not by this shipped-artifact check.
-	for _, rel := range evidenceFiles[1:] {
-		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
-		if err != nil || len(strings.TrimSpace(string(raw))) == 0 {
-			t.Fatalf("shipped evidence %s missing or empty: %v", rel, err)
-		}
 	}
 	hist, err := os.ReadFile(filepath.Join(root, filepath.FromSlash("scripts/finalgate/evidence/FINALGATE-R9.txt")))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "evidence missing: "+currentFinalgateEvidence) {
-		t.Fatalf("checkEvidence(root) = %v, want missing current finalgate evidence", err)
+	if err := checkEvidence(root); err != nil {
+		t.Fatalf("checkEvidence(root): %v", err)
 	}
 	after, err := os.ReadFile(filepath.Join(root, filepath.FromSlash("scripts/finalgate/evidence/FINALGATE-R9.txt")))
 	if err != nil {

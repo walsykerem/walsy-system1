@@ -89,7 +89,7 @@ func TestGapScriptMain(t *testing.T) {
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Content-Type": []string{"application/json"}},
-			Body:       io.NopCloser(strings.NewReader(`{"model":"clef","answers":{"claim":{"choice":"done","confidence":0.95}}}`)),
+			Body:       io.NopCloser(strings.NewReader(`{"model":"clef","answers":{"claim":{"type":"choice","choice":"done","confidence":0.95}}}`)),
 		}, nil
 	})
 	out := gapMainStdout(t, func() {
@@ -145,7 +145,7 @@ func TestGapScriptMainKeylessOverrideAccepted(t *testing.T) {
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Content-Type": []string{"application/json"}},
-			Body:       io.NopCloser(strings.NewReader(`{"model":"clef","answers":{"claim":{"choice":"done","confidence":0.95}}}`)),
+			Body:       io.NopCloser(strings.NewReader(`{"model":"clef","answers":{"claim":{"type":"choice","choice":"done","confidence":0.95}}}`)),
 		}, nil
 	})
 	out := gapMainStdout(t, func() {
@@ -174,7 +174,7 @@ func TestGapScriptMainMissingDoesNotInflateAggregate(t *testing.T) {
 		if calls.Add(1) == 1 {
 			choice = "missing"
 		}
-		body := fmt.Sprintf(`{"model":"clef","answers":{"claim":{"choice":%q,"confidence":0.95}}}`, choice)
+		body := fmt.Sprintf(`{"model":"clef","answers":{"claim":{"type":"choice","choice":%q,"confidence":0.95}}}`, choice)
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Content-Type": []string{"application/json"}},
@@ -209,7 +209,7 @@ func TestGapScriptMainThresholdComesFromFlag(t *testing.T) {
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Content-Type": []string{"application/json"}},
-			Body:       io.NopCloser(strings.NewReader(`{"model":"clef","answers":{"claim":{"choice":"done","confidence":0.95}}}`)),
+			Body:       io.NopCloser(strings.NewReader(`{"model":"clef","answers":{"claim":{"type":"choice","choice":"done","confidence":0.95}}}`)),
 		}, nil
 	})
 	code := 0
@@ -239,7 +239,7 @@ func TestGapScriptMainRedactsSOChoiceAtSink(t *testing.T) {
 	for _, conf := range []float64{0.95, 0.5} {
 		c := conf
 		http.DefaultTransport = gapMainRoundTrip(func(*http.Request) (*http.Response, error) {
-			body := fmt.Sprintf(`{"model":"clef","answers":{"claim":{"choice":%q,"confidence":%v}}}`, sentinel, c)
+			body := fmt.Sprintf(`{"model":"clef","answers":{"claim":{"type":"choice","choice":%q,"confidence":%v}}}`, sentinel, c)
 			return &http.Response{
 				StatusCode: http.StatusOK,
 				Header:     http.Header{"Content-Type": []string{"application/json"}},

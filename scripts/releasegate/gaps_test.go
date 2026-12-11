@@ -1,12 +1,14 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -325,4 +327,52 @@ func (f gapTransport) RoundTrip(r *http.Request) (*http.Response, error) { retur
 
 func gapRoundTrip(f func(*http.Request) (*http.Response, error)) http.RoundTripper {
 	return gapTransport(f)
+}
+
+// testShape wants the exact test's PASS line; a test whose name merely starts
+// with the wanted one must not satisfy it.
+func TestTestShapeRequiresExactPassName(t *testing.T) {
+	prefixed := "=== RUN   TestEveryDecisionPointSteers\n--- PASS: TestEveryDecisionPointSteersV2 (0.00s)\nok  \twalsy-system1/internal/app\t0.5s\n"
+	if err := testShape("evidence.txt", prefixed, "TestEveryDecisionPointSteers"); err == nil {
+		t.Fatal("prefixed test name satisfied the PASS line")
+	}
+	exact := "=== RUN   TestEveryDecisionPointSteers\n--- PASS: TestEveryDecisionPointSteers (0.00s)\nok  \twalsy-system1/internal/app\t0.5s\n"
+	if err := testShape("evidence.txt", exact, "TestEveryDecisionPointSteers"); err != nil {
+		t.Fatalf("exact PASS line rejected: %v", err)
+	}
+}
+
+// A key that comes back escaped (quoted or JSON-encoded) is redacted too, so a
+// round-tripped credential does not survive in a gate error.
+func TestGapRedactKeyCoversEscapedForms(t *testing.T) {
+	const sentinel = `rel"ease\key-do-not-echo`
+	t.Setenv("EVREN_API_KEY", sentinel)
+	for _, in := range []string{sentinel, strconv.Quote(sentinel), strings.ReplaceAll(strconv.Quote(sentinel), `\"`, `"`)} {
+		got := redactKey("echo " + in + " done")
+		if strings.Contains(got, sentinel) || strings.Contains(got, strings.ReplaceAll(strconv.Quote(sentinel), `"`, "")) {
+			t.Fatalf("escaped key survived redaction: %q", got)
+		}
+	}
+}
+
+// A key echoed back base64/base64url-encoded must not survive either, since
+// escaped-JSON echoes were only one of the wire forms seen from a mock SO.
+func TestGapRedactKeyCoversBase64Forms(t *testing.T) {
+	const sentinel = "release-base64-key-do-not-echo"
+	t.Setenv("EVREN_API_KEY", sentinel)
+	forms := []string{
+		base64.StdEncoding.EncodeToString([]byte(sentinel)),
+		base64.RawStdEncoding.EncodeToString([]byte(sentinel)),
+		base64.URLEncoding.EncodeToString([]byte(sentinel)),
+		base64.RawURLEncoding.EncodeToString([]byte(sentinel)),
+	}
+	for _, in := range forms {
+		got := redactKey("echo " + in + " done")
+		if strings.Contains(got, in) {
+			t.Fatalf("base64 key form survived redaction: %q", got)
+		}
+		if !strings.Contains(got, "[REDACTED]") {
+			t.Fatalf("base64 key form lacked redaction marker: %q", got)
+		}
+	}
 }

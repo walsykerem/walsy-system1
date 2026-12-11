@@ -82,8 +82,8 @@ func soStateFromEnvelope(e stateEnvelope) (string, error) {
 		evidence[i] = scrubUntrustedField(v)
 	}
 	skel := StateSkeleton{
-		State: state, Method: e.Method, NeedLabel: e.NeedLabel, NoScratch: e.NoScratch,
-		Safe: e.Safe, Reversible: e.Reversible, OptIn: e.OptIn, Phase: e.Phase,
+		State: state, Method: scrubUntrustedField(e.Method), NeedLabel: e.NeedLabel, NoScratch: e.NoScratch,
+		Safe: e.Safe, Reversible: e.Reversible, OptIn: e.OptIn, Phase: scrubUntrustedField(e.Phase),
 		Authority: e.Authority, Calibrated: e.Calibrated, Item: e.Item,
 		Criteria: criteria, Evidence: evidence,
 	}

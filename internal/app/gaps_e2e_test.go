@@ -97,9 +97,7 @@ func gapE2ESetup(t *testing.T, mode string, status int, body string) (string, *g
 	orig := soEndpoint
 	soEndpoint = server.URL
 	t.Cleanup(func() { soEndpoint = orig })
-	oldMetric := metricOut
-	metricOut = io.Discard
-	t.Cleanup(func() { metricOut = oldMetric })
+	captureMetricOut(t, io.Discard)
 	routerReset()
 	t.Cleanup(routerReset) // a refused SO opens the breaker; do not leak it into later tests
 	resetLogs()

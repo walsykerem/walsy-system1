@@ -2,7 +2,7 @@
 
 ## YAPILACAKLAR — tek kontrol listesi (System One onaylı; G = m00559 hayatta kalma; H = m01041 router kullanımı)
 
-> Bu liste planın tamamının özetidir. Uygulamada **hiçbir madde atlanmaz**; her madde aşağıda bir bölümde ayrıntılı. `SKIP` maddeleri bilinçli olarak yapılmaz — geri gelmez.
+> Bu liste tarihsel planın özetidir. `SKIP` maddeleri uygulanmadı ve kapsam dışıdır; güncel durum `docs/VERIFY.md` ve `scripts/verify.sh` içindedir.
 >
 > Tarihsel not: bu plandaki `SYSTEMONE_ROUTE_URL`, `NINE_ROUTER_LOG` ve "config dosyasi yok" ifadeleri tasarim zamanina aittir. Uygulanan kodda (`internal/app/gate.go:56-106`, `internal/app/state.go:666-697`) SO endpoint'i `WALSY_SO_ENDPOINT` / `WALSY_SO_ENDPOINTS` secer; mod `WALSY_SO_MODE` ya da `~/.walsy-system1/config.txt` icindeki `so_mode` ile secilir; audit log `~/.walsy-system1/audit.jsonl` dosyasindadir.
 

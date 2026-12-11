@@ -70,6 +70,12 @@ func w25_env(t *testing.T, mode string) *w25_stub {
 	t.Setenv("EVREN_API_KEY", "sim-w25-only-key")
 	t.Setenv("WALSY_ROUTER_DENY", "")
 	t.Setenv("WALSY_ROUTER_RETRY_BUDGET", "16")
+	// A prior test may pin the prompt digest to a different HOME; clear it so this test's gate key uses its own prompts.
+	promptHashMu.Lock()
+	promptHashStamp = nil
+	promptHashValue = ""
+	promptHashMu.Unlock()
+	invalidatePromptSnapshot()
 	routerReset()
 	t.Cleanup(routerReset)
 	stub := w25_newStub()

@@ -99,6 +99,39 @@ func TestResolveRejectsCommentOnlyCitation(t *testing.T) {
 	}
 }
 
+// A K12 claim that says the transcript digest equals the manifest must fail
+// when the cited transcript still records an older binary.
+func TestResolveRejectsStaleK12Digest(t *testing.T) {
+	dir := t.TempDir()
+	evdir := filepath.Join(dir, "scripts", "finalgate", "evidence")
+	if err := os.MkdirAll(evdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	live := strings.Repeat("b", 64)
+	stale := strings.Repeat("a", 64)
+	manifest := []byte(`{"target":{"file_sha256":"` + live + `"}}`)
+	if err := os.WriteFile(filepath.Join(dir, "walsy-system1.digest.json"), manifest, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	k12 := filepath.Join(evdir, "K12.txt")
+	write := func(digest string) {
+		body := "FINALGATE RUN CURRENT\napp test functions: 886\nlrecon digest: " + digest + "\nPASS 9/10, skipped: 9\nEXIT=0\n"
+		if err := os.WriteFile(k12, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claimText := "lrecon digest equal to walsy-system1.digest.json:1; cited scripts/finalgate/evidence/K12.txt"
+	write(stale)
+	t.Chdir(dir)
+	if err := resolve(claim{"K12", claimText}); err == nil || !strings.Contains(err.Error(), "evidence stale") {
+		t.Fatalf("stale K12 digest error = %v, want evidence stale", err)
+	}
+	write(live)
+	if err := resolve(claim{"K12", claimText}); err != nil {
+		t.Fatalf("matching K12 digest did not resolve: %v", err)
+	}
+}
+
 // The digest fixture is the SHA source for shipped claim evidence. Checking its
 // shape here keeps a malformed target.file_sha256 from passing a claim in
 // main.go; this test does not edit or re-score the claims themselves.
@@ -157,5 +190,30 @@ func TestK12ClaimQuotesLiveTestCount(t *testing.T) {
 	}
 	if !strings.Contains(string(ev), want) {
 		t.Errorf("K12.txt does not record %q", want)
+	}
+}
+
+// A `(:line)` shorthand continues the path a claim named just before it, so a
+// second citation to the same file is checked rather than silently ignored.
+func TestCitationsExpandShorthand(t *testing.T) {
+	t.Chdir("../..")
+	got := citations("internal/app/write_guard.go:105 plus (:130) and (:399-400)")
+	// splitCite leaves hi 0 for a single-line cite; window/span treat hi < lo as
+	// lo, so the shorthand only has to carry the right path and line.
+	want := []citation{
+		{"internal/app/write_guard.go", 105, 0},
+		{"internal/app/write_guard.go", 130, 0},
+		{"internal/app/write_guard.go", 399, 400},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("citations = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("citations[%d] = %v, want %v", i, got[i], want[i])
+		}
+	}
+	if got := citations("see (:12) only"); len(got) != 0 {
+		t.Fatalf("shorthand with no earlier path became a citation: %v", got)
 	}
 }

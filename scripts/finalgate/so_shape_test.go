@@ -16,11 +16,12 @@ func TestAskAcceptsProviderReplyShape(t *testing.T) {
 	}{
 		{
 			"full provider reply",
-			`{"model":"clef","routed_model":"clef","answers":{"claim":{"choice":"done","confidence":0.93}},"usage":{"total_tokens":12},"session_id":"s1","prompt_cache_key":"k1","id":"r1"}`,
+			`{"model":"clef","routed_model":"clef","answers":{"claim":{"type":"choice","choice":"done","confidence":0.93}},"usage":{"total_tokens":12},"session_id":"s1","prompt_cache_key":"k1","id":"r1"}`,
 			"done", "",
 		},
-		{"no model named", `{"answers":{"claim":{"choice":"done","confidence":0.93}}}`, "", "names no model"},
-		{"other model named", `{"model":"other","answers":{"claim":{"choice":"done","confidence":0.93}}}`, "", "is not clef"},
+		{"no model named", `{"answers":{"claim":{"type":"choice","choice":"done","confidence":0.93}}}`, "", "names no model"},
+		{"other model named", `{"model":"other","answers":{"claim":{"type":"choice","choice":"done","confidence":0.93}}}`, "", "is not clef"},
+		{"wrong answer type", `{"model":"clef","answers":{"claim":{"type":"score","choice":"done","confidence":0.93}}}`, "", "not choice"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

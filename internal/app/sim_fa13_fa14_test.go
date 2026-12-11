@@ -83,10 +83,8 @@ func fa1314Env(t *testing.T, mode string) string {
 
 func faCaptureMetrics(t *testing.T) *bytes.Buffer {
 	t.Helper()
-	old := metricOut
 	buf := &bytes.Buffer{}
-	metricOut = buf
-	t.Cleanup(func() { metricOut = old })
+	captureMetricOut(t, buf)
 	return buf
 }
 
@@ -265,6 +263,9 @@ func TestSimFA13(t *testing.T) {
 	if got := so.calls.Load(); got < 2 {
 		t.Fatalf("SO stub saw %d POSTs, want at least 2", got)
 	}
+	// The receipt chain is written by advisory work after the reply is
+	// flushed; drain it so both links exist before the file is read.
+	advisoryWG.Wait()
 
 	lines, err := faReadLines(home)
 	if err != nil {
@@ -445,6 +446,7 @@ func TestSimFA14(t *testing.T) {
 			strings.Join(faHeaderKeys(rec), ",")))
 
 	// FA14.2: a structured log line carrying hash + label + latency.
+	advisoryWG.Wait()
 	auditRaw, _ := os.ReadFile(filepath.Join(home, routerDir, routerAuditName))
 	observe := metrics.String() + "\n" + string(auditRaw)
 	hashOK := faRecordsHave(observe, "hash", "state_hash", "sha256", "digest")

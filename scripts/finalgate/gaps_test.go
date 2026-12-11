@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -34,14 +35,14 @@ func TestGapScriptAskParsesVerdictAndHeaders(t *testing.T) {
 		conf                       float64
 		readErr                    bool
 	}{
-		{"done", `{"model":"clef","answers":{"claim":{"choice":"done","confidence":0.93}}}`, "", "done", 200, 0.93, false},
-		{"missing label is returned", `{"model":"clef","answers":{"claim":{"choice":"missing","confidence":0.4}}}`, "", "missing", 200, 0.4, false},
+		{"done", `{"model":"clef","answers":{"claim":{"type":"choice","choice":"done","confidence":0.93}}}`, "", "done", 200, 0.93, false},
+		{"missing label is returned", `{"model":"clef","answers":{"claim":{"type":"choice","choice":"missing","confidence":0.4}}}`, "", "missing", 200, 0.4, false},
 		{"http error", `boom`, "http 503", "", 503, 0, false},
 		{"malformed json", `{not json`, "invalid character", "", 200, 0, false},
 		{"no answer", `{"model":"clef","answers":{}}`, "no label", "", 200, 0, false},
-		{"empty choice", `{"model":"clef","answers":{"claim":{"choice":"","confidence":0.9}}}`, "no label", "", 200, 0, false},
+		{"empty choice", `{"model":"clef","answers":{"claim":{"type":"choice","choice":"","confidence":0.9}}}`, "no label", "", 200, 0, false},
 		// A body that ends in a read error must not pass as a shorter reply.
-		{"read error after body", `{"model":"clef","answers":{"claim":{"choice":"done","confidence":0.93}}}`, "unexpected EOF", "", 200, 0, true},
+		{"read error after body", `{"model":"clef","answers":{"claim":{"type":"choice","choice":"done","confidence":0.93}}}`, "unexpected EOF", "", 200, 0, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -267,7 +268,7 @@ func TestGapScriptAskDoesNotKeyOverride(t *testing.T) {
 		gotURL = r.URL.String()
 		return &http.Response{
 			StatusCode: 200,
-			Body:       io.NopCloser(strings.NewReader(`{"model":"clef","answers":{"claim":{"choice":"done","confidence":0.9}}}`)),
+			Body:       io.NopCloser(strings.NewReader(`{"model":"clef","answers":{"claim":{"type":"choice","choice":"done","confidence":0.9}}}`)),
 			Header:     make(http.Header),
 		}, nil
 	})
@@ -335,7 +336,7 @@ func TestGapScriptAskRedactsKeyFromBodyErrors(t *testing.T) {
 	}{
 		{"http error", 503, `x-api-key: ` + sentinel, "http 503"},
 		{"no label", 200, `{"model":"clef","prompt_cache_key":"` + sentinel + `","answers":{}}`, "no label"},
-		{"invalid confidence", 200, `{"model":"clef","prompt_cache_key":"` + sentinel + `","answers":{"claim":{"choice":"done","confidence":2}}}`, "invalid confidence"},
+		{"invalid confidence", 200, `{"model":"clef","prompt_cache_key":"` + sentinel + `","answers":{"claim":{"type":"choice","choice":"done","confidence":2}}}`, "invalid confidence"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -373,7 +374,7 @@ func TestGapScriptAskRedactsEchoedKey(t *testing.T) {
 	}{
 		{"http error", "x-api-key: " + sentinel, "http 503", 503},
 		{"no label", `{"model":"clef","prompt_cache_key":"` + sentinel + `","answers":{}}`, "no label", 200},
-		{"bad confidence", `{"model":"clef","prompt_cache_key":"` + sentinel + `","answers":{"claim":{"choice":"done","confidence":2}}}`, "invalid confidence", 200},
+		{"bad confidence", `{"model":"clef","prompt_cache_key":"` + sentinel + `","answers":{"claim":{"type":"choice","choice":"done","confidence":2}}}`, "invalid confidence", 200},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -431,5 +432,24 @@ func TestGapFinalgateMainRedactsSOErrorsAtSink(t *testing.T) {
 	}
 	if !strings.Contains(out, "[REDACTED]") {
 		t.Fatalf("finalgate transcript lacked redaction marker:\n%s", out)
+	}
+}
+
+// Base64/base64url key echoes must be redacted too: a mock SO can round-trip
+// the credential in any of these wire forms.
+func TestGapFinalgateRedactsBase64Forms(t *testing.T) {
+	const sentinel = "finalgate-base64-key-do-not-echo"
+	t.Setenv("EVREN_API_KEY", sentinel)
+	forms := []string{
+		base64.StdEncoding.EncodeToString([]byte(sentinel)),
+		base64.RawStdEncoding.EncodeToString([]byte(sentinel)),
+		base64.URLEncoding.EncodeToString([]byte(sentinel)),
+		base64.RawURLEncoding.EncodeToString([]byte(sentinel)),
+	}
+	for _, in := range forms {
+		got := redactKey("echo " + in + " done")
+		if strings.Contains(got, in) || !strings.Contains(got, "[REDACTED]") {
+			t.Fatalf("base64 key form survived redaction: %q", got)
+		}
 	}
 }

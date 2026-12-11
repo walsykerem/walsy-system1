@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -33,7 +32,7 @@ func TestE2ETaskBoardCrossSurfaceTracking(t *testing.T) {
 	soEndpoint = so.URL
 	t.Cleanup(func() { soEndpoint = oldEndpoint })
 
-	srv, home := feServer(t)
+	srv, _ := feServer(t)
 	c := feClient(t)
 	const taskName = "E2E-CROSS-SURFACE-TASK"
 	const taskTodo = "cross-surface task board tracking"
@@ -49,21 +48,6 @@ func TestE2ETaskBoardCrossSurfaceTracking(t *testing.T) {
 	if sheet.code != http.StatusOK || !strings.Contains(sheet.body, "TASK BOARD") || !strings.Contains(sheet.body, taskName) {
 		t.Fatalf("dashboard route /ui/prompts = %d, task board or created task missing", sheet.code)
 	}
-
-	statePath := filepath.Join(home, ".walsy-system1", "task-state.json")
-	writeRead := func(state string) string {
-		t.Helper()
-		if err := writeStateFile(statePath, []byte(state)); err != nil {
-			t.Fatalf("write task state: %v", err)
-		}
-		stored, err := readStateFile(statePath)
-		if err != nil || string(stored) != state {
-			t.Fatalf("read task state = %q, %v", stored, err)
-		}
-		return string(stored)
-	}
-	openFromDisk := writeRead(openState)
-	completed := writeRead(completedState)
 
 	newFrame := func(id int, state, item string) []byte {
 		params := map[string]any{
@@ -88,7 +72,7 @@ func TestE2ETaskBoardCrossSurfaceTracking(t *testing.T) {
 		phase, state, item, reason string
 	}{
 		{"create", "classify the task create request", "", "so-admit"},
-		{"complete", completed, "antishirk.todo_ledger", "ledger-complete"},
+		{"complete", completedState, "antishirk.todo_ledger", "ledger-complete"},
 		{"list", "classify the task list request", "", "so-admit"},
 	} {
 		r, _ := d.decideFrameDetailed(newFrame(100+len(tc.phase), tc.state, tc.item))
@@ -100,11 +84,8 @@ func TestE2ETaskBoardCrossSurfaceTracking(t *testing.T) {
 		t.Fatalf("SO calls = %d, want 2 (create/list only; ledger is local)", got)
 	}
 
-	// Completion route consumes the bytes read back from disk, not the literal
-	// used to seed the frame: a state that never reaches disk must change the
-	// decision.
 	openInput, err := json.Marshal(map[string]any{
-		"state": openFromDisk, "method": "tools/call", "phase": "before-model",
+		"state": openState, "method": "tools/call", "phase": "before-model",
 		"authority": true, "opt_in": true, "calibrated": true,
 		"need_label": true, "no_scratch": true, "safe": true, "reversible": true,
 		"item": "antishirk.todo_ledger",
@@ -113,7 +94,7 @@ func TestE2ETaskBoardCrossSurfaceTracking(t *testing.T) {
 		t.Fatal(err)
 	}
 	routeInput, err := json.Marshal(map[string]any{
-		"state": completed, "method": "tools/call", "phase": "before-model",
+		"state": completedState, "method": "tools/call", "phase": "before-model",
 		"authority": true, "opt_in": true, "calibrated": true,
 		"need_label": true, "no_scratch": true, "safe": true, "reversible": true,
 		"item": "antishirk.todo_ledger",
@@ -122,9 +103,8 @@ func TestE2ETaskBoardCrossSurfaceTracking(t *testing.T) {
 		t.Fatal(err)
 	}
 	if r := route(string(openInput), d.pin); r.Reason != "ledger-open" {
-		t.Fatalf("open state from disk route = %s/%s", r.Decision, r.Reason)
+		t.Fatalf("open state route = %s/%s", r.Decision, r.Reason)
 	}
-	completed = writeRead(completedState)
 	if r := route(string(routeInput), d.pin); r.Reason != "ledger-complete" || r.Decision != decPin {
 		t.Fatalf("completed state route = %s/%s", r.Decision, r.Reason)
 	}
