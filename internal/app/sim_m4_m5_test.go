@@ -1,3 +1,5 @@
+//go:build archive
+
 package app
 
 // W20 hermetic simulation for MANIFEST M4 (evidence storage path convention)

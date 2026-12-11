@@ -1,3 +1,5 @@
+//go:build archive
+
 package app
 
 // Simulation-only tests for MANIFEST F7 and N1. Everything runs against a

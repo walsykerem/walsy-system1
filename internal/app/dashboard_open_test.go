@@ -132,3 +132,74 @@ func TestDashboardOpenReclaimsStaleClaim(t *testing.T) {
 		t.Fatalf("claim PID = %d, want %d", claim.PID, os.Getpid())
 	}
 }
+
+func TestDashboardOpenReleasesClaimAfterShutdown(t *testing.T) {
+	logPath := fakeDashboardOpener(t)
+	path, err := dashboardClaimPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	startDashboardWithMCP(ctx, "0")
+	waitForOpenedURLs(t, logPath, 1)
+	addr := mcpDashboardAddr.Load().(string)
+	if !dashboardClaimMatches(path, addr) {
+		t.Fatal("claim file does not match live dashboard owner")
+	}
+	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0600 {
+		t.Fatalf("claim mode = %v, err = %v", st, err)
+	}
+
+	cancel()
+	waitForClaimReleased(t, path)
+	if got := openedURLs(logPath); len(got) != 1 {
+		t.Fatalf("shutdown opened more URLs: %v", got)
+	}
+
+	nextCtx, nextCancel := context.WithCancel(context.Background())
+	defer nextCancel()
+	startDashboardWithMCP(nextCtx, "0")
+	waitForOpenedURLs(t, logPath, 2)
+}
+
+func TestDashboardOpenDoesNotReleaseForeignClaim(t *testing.T) {
+	logPath := fakeDashboardOpener(t)
+	path, err := dashboardClaimPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	startDashboardWithMCP(ctx, "0")
+	waitForOpenedURLs(t, logPath, 1)
+	foreign, err := json.Marshal(dashboardClaim{PID: -1, Addr: "127.0.0.1:1", ClaimedAt: time.Now().Unix()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, foreign, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	cancel()
+	time.Sleep(500 * time.Millisecond)
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("foreign claim removed: %v", err)
+	}
+	if string(got) != string(foreign) {
+		t.Fatalf("foreign claim changed: %s", got)
+	}
+}
+
+func waitForClaimReleased(t *testing.T, path string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("claim file %s was not released", path)
+}

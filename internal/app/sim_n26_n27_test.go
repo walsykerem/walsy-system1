@@ -1,3 +1,5 @@
+//go:build archive
+
 package app
 
 // Hermetic runtime simulation for MANIFEST N26/N27. Every package-level helper

@@ -1,3 +1,5 @@
+//go:build archive
+
 package app
 
 // Simulation: the first pool candidate times out and the second answers with a

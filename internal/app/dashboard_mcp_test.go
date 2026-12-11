@@ -124,12 +124,25 @@ func TestDashboardDoesNotSwallowSignalForOtherTransports(t *testing.T) {
 		}
 		defer ln.Close()
 		startDashboardWithMCP(context.Background(), os.Getenv("WALSY_DASH_SIGNAL_DASH_PORT"))
+		waitForDashboard(t, os.Getenv("WALSY_DASH_SIGNAL_DASH_PORT"))
 		if err := os.WriteFile(os.Getenv("WALSY_DASH_SIGNAL_READY"), []byte("ready"), 0600); err != nil {
 			os.Exit(3)
 		}
 		select {}
 	}
 
+	for attempt := 1; attempt <= 5; attempt++ {
+		if signalProbeAttempt(t, attempt) {
+			return
+		}
+	}
+	t.Fatal("signal child never bound a free loopback port in 5 attempts")
+}
+
+// signalProbeAttempt returns false only when the child lost a probe port before
+// binding it; another process can take a port between the probe and the bind.
+func signalProbeAttempt(t *testing.T, attempt int) bool {
+	t.Helper()
 	dashPort := freeLoopbackPort(t)
 	mcpPort := freeLoopbackPort(t)
 	ready := filepath.Join(t.TempDir(), "ready")
@@ -143,12 +156,28 @@ func TestDashboardDoesNotSwallowSignalForOtherTransports(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	waited := false
 	defer func() {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		if !waited {
+			_ = cmd.Process.Kill()
+			<-done
+		}
 	}()
+
 	deadline := time.Now().Add(5 * time.Second)
 	for {
+		select {
+		case err := <-done:
+			waited = true
+			if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() == 2 {
+				t.Logf("attempt %d: child lost mcp port %s, retrying", attempt, mcpPort)
+				return false
+			}
+			t.Fatalf("signal child exited before ready: %v", err)
+		default:
+		}
 		if _, err := os.Stat(ready); err == nil {
 			break
 		}
@@ -160,10 +189,9 @@ func TestDashboardDoesNotSwallowSignalForOtherTransports(t *testing.T) {
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
 	select {
 	case <-done:
+		waited = true
 	case <-time.After(5 * time.Second):
 		t.Fatal("SIGTERM left the transport listener alive")
 	}
@@ -172,4 +200,5 @@ func TestDashboardDoesNotSwallowSignalForOtherTransports(t *testing.T) {
 		conn.Close()
 		t.Fatal("listener still bound after child exit")
 	}
+	return true
 }

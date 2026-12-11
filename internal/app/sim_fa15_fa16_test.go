@@ -1,3 +1,5 @@
+//go:build archive
+
 package app
 
 // Genuine simulation for MANIFEST FA15 and FA16. Static-only: no live SO, no

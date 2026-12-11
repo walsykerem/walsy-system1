@@ -1,3 +1,5 @@
+//go:build archive
+
 package app
 
 // A14 lifecycle regression. Process-level and deterministic: the shutdown

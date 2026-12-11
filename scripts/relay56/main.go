@@ -9,8 +9,6 @@ package main
 
 import (
 	"bufio"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -24,6 +22,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"walsy-system1/scripts/verifykit"
 )
 
 // bin is the shipped binary, resolved on first use: a package-level lookup
@@ -191,8 +191,7 @@ func shaFile(path string) string {
 	if err != nil {
 		die(err)
 	}
-	s := sha256.Sum256(b)
-	return hex.EncodeToString(s[:])
+	return verifykit.SHA256Hex(b)
 }
 
 // buildTestBin makes a throwaway copy of the current source with only the

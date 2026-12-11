@@ -1,3 +1,5 @@
+//go:build archive
+
 package app
 
 // W11 simulation for MANIFEST N16 (admit/negative TTL cache, degraded

@@ -74,7 +74,57 @@ func maybeOpenDashboard(addr string) {
 	if err := openDashboardURL(u); err != nil {
 		fmt.Fprintln(os.Stderr, "dashboard: auto-open failed:", err)
 		_ = os.Remove(path)
+		return
 	}
+	go watchDashboardClaim(path, addr)
+}
+
+const (
+	dashboardClaimPollInterval = 100 * time.Millisecond
+	dashboardClaimMissLimit    = 3
+)
+
+// watchDashboardClaim releases the claim when its own dashboard stops serving.
+// A crashed process never runs this, so stale-claim recovery stays in place.
+func watchDashboardClaim(path, addr string) {
+	ticker := time.NewTicker(dashboardClaimPollInterval)
+	defer ticker.Stop()
+	seen := false
+	misses := 0
+	for range ticker.C {
+		if !dashboardClaimMatches(path, addr) {
+			return
+		}
+		if dashboardReachable(addr) {
+			seen = true
+			misses = 0
+			continue
+		}
+		if !seen {
+			continue
+		}
+		misses++
+		if misses >= dashboardClaimMissLimit {
+			releaseDashboardClaim(path, addr)
+			return
+		}
+	}
+}
+
+func dashboardClaimMatches(path, addr string) bool {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	var claim dashboardClaim
+	return json.Unmarshal(b, &claim) == nil && claim.PID == os.Getpid() && claim.Addr == addr
+}
+
+func releaseDashboardClaim(path, addr string) {
+	if !dashboardClaimMatches(path, addr) {
+		return
+	}
+	_ = os.Remove(path)
 }
 
 func claimDashboard(path, addr string) bool {

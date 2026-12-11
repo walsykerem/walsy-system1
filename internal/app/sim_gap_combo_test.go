@@ -1,3 +1,5 @@
+//go:build archive
+
 package app
 
 // Simulation for the combo decision path: the operator's combo is the pool

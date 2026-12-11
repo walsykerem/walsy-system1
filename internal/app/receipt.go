@@ -78,10 +78,6 @@ var maxReceiptStoreBytes int64 = 8 << 20
 
 var errReceiptStoreTooLarge = errors.New("receipt.chain exceeds the size cap")
 
-// errReceiptLineTooLarge rejects one oversized line in a streamed segment
-// before it is buffered. ReadBytes would keep the whole line in memory.
-var errReceiptLineTooLarge = errors.New("receipt line exceeds the size cap")
-
 // maxReceiptFieldBytes bounds one redacted field; maxReceiptLineBytes bounds a
 // line streamed during migration. Both keep verification bounded in memory.
 const (
@@ -246,6 +242,22 @@ func loadReceiptChain() *receiptChain {
 	return out
 }
 
+// receiptStoreState is the one typed snapshot the loader judges. raw is the
+// bounded read of the physical store; populated records durable evidence that
+// an earlier append completed, so an empty store can still be a truncation.
+type receiptStoreState struct {
+	path      string
+	populated bool
+	raw       []byte
+}
+
+func (s receiptStoreState) exists() bool { return len(s.raw) > 0 }
+func (s receiptStoreState) torn() bool   { return s.exists() && s.raw[len(s.raw)-1] != '\n' }
+
+func (s receiptStoreState) verified() *receiptChain {
+	return verifyReceiptChain(s.raw, s.populated)
+}
+
 // loadReceiptChainLocked rebuilds state while the caller holds the flock.
 func loadReceiptChainLocked() *receiptChain {
 	path, err := receiptStorePath()
@@ -266,7 +278,8 @@ func loadReceiptChainLocked() *receiptChain {
 		}
 		return nil
 	}
-	if len(raw) == 0 && populated {
+	state := receiptStoreState{path: path, populated: populated, raw: raw}
+	if !state.exists() && state.populated {
 		if recovered := recoverRotatedReceiptStore(path); recovered != nil {
 			return recovered
 		}
@@ -276,8 +289,8 @@ func loadReceiptChainLocked() *receiptChain {
 	// record missing only its newline is still a valid receipt, so keep and
 	// terminate it; only a tail that does not parse is cut back to the last
 	// complete line (under the lock).
-	if len(raw) > 0 && raw[len(raw)-1] != '\n' {
-		if c := verifyReceiptChain(raw, populated); c != nil {
+	if state.torn() {
+		if c := state.verified(); c != nil {
 			if err := terminateReceiptLine(path); err != nil {
 				return nil
 			}
@@ -319,9 +332,10 @@ func loadReceiptChainLocked() *receiptChain {
 			return nil
 		}
 		raw = raw[:cut]
+		state.raw = raw
 	}
-	verified := verifyReceiptChain(raw, populated)
-	if verified == nil && isReceiptHeaderOnly(raw) {
+	verified := state.verified()
+	if verified == nil && isReceiptHeaderOnly(state.raw) {
 		if recovered := recoverRotatedReceiptStore(path); recovered != nil {
 			return recovered
 		}
@@ -954,20 +968,30 @@ func recoverRotatedReceiptStore(path string) *receiptChain {
 	return verifyReceiptChain(append(append([]byte(nil), header...), '\n'), true)
 }
 
-// readBoundedReceiptLine streams one line, refusing an oversized line before
-// ReadBytes could grow an unbounded buffer for it.
-func readBoundedReceiptLine(br *bufio.Reader) ([]byte, error) {
-	line := make([]byte, 0, 4096)
+// verifyReceiptStream is the one streamed verification path. It reads one
+// bounded line at a time so an oversized store or archive never buffers a
+// whole line beyond the cap. Both archived-segment verification and oversized
+// store migration use it, so their accept/reject rules cannot drift.
+func verifyReceiptStream(r io.Reader, populated bool) *receiptChain {
+	br, ok := r.(*bufio.Reader)
+	if !ok {
+		br = bufio.NewReaderSize(r, 64<<10)
+	}
+	v := newReceiptVerifier()
 	for {
-		chunk, err := br.ReadSlice('\n')
-		line = append(line, chunk...)
-		if len(line) > maxReceiptLineBytes {
-			return nil, errReceiptLineTooLarge
+		line, err := readBoundedReceiptLine(br)
+		if len(line) > 0 {
+			line = bytes.TrimSuffix(line, []byte("\n"))
+			if len(line) > 0 && !v.addLine(line) {
+				return nil
+			}
 		}
-		if err == bufio.ErrBufferFull {
-			continue
+		if err == io.EOF {
+			return v.finish(populated)
 		}
-		return line, err
+		if err != nil {
+			return nil
+		}
 	}
 }
 
@@ -991,24 +1015,7 @@ func verifyArchivedReceiptSegment(archive string) *receiptChain {
 	if err != nil || !st.Mode().IsRegular() {
 		return nil
 	}
-	v := newReceiptVerifier()
-	br := bufio.NewReaderSize(f, 64<<10)
-	for {
-		line, err := readBoundedReceiptLine(br)
-		if len(line) > 0 {
-			line = bytes.TrimSuffix(line, []byte("\n"))
-			if len(line) > 0 && !v.addLine(line) {
-				return nil
-			}
-		}
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil
-		}
-	}
-	return v.finish(false)
+	return verifyReceiptStream(bufio.NewReaderSize(f, 64<<10), false)
 }
 
 // migrateOversizedReceiptStore verifies a legacy >cap store with bounded
@@ -1023,24 +1030,7 @@ func migrateOversizedReceiptStore(path string, populated bool) *receiptChain {
 	if err != nil || !st.Mode().IsRegular() {
 		return nil
 	}
-	v := newReceiptVerifier()
-	br := bufio.NewReaderSize(f, 64<<10)
-	for {
-		line, err := readBoundedReceiptLine(br)
-		if len(line) > 0 {
-			line = bytes.TrimSuffix(line, []byte("\n"))
-			if len(line) > 0 && !v.addLine(line) {
-				return nil
-			}
-		}
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil
-		}
-	}
-	chain := v.finish(populated)
+	chain := verifyReceiptStream(bufio.NewReaderSize(f, 64<<10), populated)
 	if chain == nil {
 		return nil
 	}

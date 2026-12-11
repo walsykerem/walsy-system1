@@ -1,3 +1,5 @@
+//go:build archive
+
 package app
 
 // SIM-FIX5-02: read-only simulation of the SO trust-boundary state fix.

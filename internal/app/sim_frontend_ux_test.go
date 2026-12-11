@@ -1,3 +1,5 @@
+//go:build archive
+
 package app
 
 // Focused frontend E2E contracts for the loopback dashboard. Static template

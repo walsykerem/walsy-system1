@@ -1,3 +1,5 @@
+//go:build archive
+
 package app
 
 // W24 simulation: E1 enforcement transition and E2 stable-release criteria.

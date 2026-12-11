@@ -1,3 +1,5 @@
+//go:build archive
+
 package app
 
 // Genuine simulation for MANIFEST items N12 and N15.

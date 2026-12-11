@@ -7,9 +7,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -19,12 +16,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"walsy-system1/internal/app"
+	"walsy-system1/scripts/verifykit"
 )
 
 const (
@@ -57,17 +54,17 @@ var claims = []claim{
 	{"K9", "A generic no label passes the call through unchanged rather than blocking: 'PASS generic-no forwarded unchanged (/tmp/relay56-c.txt)'. Saved: scripts/relay56/TRANSCRIPT.txt:24."},
 	{"K10", "A failed test run never leaves the untested binary live: handleUIBuild runs go vet, then go build, then go test, and only then installBuild, so the swap happens after the tests pass. internal/app/build_test.go TestFailedTestRunKeepsOldBinary drives the handler with a passing build and a failing test run and asserts the banner says TESTS FAILED, the previously installed dist binary still holds its old contents, and no .tmp file is left. installBuild itself restores <binary>.prev over the target when the final rename fails, so a failed swap never leaves the binary missing."},
 	{"K11", "A done entry has to name evidence for a risk, and a denying word still voids it. internal/app/final_audit.go:98 riskCovered(key, done) accepts a done entry that mentions the risk key only when hasEvidence (internal/app/final_audit.go:201, verbs verified tested fixed confirmed reproduced proved validated measured checked) finds an evidence verb and deniesWork (internal/app/final_audit.go:211, words not / n't / never / unverified / untested / unchecked / unresolved / skipped / todo / still open / pending / blocked / no conclusion / unknown / open) finds none; the exact done[key] short-circuit that used to cover a risk is gone, while the todo path still matches done entries exactly, ledgerKey-deduped seen[] aside (internal/app/final_audit.go:69-70). TestFinalAudit's eleven rows pin it: 'restated risk is not coverage', 'risk restated without evidence', 'risk still open' (done 'verified api timeout still open'), 'risk unresolved' (done 'confirmed key leak, unresolved'), 'risk no conclusion', 'unreadable fails closed', 'empty fails closed' and 'wrong-typed state fails closed' all fail the audit, while 'verified risk' and 'risk with evidence verb' (done 'reproduced and confirmed api timeout') pass. The suite including TestFinalAudit ran green in go test -race."},
-	{"K12", "K12: one scripts/verify.sh run, stages 1-8 green, transcript verbatim at scripts/finalgate/evidence/K12.txt. The file proves 'app test functions: 910', the lrecon digest equal to walsy-system1.digest.json:1, 'lrecon kind: macho', 'ascii clean: 314 files', 'internal/app/decision_items.json: OK', stage 9 'SKIP 9/10: set WALSY_VERIFY_RELEASE=1 with RELEASE_APPROVAL and a config m1_approval_owner', 'PASS 9/10, skipped: 9', 'EXIT=0'. No stage is claimed green that did not run. Stage 9 is gated by missing M1 approval; release gate must run and is not claimed green."},
-	{"K13", "The live relay harness asserts 28 checks and all 28 pass, ending RELAY-OK with exit 0, over a temporary binary built from the current repo root whose only change is the baked SO endpoint overridden with -ldflags -X walsy-system1/internal/app.soEndpointDefaultBase; the shipped binary at walsy-system1 (repo-relative, sha256 355795a888bd767c6207789b5c7bbe0688b85bf566ec1b51a23674f62e49af5a, the same identity as walsy-system1.digest.json:1) is untouched. This is required because enforcing mode pins the endpoint to the baked host: a localhost stub would be ignored, and trusting a generated CA on macOS needs a keychain change. No assertion is weakened; see the transcript header for both hashes. Saved run: scripts/relay56/TRANSCRIPT.txt - 28 PASS 0 FAIL. The harness itself is tested: TestCheckForwardRejectsBlockAndAcceptsEcho feeds a blocked reply, a wrong method, unforwarded args and a nil reply and each fails, TestCheckWithoutWantedTextFails proves an empty assertion cannot print PASS, and TestCheckReasonReadsAuditField proves the reason reader passes only on the recorded reason and fails on a missing code or a missing log."},
+	{"K12", "K12: one scripts/verify.sh run, stages 1-8 green, transcript verbatim at scripts/finalgate/evidence/K12.txt. The file proves 'app test functions: 917', the lrecon digest equal to walsy-system1.digest.json:1, 'lrecon kind: macho', 'ascii clean: 323 files', 'internal/app/decision_items.json: OK', stage 9 'SKIP 9/10: set WALSY_VERIFY_RELEASE=1 with RELEASE_APPROVAL and a config m1_approval_owner', 'PASS 9/10, skipped: 9', 'EXIT=0'. No stage is claimed green that did not run. Stage 9 is gated by missing M1 approval; release gate must run and is not claimed green."},
+	{"K13", "The live relay harness asserts 28 checks and all 28 pass, ending RELAY-OK with exit 0, over a temporary binary built from the current repo root whose only change is the baked SO endpoint overridden with -ldflags -X walsy-system1/internal/app.soEndpointDefaultBase; the shipped binary at walsy-system1 (repo-relative, sha256 a94abe8bd53549fd57769709eff12d697db8a4545e7da3d4c428a2f692a112c2, the same identity as walsy-system1.digest.json:1) is untouched. This is required because enforcing mode pins the endpoint to the baked host: a localhost stub would be ignored, and trusting a generated CA on macOS needs a keychain change. No assertion is weakened; see the transcript header for both hashes. Saved run: scripts/relay56/TRANSCRIPT.txt - 28 PASS 0 FAIL. The harness itself is tested: TestCheckForwardRejectsBlockAndAcceptsEcho feeds a blocked reply, a wrong method, unforwarded args and a nil reply and each fails, TestCheckWithoutWantedTextFails proves an empty assertion cannot print PASS, and TestCheckReasonReadsAuditField proves the reason reader passes only on the recorded reason and fails on a missing code or a missing log."},
 	{"K15", "TestEveryDecisionPointSteers passes in scripts/finalgate/evidence/K15.txt. It drives all 58 decision items through a stub endpoint and asserts each result carries that label registry action as its steer, never generic text."},
 	{"K16", "Historical live-SO evidence, not a current pass: TestEveryDecisionPointLive (scripts/finalgate/evidence/K16.txt) ran against the real System One endpoint with WALSY_LIVE=1, WALSY_SO_MODE=enforcing, WALSY_ROUTER_LATENCY_THRESHOLD_MS=10000 and no stub, and recorded 6 admitted, 24 refused, 25 low-conf, 0 degraded and 3 local points in that transcript; current runs need WALSY_LIVE=1, a live key and WALSY_SO_MODE=enforcing. The latency breaker threshold was relaxed for this transcript because live RTT exceeds the shipped 200ms default; no SO deadline was raised - soEnforcingTimeout stays 5s at internal/app/gate.go:34. The test asserts routing-branch, item-label and registry-steer contracts for all 55 gated items; it does not claim model answer correctness."},
 	{"K14", "A tool call with no file body is scanned at the argument level instead of skipping the secret check: the live relay refused a run_command carrying a PEM header redirected into /tmp/relay56-e.txt, printing 'PASS args-secret blocked: keep the secret in the environment or a key store and write a reference instead' and then 'PASS args-absent on disk: absent'. The code is argsSecretCheck in internal/app/diff_guard.go, reached from internal/app/decision_bridge.go for every tools/call with no content key, and TestArgsSecretCheck refuses the redirect while passing a plain go test command."},
-	{"K17", "The reason codes the relay can drive at runtime are asserted live and read back from the audit log, not inferred: scripts/relay56/TRANSCRIPT.txt:31-37 holds 'PASS so-no-audit audited reason=so-no', 'PASS so-other-audit audited reason=so-other', 'PASS no-state-audit audited reason=no-state' and 'PASS layer0-static-audit audited reason=layer0-static' inside a 28 PASS 0 FAIL RELAY-OK run, and TestCheckReasonReadsAuditField proves the reason reader fails on a missing code or a missing log. layer0-static reaches the Layer 0 short-circuit because internal/app/decision_bridge.go:436 prepends 'decide: ' only to a state that is neither label-shaped nor a static word, and the dead cache-abstain and negative-verdict refusal paths were deleted. Honest limit: the walsyrea pass read the binary statically (strings and pclntab) and never executed it, so this runtime proof is the relay harness alone."},
-	{"K18", "K18: Write guard licences are keyed by exact canonical path. internal/app/write_guard.go:105 samePath requires lexical and canonicalPath (internal/app/write_guard.go:130) equality; only isReadTool (internal/app/write_guard.go:2390) can add a licence. internal/app/write_guard.go:421 writePathsForTool checks shellWrites (:475), redirectTargetsChecked (:743), commandWriteTargets (:1089) and embeddedWriteTargets (:672). TestWriteGuardOnlyReadsLicense (internal/app/write_guard_test.go:510), TestWriteGuardPathAliases (:358), TestWriteGuardDerivedWritesFailClosed (:1264) and TestGrdWriteGuardMatrix (internal/app/e2e_guard_matrix_test.go:104) pin the arms."},
-	{"K19", "A destructive shell command with no file body is refused at the argument level and read back from the audit log: scripts/relay56/TRANSCRIPT.txt:22-23 holds 'PASS args-destructive blocked: this command deletes or overwrites files wholesale ...' and 'PASS args-destructive audited reason=diff-dangerous-command'. internal/app/diff_guard.go:54 destructiveCommand matches rm -rf / mkfs / dd of= / shred / truncate -s 0 only on a command tool (argsDestructiveCheck, internal/app/diff_guard.go:261; argsGuardCheck, internal/app/diff_guard.go:270), so an ordinary write whose body mentions rm is not refused; flattenArgStrings (internal/app/diff_guard.go:233) joins an array-shaped argv so [\"rm\",\"-rf\",\"/\"] reaches the same scan. TestArgsDestructiveCheck (internal/app/diff_guard_test.go:206) pins those five arms plus the three array-shaped ones: rm -rf, mkfs, dd of=, shred and truncate -s 0. Documented gap G4 is closed."},
+	{"K17", "The reason codes the relay can drive at runtime are asserted live and read back from the audit log, not inferred: scripts/relay56/TRANSCRIPT.txt:31-37 holds 'PASS so-no-audit audited reason=so-no', 'PASS so-other-audit audited reason=so-other', 'PASS no-state-audit audited reason=no-state' and 'PASS layer0-static-audit audited reason=layer0-static' inside a 28 PASS 0 FAIL RELAY-OK run, and TestCheckReasonReadsAuditField proves the reason reader fails on a missing code or a missing log. layer0-static reaches the Layer 0 short-circuit because internal/app/decision_bridge.go:402 prepends 'decide: ' only to a state that is neither label-shaped nor a static word, and the dead cache-abstain and negative-verdict refusal paths were deleted. Honest limit: the walsyrea pass read the binary statically (strings and pclntab) and never executed it, so this runtime proof is the relay harness alone."},
+	{"K18", "K18: Write guard licences are keyed by exact canonical path. internal/app/write_guard.go:105 samePath requires lexical and canonicalPath (internal/app/write_guard.go:130) equality; only isReadTool (internal/app/write_guard.go:2317) can add a licence. internal/app/write_guard.go:410 writePathsForTool checks shellWrites (:457), redirectTargetsChecked (:722), commandWriteTargets (:1308) and embeddedWriteTargets (:655). Four tests pin the arms: TestWriteGuardOnlyReadsLicense (internal/app/write_guard_test.go:510), TestWriteGuardPathAliases (internal/app/write_guard_test.go:358), TestWriteGuardDerivedWritesFailClosed (internal/app/write_guard_test.go:1264), TestGrdWriteGuardMatrix (internal/app/e2e_guard_matrix_test.go:104)."},
+	{"K19", "A destructive shell command with no file body is refused at the argument level and read back from the audit log: scripts/relay56/TRANSCRIPT.txt:22-23 holds 'PASS args-destructive blocked: this command deletes or overwrites files wholesale ...' and 'PASS args-destructive audited reason=diff-dangerous-command'. internal/app/diff_guard.go:39 destructiveCommand matches rm -rf / mkfs / dd of= / shred / truncate -s 0 only on a command tool (argsDestructiveCheck, internal/app/diff_guard.go:242; argsGuardCheck, internal/app/diff_guard.go:251), so an ordinary write whose body mentions rm is not refused; flattenArgStrings (internal/app/diff_guard.go:214) joins an array-shaped argv so [\"rm\",\"-rf\",\"/\"] reaches the same scan. TestArgsDestructiveCheck (internal/app/diff_guard_test.go:206) pins those five arms plus the three array-shaped ones: rm -rf, mkfs, dd of=, shred and truncate -s 0. Documented gap G4 is closed."},
 	{"K20", "The retry budget refill is bounded, so looping initialize cannot make the throttle unbounded: internal/app/router_policy.go:161 routerMaxRefills = 8, and routerBudgetReset (internal/app/router_policy.go:168) returns without refilling once budgetRefills reaches it. TestRouterBudgetRefillsAreBounded spends the budget under each of the first 8 refills and asserts the 9th refill is a no-op. Documented gap G2 is closed."},
 	{"K21", "The unix transport caps concurrent served connections: internal/app/transport_unix.go:126 const unixMaxConns = 64 is used as a buffered semaphore, with acquisition at internal/app/transport_unix.go:207-214 and internal/app/transport_unix.go:215-222 so closing the listener also interrupts a saturated queue; a burst of accepted sockets cannot spawn goroutines without bound and shutdown does not park. TestServeUnixConcurrencyCap dials 65 clients against a blocking upstream and asserts only 64 dials run at once and that freeing one slot admits the queued 65th; TestServeUnixCloseWithFullSemaphore closes a saturated listener and requires return within 3s. Documented gap G5 is closed for this limit."},
-	{"K23", "One stdin frame is capped at maxStdioFrame bytes, so an oversized frame cannot make the tools-server JSON decoder allocate without bound. internal/app/decision_bridge.go:1397 const maxStdioFrame = maxHTTPFrame bounds one frame, and readFrame (internal/app/decision_bridge.go:1405) drops a frame past the cap with errFrameTooLarge (internal/app/decision_bridge.go:1401) instead of buffering it. TestToolsServerRejectsOversizedFrame (internal/app/mcp_tools_test.go:14) feeds runToolsServer (internal/app/mcp_tools.go:27) a tools/call frame one byte past the cap and asserts zero reply bytes, and TestToolsServerKeepsServingAfterBrokenFrame (internal/app/mcp_tools_test.go:26) proves a malformed frame is skipped while the next frame is still served. The frame limit of gap G5 is closed."},
+	{"K23", "One stdin frame is capped at maxStdioFrame bytes, so an oversized frame cannot make the tools-server JSON decoder allocate without bound. internal/app/decision_bridge.go:1369 const maxStdioFrame = maxHTTPFrame bounds one frame, and readFrame (internal/app/decision_bridge.go:1377) drops a frame past the cap with errFrameTooLarge (internal/app/decision_bridge.go:1373) instead of buffering it. TestToolsServerRejectsOversizedFrame (internal/app/mcp_tools_test.go:14) feeds runToolsServer (internal/app/mcp_tools.go:27) a tools/call frame one byte past the cap and asserts zero reply bytes, and TestToolsServerKeepsServingAfterBrokenFrame (internal/app/mcp_tools_test.go:26) proves a malformed frame is skipped while the next frame is still served. The frame limit of gap G5 is closed."},
 	{"K24", "An unreachable upstream answers with the caller's own JSON-RPC id instead of id:null: internal/app/transport_http.go:200 requestID parses the id from the request body, and proxyHTTP passes it to rpcError on failure. TestRequestIDReadsFrameID proves a numeric id, a string id and an unparsable body (nil) are read correctly; TestProxyHTTPFailureEchoesID posts id 42 to an unreachable upstream and asserts the failure body echoes 42. Documented gap G5 is closed for this limit."},
 	{"K22", "The model's generic no label still forwards and only deterministic refusals block: 'PASS generic-no forwarded unchanged (/tmp/relay56-c.txt)' (scripts/relay56/TRANSCRIPT.txt:24) sits beside the deterministic blocks unread-write, diff-secret, diff-dangerous-command and budget. Round 5 re-decided G1 as by design, not a gap: the model is advisory and never the sole gate, so failing open on its no is the intended behavior. G1 is closed as by design."},
 }
@@ -343,20 +340,12 @@ func checkK12Digest(cits []citation) error {
 		if m == nil {
 			return fmt.Errorf("evidence %s lacks a 64-hex lrecon digest line", ci.path)
 		}
-		man, err := os.ReadFile("walsy-system1.digest.json")
+		want, err := verifykit.ManifestDigest("walsy-system1.digest.json")
 		if err != nil {
-			return fmt.Errorf("manifest walsy-system1.digest.json does not exist: %w", err)
+			return fmt.Errorf("manifest walsy-system1.digest.json: %w", err)
 		}
-		var dm struct {
-			Target struct {
-				FileSHA256 string `json:"file_sha256"`
-			} `json:"target"`
-		}
-		if err := json.Unmarshal(man, &dm); err != nil {
-			return fmt.Errorf("parse manifest: %w", err)
-		}
-		if string(m[1]) != dm.Target.FileSHA256 {
-			return fmt.Errorf("evidence stale: %s records lrecon digest %s, manifest %s", ci.path, m[1], dm.Target.FileSHA256)
+		if string(m[1]) != want {
+			return fmt.Errorf("evidence stale: %s records lrecon digest %s, manifest %s", ci.path, m[1], want)
 		}
 		return nil
 	}
@@ -437,7 +426,7 @@ func ask(c claim) (string, float64, error) {
 	}
 	// A redirect would carry the key to a host the operator never approved;
 	// Go forwards x-api-key across a hop, so the redirect is refused.
-	client := &http.Client{Timeout: 60 * time.Second, CheckRedirect: refuseRedirect}
+	client := &http.Client{Timeout: 60 * time.Second, CheckRedirect: verifykit.RefuseRedirect}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", 0, err
@@ -484,115 +473,11 @@ func ask(c claim) (string, float64, error) {
 // redactKey keeps a trusted endpoint that echoes x-api-key from persisting the
 // live credential in a gate error or FINALGATE-CURRENT.txt.
 func redactKey(s string) string {
-	for _, k := range []string{key(), configValue("evren_api_key")} {
-		if k == "" {
-			continue
-		}
-		s = strings.ReplaceAll(s, k, "[REDACTED]")
-		// A key echoed back through %q or a JSON body carries escapes the raw
-		// spelling does not, so redact those forms too.
-		if q := strconv.Quote(k); len(q) > 2 {
-			s = strings.ReplaceAll(s, q[1:len(q)-1], "[REDACTED]")
-		}
-		s = strings.ReplaceAll(s, base64.StdEncoding.EncodeToString([]byte(k)), "[REDACTED]")
-		s = strings.ReplaceAll(s, base64.RawStdEncoding.EncodeToString([]byte(k)), "[REDACTED]")
-		s = strings.ReplaceAll(s, base64.URLEncoding.EncodeToString([]byte(k)), "[REDACTED]")
-		s = strings.ReplaceAll(s, base64.RawURLEncoding.EncodeToString([]byte(k)), "[REDACTED]")
-		// A key echoed through JSON can spell each character as \uXXXX (or
-		// escape / as \/), so a raw ReplaceAll misses it. Match each key
-		// character as its raw or escaped spelling.
-		s = redactKeyEcho(s, k)
-		// A key split by arbitrary whitespace (line-wrapped echo) still leaks the live credential.
-		s = redactBrokenKey(s, k)
-	}
-	return s
-}
-
-// redactBrokenKey removes k from s even when whitespace is interleaved between
-// its characters (a line-wrapped or indented echo). It is O(n*m) on strings
-// this size and never matches ordinary text: the compaction must equal k.
-// redactKeyEcho removes k from s when a JSON encoder spelled its characters
-// with \uXXXX escapes (or escaped a slash as \/). Each key character may be
-// raw or escaped, so mixed echoes are covered without over-matching pixels of
-// ordinary text: the full key pattern must match in order.
-func redactKeyEcho(s, k string) string {
-	if k == "" {
-		return s
-	}
-	var b strings.Builder
-	b.WriteString("(?i)")
-	for _, r := range k {
-		lit := regexp.QuoteMeta(string(r))
-		esc := fmt.Sprintf("\\\\u%04x", r)
-		if r == '/' {
-			b.WriteString("(?:" + lit + "|" + esc + "|\\\\/)")
-		} else {
-			b.WriteString("(?:" + lit + "|" + esc + ")")
-		}
-	}
-	re, err := regexp.Compile(b.String())
-	if err != nil {
-		return s
-	}
-	return re.ReplaceAllString(s, "[REDACTED]")
-}
-
-func redactBrokenKey(s, k string) string {
-	if len(k) == 0 {
-		return s
-	}
-	isWS := func(c byte) bool { return c == ' ' || c == '\n' || c == '\r' || c == '\t' }
-	for {
-		found := -1
-		for i := 0; i < len(s) && found < 0; i++ {
-			j, m := i, 0
-			for j < len(s) && m < len(k) {
-				if isWS(s[j]) {
-					j++
-					continue
-				}
-				if s[j] != k[m] {
-					break
-				}
-				j++
-				m++
-			}
-			if m == len(k) {
-				found = i
-				_ = j
-				// span is [i, end) where end re-walks to the same match
-				end := i
-				mm := 0
-				for end < len(s) && mm < len(k) {
-					if isWS(s[end]) {
-						end++
-						continue
-					}
-					end++
-					mm++
-				}
-				s = s[:i] + "[REDACTED]" + s[end:]
-				break
-			}
-		}
-		if found < 0 {
-			return s
-		}
-	}
+	return verifykit.RedactKeys(s, key(), configValue("evren_api_key"))
 }
 
 func configValue(name string) string {
-	b, err := app.ReadStateFile(filepath.Join(os.Getenv("HOME"), ".walsy-system1", "config.txt"))
-	if err != nil {
-		return ""
-	}
-	for _, line := range strings.Split(string(b), "\n") {
-		n, v, ok := strings.Cut(strings.TrimSpace(line), "=")
-		if ok && n == name {
-			return strings.TrimSpace(v)
-		}
-	}
-	return ""
+	return verifykit.ConfigValueInHome(os.Getenv("HOME"), name)
 }
 
 // checkModel confirms the reply names the clef model this gate asked for.
@@ -615,31 +500,13 @@ func checkModel(model, routed string) error {
 	return nil
 }
 
-// refuseRedirect keeps the provider from redirecting the caller's key to a
-// host the operator never approved; Go forwards x-api-key across a hop.
-func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-
-// claimTextFingerprint mirrors scripts/releasegate.claimTextFingerprint: ids
-// are digits only, hashed in numeric order. A recorded score can only be
-// reused when the exact claim text it scored is still the one in force.
+// claimTextFingerprint binds a transcript to the exact claim text it scored.
 func claimTextFingerprint(cs []claim) string {
-	ids := make([]string, 0, len(cs))
-	texts := make(map[string]string, len(cs))
+	out := make([]verifykit.Claim, 0, len(cs))
 	for _, c := range cs {
-		id := strings.TrimPrefix(c.id, "K")
-		ids = append(ids, id)
-		texts[id] = c.text
+		out = append(out, verifykit.Claim{ID: c.id, Text: c.text})
 	}
-	sort.Slice(ids, func(i, j int) bool {
-		a, _ := strconv.Atoi(ids[i])
-		b, _ := strconv.Atoi(ids[j])
-		return a < b
-	})
-	h := sha256.New()
-	for _, id := range ids {
-		fmt.Fprintf(h, "%s\x00%s\n", id, texts[id])
-	}
-	return hex.EncodeToString(h.Sum(nil))
+	return verifykit.FingerprintClaims(out)
 }
 
 // runMetadata prints the anchors releasegate requires from a real run. Without
@@ -666,24 +533,13 @@ func runMetadata() error {
 			}
 		}
 	}
-	raw, err := os.ReadFile(filepath.Join(root, "walsy-system1.digest.json"))
+	digest, err := verifykit.ManifestDigest(filepath.Join(root, "walsy-system1.digest.json"))
 	if err != nil {
 		return fmt.Errorf("cannot read binary manifest: %w", err)
 	}
-	var manifest struct {
-		Target struct {
-			FileSHA256 string `json:"file_sha256"`
-		} `json:"target"`
-	}
-	if err := json.Unmarshal(raw, &manifest); err != nil {
-		return fmt.Errorf("cannot parse binary manifest: %w", err)
-	}
-	if manifest.Target.FileSHA256 == "" {
-		return errors.New("binary manifest has no target.file_sha256")
-	}
 	fmt.Println(currentRunMarker)
 	fmt.Printf("app test functions: %d\n", n)
-	fmt.Printf("lrecon digest: %s\n", manifest.Target.FileSHA256)
+	fmt.Printf("lrecon digest: %s\n", digest)
 	return nil
 }
 

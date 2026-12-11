@@ -293,30 +293,19 @@ func ambiguousWriteArgsForTool(tool string, args json.RawMessage) bool {
 	if json.Unmarshal(args, &m) != nil {
 		return false
 	}
-	pathSet := make(map[string]bool, len(pathArgs))
-	for _, k := range pathArgs {
-		pathSet[k] = true
-	}
-	known := make(map[string]bool, len(baseContentArgs)+len(editorContentArgs))
-	for _, k := range baseContentArgs {
-		known[k] = true
-	}
+	pathSet := stringKeySet(pathArgs...)
+	content := baseContentArgs
 	if isEditorTool(tool) {
-		for _, k := range editorContentArgs {
-			known[k] = true
-		}
+		content = append(append([]string{}, baseContentArgs...), editorContentArgs...)
 	}
-	meta := make(map[string]bool, len(writeMetaArgs)+len(commandBodyArgs))
-	for _, k := range writeMetaArgs {
-		meta[k] = true
-	}
+	known := stringKeySet(content...)
+	metaArgs := writeMetaArgs
 	// Command bodies are metadata only for command runners. On an editor tool,
 	// "text"/"new_text" are file bodies and must reach the diff precheck.
 	if isCommandTool(tool) {
-		for _, k := range commandBodyArgs {
-			meta[k] = true
-		}
+		metaArgs = append(append([]string{}, writeMetaArgs...), commandBodyArgs...)
 	}
+	meta := stringKeySet(metaArgs...)
 	bodies, unknown := 0, 0
 	writePaths, _ := writePathsForTool(tool, args)
 	write := isWriteTool(tool) || len(writePaths) > 0 || (!isCommandTool(tool) && hasWriteBodyForTool(tool, args))
@@ -447,19 +436,12 @@ func hasWriteBodyForTool(tool string, args json.RawMessage) bool {
 	if json.Unmarshal(args, &m) != nil {
 		return false
 	}
-	pathSet := make(map[string]bool, len(pathArgs))
-	for _, k := range pathArgs {
-		pathSet[k] = true
-	}
-	metaSet := make(map[string]bool, len(writeMetaArgs))
-	for _, k := range writeMetaArgs {
-		metaSet[k] = true
-	}
+	pathSet := stringKeySet(pathArgs...)
+	metaArgs := writeMetaArgs
 	if isCommandTool(tool) {
-		for _, k := range commandBodyArgs {
-			metaSet[k] = true
-		}
+		metaArgs = append(append([]string{}, writeMetaArgs...), commandBodyArgs...)
 	}
+	metaSet := stringKeySet(metaArgs...)
 	for k, v := range m {
 		if _, ok := v.(string); !ok || pathSet[k] || metaSet[k] {
 			continue
@@ -579,6 +561,12 @@ func shellExpansion(body string) bool {
 	return false
 }
 
+var (
+	inlineRunners  = stringKeySet("python", "node", "ruby", "perl", "php", "lua", "deno", "bun", "awk", "gawk")
+	runnerInfoOpts = stringKeySet("-V", "--version", "-h", "--help")
+	runnerCodeOpts = stringKeySet("-c", "-e", "-", "--eval", "--print", "-r", "-f")
+)
+
 // inlineCodeRunnerWrites fails closed on interpreters given inline code. The
 // code can open any path without a redirect or destination argument, so the
 // guard cannot prove which paths are written.
@@ -599,27 +587,22 @@ func inlineCodeRunnerWrites(body string) bool {
 		if j := strings.IndexFunc(name, func(r rune) bool { return r >= '0' && r <= '9' }); j > 0 {
 			name = name[:j]
 		}
-		switch strings.TrimRight(name, "-.") {
-		case "python", "node", "ruby", "perl", "php", "lua", "deno", "bun", "awk", "gawk":
-			program := false
-			for j := i + 1; j < len(words) && !words[j].sep; j++ {
-				t := words[j].text
-				if t == "" {
-					continue
-				}
-				switch t {
-				case "-V", "--version", "-h", "--help":
-					continue
-				}
-				program = true
-				switch t {
-				case "-c", "-e", "-", "--eval", "--print", "-r", "-f":
-					return true
-				}
+		if !inlineRunners.has(strings.TrimRight(name, "-.")) {
+			continue
+		}
+		program := false
+		for j := i + 1; j < len(words) && !words[j].sep; j++ {
+			t := words[j].text
+			if t == "" || runnerInfoOpts.has(t) {
+				continue
 			}
-			if program {
+			program = true
+			if runnerCodeOpts.has(t) {
 				return true
 			}
+		}
+		if program {
+			return true
 		}
 	}
 	return false
@@ -722,13 +705,9 @@ func embeddedWriteTargetsDepth(body string, depth int) ([]string, bool) {
 	return out, true
 }
 
-func isShellOperator(word string) bool {
-	switch word {
-	case ">", ">>", ">|", "<", "<<", "&&", "||", ";":
-		return true
-	}
-	return false
-}
+var shellOperators = stringKeySet(">", ">>", ">|", "<", "<<", "&&", "||", ";")
+
+func isShellOperator(word string) bool { return shellOperators[word] }
 
 // redirectTargets is the test-facing form. shellWrites carries the strictness
 // flag that lets an ambiguous quote fail closed.
@@ -870,6 +849,9 @@ func commandDestinationPath(raw string) string {
 	return p
 }
 
+var commandWrappers = stringKeySet("sudo", "env", "command", "nice", "time", "nohup", "exec",
+	"setsid", "unbuffer", "stdbuf", "chrt", "ionice", "taskset", "timeout", "doas")
+
 // commandName walks wrappers (sudo/env/nice/time), their options and leading
 // NAME=value assignments so a writer hidden behind any of them is still judged.
 func commandName(words []shellWord, at int) (string, int, []string) {
@@ -880,10 +862,7 @@ func commandName(words []shellWord, at int) (string, int, []string) {
 		return "", at, out
 	}
 	name := filepath.Base(words[at].text)
-	for name == "sudo" || name == "env" || name == "command" || name == "nice" || name == "time" ||
-		name == "nohup" || name == "exec" || name == "setsid" || name == "unbuffer" ||
-		name == "stdbuf" || name == "chrt" || name == "ionice" || name == "taskset" ||
-		name == "timeout" || name == "doas" {
+	for commandWrappers.has(name) {
 		at = skipAssignments(words, at+1)
 		for at < len(words) {
 			text := words[at].text
@@ -967,71 +946,65 @@ func assignmentWord(text string) bool {
 	return true
 }
 
-// valueOption reports whether a truncate/shred option consumes the next word,
-// so the value is not mistaken for a target path.
-func valueOption(option string) bool {
-	switch option {
-	case "-s", "--size", "-n", "--iterations", "-r", "--reference":
-		return true
+// optionSet is the data form of an option predicate. One lookup replaces a
+// per-tool switch, so a new option is a table edit rather than another branch.
+type optionSet map[string]bool
+
+func opts(names ...string) optionSet {
+	s := make(optionSet, len(names))
+	for _, name := range names {
+		s[name] = true
 	}
-	return false
+	return s
 }
 
-// patchValueOption reports whether a patch option consumes the next word as a
-// value, not a target file. Without this, -o FILE names FILE as a patch target
-// although it is the output file.
-func patchValueOption(option string) bool {
-	switch option {
-	case "-o", "--output", "-i", "--input", "-r", "--reject-file", "-D", "--debug",
+func (s optionSet) has(option string) bool { return s[option] }
+
+func stringKeySet(keys ...string) optionSet {
+	s := make(optionSet, len(keys))
+	for _, key := range keys {
+		s[key] = true
+	}
+	return s
+}
+
+var (
+	// valueOpts: truncate/shred options consuming the next word.
+	valueOpts        = opts("-s", "--size", "-n", "--iterations", "-r", "--reference")
+	valueOption      = valueOpts.has
+	patchValueOption = opts("-o", "--output", "-i", "--input", "-r", "--reject-file", "-D", "--debug",
 		"-F", "--fuzz", "-p", "-B", "--prefix", "-Y", "--basename-prefix",
 		"-z", "--suffix", "-g", "--get", "-b", "--backup", "-V", "--version-control",
-		"-E", "--diff", "-T", "--file", "-d", "--directory":
-		return true
+		"-E", "--diff", "-T", "--file", "-d", "--directory").has
+	patchOutputOpts = opts("-o", "--output", "-r", "--reject-file", "-B", "--prefix", "-Y", "--basename-prefix",
+		"-z", "--suffix", "-b", "--backup", "-V", "--version-control",
+		"-E", "--diff", "-T", "--file", "-d", "--directory")
+	touchValueOpts      = opts("-d", "--date", "-r", "--reference", "-t")
+	schedulingValueOpts = opts("-i", "-o", "-e", "-p", "-n", "-c", "-k", "--input", "--output",
+		"--error", "--pid", "--class", "--classdata", "--cpu-list", "--signal", "--kill-after")
+	wrapperValueOpts = map[string]optionSet{
+		"sudo":    opts("-u", "-U", "-g", "-C", "-R", "-h", "-p", "-r", "-t", "-T", "-P", "-D", "-a", "-A", "--user", "--other-user", "--group", "--close-from", "--prompt", "--chdir", "--chroot", "--host", "--askpass"),
+		"env":     opts("-u", "-S", "-C", "--unset", "--split-string", "--chdir"),
+		"nice":    opts("-n", "--adjustment"),
+		"time":    opts("-o", "--output", "-a", "--append"),
+		"stdbuf":  schedulingValueOpts,
+		"chrt":    schedulingValueOpts,
+		"ionice":  schedulingValueOpts,
+		"taskset": schedulingValueOpts,
+		"timeout": schedulingValueOpts,
 	}
-	return false
-}
+)
 
 // patchOutputOption reports options whose value names a file patch writes
 // outside its operands. Such a destination cannot be licensed by reading the
 // operands, so the caller fails closed.
 func patchOutputOption(option string) bool {
-	switch option {
-	case "-o", "--output", "-r", "--reject-file", "-B", "--prefix", "-Y", "--basename-prefix",
-		"-z", "--suffix", "-b", "--backup", "-V", "--version-control",
-		"-E", "--diff", "-T", "--file", "-d", "--directory":
-		return true
-	}
-	return strings.HasPrefix(option, "-o") && len(option) > 2
+	return patchOutputOpts.has(option) || strings.HasPrefix(option, "-o") && len(option) > 2
 }
 
 // wrapperValueOption reports whether a wrapper option consumes the next word.
 func wrapperValueOption(wrapper, option string) bool {
-	switch wrapper {
-	case "sudo":
-		switch option {
-		case "-u", "-U", "-g", "-C", "-R", "-h", "-p", "-r", "-t", "-T", "-P", "-D", "-a", "-A",
-			"--user", "--other-user", "--group", "--close-from", "--prompt", "--chdir", "--chroot", "--host", "--askpass":
-			return true
-		}
-	case "env":
-		switch option {
-		case "-u", "-S", "-C", "--unset", "--split-string", "--chdir":
-			return true
-		}
-	case "nice":
-		return option == "-n" || option == "--adjustment"
-	case "setsid", "unbuffer":
-		return false
-	case "time":
-		return option == "-o" || option == "--output" || option == "-a" || option == "--append"
-	case "stdbuf", "chrt", "ionice", "taskset", "timeout":
-		switch option {
-		case "-i", "-o", "-e", "-p", "-n", "-c", "-k", "--input", "--output", "--error",
-			"--pid", "--class", "--classdata", "--cpu-list", "--signal", "--kill-after":
-			return true
-		}
-	}
-	return false
+	return wrapperValueOpts[wrapper].has(option)
 }
 
 // wrapperOutputTargets names files written by a wrapper's own options, not by
@@ -1082,6 +1055,252 @@ func optionName(text string) string {
 	return text
 }
 
+// writeExtractor names the files a command writes. A false result means the
+// command writes through a path this guard cannot name, so the caller fails
+// closed.
+type writeExtractor func(name string, args []shellWord) ([]string, bool)
+
+// fromArgs adapts an extractor that does not need the command name.
+func fromArgs(fn func([]shellWord) ([]string, bool)) writeExtractor {
+	return func(_ string, args []shellWord) ([]string, bool) { return fn(args) }
+}
+
+// fromPaths adapts an extractor that only ever names paths.
+func fromPaths(fn func([]shellWord) []string) writeExtractor {
+	return func(_ string, args []shellWord) ([]string, bool) { return fn(args), true }
+}
+
+// operandTargets names every non-option operand. valueOpts lists options whose
+// value is data, not a target; related tools share this walk.
+func operandTargets(_ string, args []shellWord) ([]string, bool) {
+	return operandTargetsSkipping(args, nil)
+}
+
+func operandTargetsSkipping(args []shellWord, valueOpts optionSet) ([]string, bool) {
+	var out []string
+	for i := 0; i < len(args); i++ {
+		w := args[i].text
+		if w == "" || strings.HasPrefix(w, "-") {
+			if valueOpts.has(optionName(w)) && !strings.Contains(w, "=") && i+1 < len(args) {
+				i++
+			}
+			continue
+		}
+		if p := rawPath(w); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out, true
+}
+
+func touchTargets(_ string, args []shellWord) ([]string, bool) {
+	return operandTargetsSkipping(args, touchValueOpts)
+}
+
+// copyTargets judges cp/mv/install destinations and truncate/shred operands.
+// Options that create derived or backup files name no path this guard can see,
+// so they fail closed.
+func copyTargets(name string, args []shellWord) ([]string, bool) {
+	for _, w := range args {
+		opt := optionName(w.text)
+		if name == "cp" && opt == "--parents" ||
+			name == "mv" && (opt == "-b" || opt == "--backup") ||
+			name == "install" && (opt == "-C" || opt == "-D") {
+			return nil, false
+		}
+	}
+	var dirs []string
+	rest := args
+	if name == "cp" || name == "mv" || name == "install" {
+		dirs, rest = splitTargetDirectory(args)
+	}
+	if len(dirs) > 0 {
+		var out []string
+		for _, dir := range dirs {
+			if p := commandDestinationPath(dir); p != "" {
+				out = append(out, p)
+			}
+		}
+		return out, true
+	}
+	if name == "truncate" || name == "shred" {
+		return operandTargetsSkipping(rest, valueOpts)
+	}
+	var operands []string
+	for _, w := range rest {
+		if w.text == "" || strings.HasPrefix(w.text, "-") {
+			continue
+		}
+		operands = append(operands, w.text)
+	}
+	if len(operands) == 0 {
+		return nil, true
+	}
+	last := operands[len(operands)-1]
+	out := []string{}
+	if p := commandDestinationPath(last); p != "" {
+		out = append(out, p)
+	}
+	// mv removes its sources, so a source that was never read is a write too.
+	if name == "mv" {
+		for _, src := range operands[:len(operands)-1] {
+			if p := rawPath(src); p != "" {
+				out = append(out, p)
+			}
+		}
+	}
+	return out, true
+}
+
+// modeTargets handles chmod/chown/chgrp/chflags. The first operand is the mode
+// or owner unless --reference makes the operands paths.
+func modeTargets(_ string, args []shellWord) ([]string, bool) {
+	mode, reference := false, false
+	var out []string
+	for j := 0; j < len(args); j++ {
+		w := args[j].text
+		if w == "" || strings.HasPrefix(w, "-") {
+			opt := optionName(w)
+			if opt == "-r" || opt == "--reference" || strings.HasPrefix(w, "--reference=") {
+				reference = true
+				if j+1 < len(args) {
+					j++
+				}
+				continue
+			}
+			if valueOption(w) && j+1 < len(args) {
+				j++
+			}
+			continue
+		}
+		if !mode && !reference {
+			mode = true
+			continue
+		}
+		if p := rawPath(w); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out, true
+}
+
+func patchTargets(_ string, args []shellWord) ([]string, bool) {
+	named := false
+	var out []string
+	for j := 0; j < len(args); j++ {
+		w := args[j].text
+		if w == "" || w == "--" {
+			continue
+		}
+		if strings.HasPrefix(w, "-") {
+			name := optionName(w)
+			if patchOutputOption(name) {
+				return nil, false
+			}
+			if patchValueOption(name) && j+1 < len(args) {
+				j++
+			}
+			continue
+		}
+		named = true
+		if p := rawPath(w); p != "" {
+			out = append(out, p)
+		}
+	}
+	if !named {
+		return nil, false
+	}
+	return out, true
+}
+
+func sortTargets(_ string, args []shellWord) ([]string, bool) {
+	var out []string
+	for j := 0; j < len(args); j++ {
+		w := args[j].text
+		switch {
+		case w == "-o" || w == "--output":
+			if j+1 < len(args) {
+				j++
+				if p := rawPath(args[j].text); p != "" {
+					out = append(out, p)
+				}
+			}
+		case strings.HasPrefix(w, "--output="):
+			if p := rawPath(strings.TrimPrefix(w, "--output=")); p != "" {
+				out = append(out, p)
+			}
+		case strings.HasPrefix(w, "-o") && len(w) > 2 && !strings.HasPrefix(w, "--"):
+			if p := rawPath(w[2:]); p != "" {
+				out = append(out, p)
+			}
+		}
+	}
+	return out, true
+}
+
+func findTargets(_ string, args []shellWord) ([]string, bool) {
+	for _, w := range args {
+		switch w.text {
+		case "-exec", "-execdir", "-ok", "-okdir", "-delete",
+			"-fprint", "-fprint0", "-fprintf", "-fls":
+			return nil, false
+		}
+	}
+	return nil, true
+}
+
+func ddTargets(_ string, args []shellWord) ([]string, bool) {
+	var out []string
+	for _, w := range args {
+		if strings.HasPrefix(w.text, "of=") {
+			if p := rawPath(strings.TrimPrefix(w.text, "of=")); p != "" {
+				out = append(out, p)
+			}
+		}
+	}
+	return out, true
+}
+
+// inplaceForbidden covers perl/ruby: -i rewrites the input in place and its
+// backup name is not always visible in the command.
+func inplaceForbidden(_ string, args []shellWord) ([]string, bool) {
+	for _, w := range args {
+		if w.text == "-i" || strings.HasPrefix(w.text, "-i") && !strings.HasPrefix(w.text, "--") || shortClusterHas(w.text, 'i') {
+			return nil, false
+		}
+	}
+	return nil, true
+}
+
+func awkOnly(_ string, args []shellWord) ([]string, bool) {
+	if awkInPlace(args) {
+		return nil, false
+	}
+	return nil, true
+}
+
+func failClosed(_ string, _ []shellWord) ([]string, bool) { return nil, false }
+
+// commandWriteExtractors is the tool registry. Related tools share one
+// extractor; a command absent from the table writes no file by itself.
+var commandWriteExtractors = map[string]writeExtractor{
+	"tee": operandTargets, "touch": touchTargets,
+	"cp": copyTargets, "mv": copyTargets, "install": copyTargets,
+	"truncate": copyTargets, "shred": copyTargets,
+	"rm": operandTargets, "unlink": operandTargets, "rmdir": operandTargets,
+	"mkdir": operandTargets, "ln": operandTargets, "link": operandTargets, "mkfifo": operandTargets,
+	"perl": inplaceForbidden, "ruby": inplaceForbidden,
+	"sort": sortTargets, "chmod": modeTargets, "chown": modeTargets,
+	"chgrp": modeTargets, "chflags": modeTargets,
+	"patch": patchTargets, "find": findTargets, "dd": ddTargets,
+	"sed": fromArgs(sedInPlaceTargets), "curl": fromArgs(curlTargets), "wget": fromArgs(wgetTargets),
+	"rsync": fromPaths(rsyncTargets), "tar": fromArgs(tarTargets), "unzip": fromArgs(unzipTargets),
+	"openssl": fromPaths(opensslTargets), "git": fromArgs(gitWriteTargets),
+	"gzip": compressionTargets, "gunzip": compressionTargets, "bzip2": compressionTargets,
+	"bunzip2": compressionTargets, "xz": compressionTargets, "unxz": compressionTargets, "zip": compressionTargets,
+	"xargs": failClosed, "awk": awkOnly, "gawk": awkOnly,
+}
+
 // commandWriteTargets names files written by shell commands that carry no
 // redirect. Only destinations are judged: a copy source is a read, not a write.
 // The bool is false when the command writes but its destination cannot be named
@@ -1103,275 +1322,12 @@ func commandWriteTargets(cmd string) ([]string, bool) {
 		for end < len(words) && !words[end].sep {
 			end++
 		}
-		args := words[i+1 : end]
-		switch name {
-		case "tee", "touch":
-			for j := 0; j < len(args); j++ {
-				w := args[j]
-				if w.text == "" {
-					continue
-				}
-				if strings.HasPrefix(w.text, "-") {
-					// touch -d/-r/-t take a time or reference file, not a target.
-					switch w.text {
-					case "-d", "--date", "-r", "--reference", "-t":
-						if j+1 < len(args) {
-							j++
-						}
-					}
-					continue
-				}
-				if p := rawPath(w.text); p != "" {
-					out = append(out, p)
-				}
-			}
-		case "cp", "mv", "install", "truncate", "shred":
-			// These options create derived or backup files whose names are not
-			// present in the command, so they cannot be licensed by a path.
-			for _, w := range args {
-				opt := optionName(w.text)
-				if name == "cp" && opt == "--parents" ||
-					name == "mv" && (opt == "-b" || opt == "--backup") ||
-					name == "install" && (opt == "-C" || opt == "-D") {
-					return nil, false
-				}
-			}
-			var dirs []string
-			rest := args
-			if name == "cp" || name == "mv" || name == "install" {
-				dirs, rest = splitTargetDirectory(args)
-			}
-			if len(dirs) > 0 {
-				for _, dir := range dirs {
-					if p := commandDestinationPath(dir); p != "" {
-						out = append(out, p)
-					}
-				}
-				break
-			}
-			var operands []string
-			for _, w := range rest {
-				if w.text == "" || strings.HasPrefix(w.text, "-") {
-					continue
-				}
-				operands = append(operands, w.text)
-			}
-			if name == "truncate" || name == "shred" {
-				// Both rewrite every operand, not just the last one, and both
-				// take option values (-s/--size, -n/--iterations, -r/--reference)
-				// that are not paths.
-				for j := 0; j < len(rest); j++ {
-					w := rest[j].text
-					if w == "" {
-						continue
-					}
-					if strings.HasPrefix(w, "-") {
-						if valueOption(w) && j+1 < len(rest) {
-							j++
-						}
-						continue
-					}
-					if p := rawPath(w); p != "" {
-						out = append(out, p)
-					}
-				}
-				break
-			}
-			last := ""
-			if len(operands) > 0 {
-				last = operands[len(operands)-1]
-			}
-			if name == "cp" || name == "mv" || name == "install" {
-				if p := commandDestinationPath(last); p != "" {
-					out = append(out, p)
-				}
-				// mv removes its sources, so a source that was never read is a
-				// write too: renaming lets the caller reach it under a new name.
-				if name == "mv" {
-					for _, src := range operands[:max(0, len(operands)-1)] {
-						if p := rawPath(src); p != "" {
-							out = append(out, p)
-						}
-					}
-				}
-			} else if p := rawPath(last); p != "" {
-				out = append(out, p)
-			}
-		case "rm", "unlink", "rmdir", "mkdir", "ln", "link", "mkfifo":
-			// These name the target as their operand, with no source/destination
-			// split. A flag we do not understand could hide one, so fail closed.
-			for _, w := range args {
-				if w.text == "" {
-					continue
-				}
-				if strings.HasPrefix(w.text, "-") && w.text != "--" {
-					continue
-				}
-				if w.text == "--" {
-					continue
-				}
-				if p := rawPath(w.text); p != "" {
-					out = append(out, p)
-				}
-			}
-		case "perl", "ruby":
-			for _, w := range args {
-				if w.text == "-i" || (strings.HasPrefix(w.text, "-i") && !strings.HasPrefix(w.text, "--")) || shortClusterHas(w.text, 'i') {
-					return nil, false
-				}
-			}
-		case "sort":
-			// sort only writes a file with -o/--output; stdout is not a write.
-			for j := 0; j < len(args); j++ {
-				w := args[j].text
-				switch {
-				case w == "-o" || w == "--output":
-					if j+1 < len(args) {
-						j++
-						if p := rawPath(args[j].text); p != "" {
-							out = append(out, p)
-						}
-					}
-				case strings.HasPrefix(w, "--output="):
-					if p := rawPath(strings.TrimPrefix(w, "--output=")); p != "" {
-						out = append(out, p)
-					}
-				case strings.HasPrefix(w, "-o") && len(w) > 2 && !strings.HasPrefix(w, "--"):
-					if p := rawPath(w[2:]); p != "" {
-						out = append(out, p)
-					}
-				}
-			}
-		case "chmod", "chown", "chgrp", "chflags":
-			// Normally the first non-flag operand is the mode or owner. With
-			// --reference the reference file is an option value, so operands
-			// after it are paths.
-			mode := false
-			reference := false
-			for j := 0; j < len(args); j++ {
-				w := args[j].text
-				if w == "" || strings.HasPrefix(w, "-") {
-					opt := optionName(w)
-					if opt == "-r" || opt == "--reference" || strings.HasPrefix(w, "--reference=") {
-						reference = true
-						if !strings.Contains(w, "=") && j+1 < len(args) {
-							j++
-						}
-						continue
-					}
-					if valueOption(w) && j+1 < len(args) {
-						j++
-					}
-					continue
-				}
-				if !mode && !reference {
-					mode = true
-					continue
-				}
-				if p := rawPath(w); p != "" {
-					out = append(out, p)
-				}
-			}
-		case "patch":
-			// patch names its target as an operand; without one it patches the
-			// files named inside the diff, which cannot be read here.
-			named := false
-			for j := 0; j < len(args); j++ {
-				w := args[j].text
-				if w == "" || w == "--" {
-					continue
-				}
-				if strings.HasPrefix(w, "-") {
-					name := optionName(w)
-					if patchOutputOption(name) {
-						return nil, false
-					}
-					if patchValueOption(name) && j+1 < len(args) {
-						j++
-					}
-					continue
-				}
-				named = true
-				if p := rawPath(w); p != "" {
-					out = append(out, p)
-				}
-			}
-			if !named {
-				return nil, false
-			}
-		case "find":
-			// find runs arbitrary commands and deletes files; the operand it
-			// acts on is a predicate result, not a nameable path.
-			for _, w := range args {
-				switch w.text {
-				case "-exec", "-execdir", "-ok", "-okdir", "-delete",
-					"-fprint", "-fprint0", "-fprintf", "-fls":
-					return nil, false
-				}
-			}
-		case "dd":
-			for _, w := range args {
-				if strings.HasPrefix(w.text, "of=") {
-					if p := rawPath(strings.TrimPrefix(w.text, "of=")); p != "" {
-						out = append(out, p)
-					}
-				}
-			}
-		case "sed":
-			// sed only writes with -i/--in-place; without it the file is a read.
-			targets, ok := sedInPlaceTargets(args)
+		if extract, ok := commandWriteExtractors[name]; ok {
+			targets, ok := extract(name, words[i+1:end])
 			if !ok {
 				return nil, false
 			}
 			out = append(out, targets...)
-		case "curl":
-			targets, ok := curlTargets(args)
-			if !ok {
-				return nil, false
-			}
-			out = append(out, targets...)
-		case "wget":
-			targets, ok := wgetTargets(args)
-			if !ok {
-				return nil, false
-			}
-			out = append(out, targets...)
-		case "rsync":
-			out = append(out, rsyncTargets(args)...)
-		case "tar":
-			targets, ok := tarTargets(args)
-			if !ok {
-				return nil, false
-			}
-			out = append(out, targets...)
-		case "unzip":
-			targets, ok := unzipTargets(args)
-			if !ok {
-				return nil, false
-			}
-			out = append(out, targets...)
-		case "openssl":
-			out = append(out, opensslTargets(args)...)
-		case "gzip", "gunzip", "bzip2", "bunzip2", "xz", "unxz", "zip":
-			targets, ok := compressionTargets(name, args)
-			if !ok {
-				return nil, false
-			}
-			out = append(out, targets...)
-		case "git":
-			targets, ok := gitWriteTargets(args)
-			if !ok {
-				return nil, false
-			}
-			out = append(out, targets...)
-		case "xargs":
-			// xargs applies a wrapped command to generated arguments, so the
-			// real writer and its targets are not statically knowable.
-			return nil, false
-		case "awk", "gawk":
-			if awkInPlace(args) {
-				return nil, false
-			}
 		}
 	}
 	return out, true
@@ -1407,21 +1363,13 @@ func compressionTargets(name string, args []shellWord) ([]string, bool) {
 // gitWriteTargets judges path operands of git subcommands that overwrite the
 // working tree and fails closed for subcommands whose written paths are carried
 // inside a patch or a remote ref and cannot be named statically.
-func gitValueOption(name string) bool {
-	switch name {
-	case "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--exec-path":
-		return true
-	}
-	return false
-}
-
-func gitBoolOption(name string) bool {
-	switch name {
-	case "--bare", "--no-optional-locks", "--no-replace-objects", "--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs", "--no-pager", "-p", "--paginate", "-P", "--no-advice", "--version", "--help", "--html-path", "--man-path", "--info-path":
-		return true
-	}
-	return false
-}
+var (
+	gitValueOption = opts("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix",
+		"--config-env", "--exec-path").has
+	gitBoolOption = opts("--bare", "--no-optional-locks", "--no-replace-objects", "--literal-pathspecs",
+		"--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs", "--no-pager", "-p", "--paginate",
+		"-P", "--no-advice", "--version", "--help", "--html-path", "--man-path", "--info-path").has
+)
 
 func gitOutputTargets(rest []shellWord) ([]string, bool) {
 	var out []string
@@ -1554,12 +1502,6 @@ func gitWriteTargets(args []shellWord) ([]string, bool) {
 			out = append(out, p)
 		}
 		return out, true
-	case "archive":
-		targets, ok := gitOutputTargets(rest)
-		if !ok {
-			return nil, false
-		}
-		return targets, true
 	case "clone":
 		return gitCloneTargets(rest)
 	case "bundle":
@@ -1571,21 +1513,22 @@ func gitWriteTargets(args []shellWord) ([]string, bool) {
 			return nil, false
 		}
 		return []string{p}, true
-	case "clean", "config", "format-patch", "reset":
-		return nil, false
-	case "diff", "show", "log":
-		targets, ok := gitOutputTargets(rest)
-		if !ok {
-			return nil, false
-		}
-		return targets, true
-	case "apply", "am", "stash", "merge", "rebase", "pull", "cherry-pick", "revert":
-		return nil, false
-	case "switch", "worktree", "submodule", "init", "update-index", "checkout-index", "sparse-checkout":
+	}
+	if gitOutputSubs.has(sub) {
+		return gitOutputTargets(rest)
+	}
+	if gitFailClosedSubs.has(sub) {
 		return nil, false
 	}
 	return nil, true
 }
+
+var (
+	gitOutputSubs     = stringKeySet("archive", "diff", "show", "log")
+	gitFailClosedSubs = stringKeySet("clean", "config", "format-patch", "reset",
+		"apply", "am", "stash", "merge", "rebase", "pull", "cherry-pick", "revert",
+		"switch", "worktree", "submodule", "init", "update-index", "checkout-index", "sparse-checkout")
+)
 
 // awkInPlace reports whether awk/gawk rewrites its input files via -i inplace.
 // gitCloneTargets judges the final operand, not the first one: clone options
@@ -1642,31 +1585,20 @@ func gitCloneTargets(rest []shellWord) ([]string, bool) {
 	return []string{p}, true
 }
 
-func gitCloneValueOption(name string) bool {
-	switch name {
-	case "-b", "--branch", "-o", "--origin", "-u", "--upload-pack", "--depth",
+var (
+	gitCloneValueOption = opts("-b", "--branch", "-o", "--origin", "-u", "--upload-pack", "--depth",
 		"--shallow-since", "--shallow-exclude", "--jobs", "-j", "--filter",
 		"--server-option", "--config", "-c", "--file", "--bundle-uri",
-		"--reference", "--reference-if-able":
-		return true
-	}
-	return false
-}
-
-func gitCloneBoolOption(name string) bool {
-	switch name {
-	case "--bare", "--mirror", "--no-checkout", "--single-branch",
+		"--reference", "--reference-if-able").has
+	gitCloneBoolOption = opts("--bare", "--mirror", "--no-checkout", "--single-branch",
 		"--no-single-branch", "--no-tags", "--recurse-submodules", "--recursive",
 		"--shallow-submodules", "--no-shallow-submodules", "--remote-submodules",
 		"--no-remote-submodules", "--resolve-undo", "--no-resolve-undo",
 		"--verbose", "-v", "--quiet", "-q", "--progress", "--no-progress",
 		"--local", "--no-local", "--hardlinks", "--no-hardlinks", "--shared",
 		"--reject-shallow", "--no-reject-shallow", "--sparse", "--no-sparse",
-		"--ipv4", "--ipv6", "--also-filter-submodules", "--no-also-filter-submodules":
-		return true
-	}
-	return false
-}
+		"--ipv4", "--ipv6", "--also-filter-submodules", "--no-also-filter-submodules").has
+)
 
 func awkInPlace(args []shellWord) bool {
 	for _, w := range args {
@@ -1865,6 +1797,10 @@ func shortClusterHas(w string, r byte) bool {
 	return strings.IndexByte(w[2:], r) >= 0
 }
 
+// curlWriterOpts are curl options whose value names a written file.
+var curlWriterOpts = opts("-c", "--cookie-jar", "-D", "--dump-header", "--trace", "--trace-ascii",
+	"--libcurl", "--hsts", "--etag-save", "--alt-svc", "--trace-config")
+
 // curlTargets names files curl writes. -O derives the name from the URL at run
 // time, so it cannot be named here and fails closed. -c/-D/--trace/-ascii/--libcurl
 // write a file too; "-" is a stream, not a file.
@@ -1873,15 +1809,6 @@ func curlTargets(args []shellWord) ([]string, bool) {
 	// names collects -o/--output arguments, which --output-dir relocates.
 	var names []string
 	outputDir := ""
-	// writerOpt reports whether w is a curl option that names a written file.
-	writerOpt := func(w string) bool {
-		switch w {
-		case "-c", "--cookie-jar", "-D", "--dump-header", "--trace", "--trace-ascii",
-			"--libcurl", "--hsts", "--etag-save", "--alt-svc", "--trace-config":
-			return true
-		}
-		return false
-	}
 	for i := 0; i < len(args); i++ {
 		w := args[i].text
 		if w == "" {
@@ -1897,7 +1824,7 @@ func curlTargets(args []shellWord) ([]string, bool) {
 			}
 		case w == "-O" || w == "--remote-name" || strings.HasPrefix(w, "--remote-name-"):
 			return nil, false
-		case writerOpt(w):
+		case curlWriterOpts.has(w):
 			if i+1 >= len(args) {
 				return nil, false
 			}
@@ -1917,7 +1844,7 @@ func curlTargets(args []shellWord) ([]string, bool) {
 			names = append(names, strings.TrimPrefix(w, "--output="))
 		case strings.HasPrefix(w, "--") && strings.Contains(w, "="):
 			opt, value, _ := strings.Cut(w, "=")
-			if writerOpt(opt) && value != "-" {
+			if curlWriterOpts.has(opt) && value != "-" {
 				if p := rawPath(value); p != "" {
 					out = append(out, p)
 				}
@@ -2203,18 +2130,12 @@ func rsyncTargets(args []shellWord) []string {
 
 // rsyncValueOption reports whether an rsync option consumes the next word as a
 // rule, remote shell or pattern instead of naming an operand.
-func rsyncValueOption(option string) bool {
-	switch option {
-	case "-e", "--rsh", "-f", "--filter", "--exclude", "--include",
-		"--files-from", "--rsync-path", "--exclude-from", "--include-from",
-		"--password-file", "--log-file", "--partial-dir", "--temp-dir",
-		"--backup-dir", "--compare-dest", "--copy-dest", "--link-dest",
-		"--chmod", "--chown", "--timeout", "--contimeout", "--bwlimit",
-		"--port", "--sockopts", "--address", "--out-format":
-		return true
-	}
-	return false
-}
+var rsyncValueOption = opts("-e", "--rsh", "-f", "--filter", "--exclude", "--include",
+	"--files-from", "--rsync-path", "--exclude-from", "--include-from",
+	"--password-file", "--log-file", "--partial-dir", "--temp-dir",
+	"--backup-dir", "--compare-dest", "--copy-dest", "--link-dest",
+	"--chmod", "--chown", "--timeout", "--contimeout", "--bwlimit",
+	"--port", "--sockopts", "--address", "--out-format").has
 
 // splitTargetDirectory separates cp/mv/install's explicit destination option
 // from the source operands, so the source is not mistaken for the write target.
@@ -2369,9 +2290,11 @@ func toolSegments(tool string) []string {
 	})
 }
 
-func isWriteTool(tool string) bool {
+// hasVerb matches a tool against a verb family after segmenting snake/kebab
+// and camelCase names. One matcher serves every classifier.
+func hasVerb(tool string, verbs []string) bool {
 	for _, seg := range toolSegments(tool) {
-		for _, v := range writeVerbs {
+		for _, v := range verbs {
 			if seg == v {
 				return true
 			}
@@ -2379,6 +2302,10 @@ func isWriteTool(tool string) bool {
 	}
 	return false
 }
+
+var editorVerbs = []string{"editor"}
+
+func isWriteTool(tool string) bool { return hasVerb(tool, writeVerbs) }
 
 // readVerbs name the tools whose path arguments are observations of a file.
 // A tool with no read verb cannot license a write merely by naming a path.
@@ -2388,17 +2315,7 @@ var readVerbs = []string{
 }
 
 func isReadTool(tool string) bool {
-	if isWriteTool(tool) || isCommandTool(tool) || isEditorTool(tool) {
-		return false
-	}
-	for _, seg := range toolSegments(tool) {
-		for _, v := range readVerbs {
-			if seg == v {
-				return true
-			}
-		}
-	}
-	return false
+	return !isWriteTool(tool) && !isCommandTool(tool) && !isEditorTool(tool) && hasVerb(tool, readVerbs)
 }
 
 // commandVerbs name the tools that run a shell command, so the destructive-arg
@@ -2411,22 +2328,5 @@ var commandVerbs = []string{
 	"execute", "script", "python", "node", "deno", "zsh", "fish", "pwsh", "powershell",
 }
 
-func isEditorTool(tool string) bool {
-	for _, seg := range toolSegments(tool) {
-		if seg == "editor" {
-			return true
-		}
-	}
-	return false
-}
-
-func isCommandTool(tool string) bool {
-	for _, seg := range toolSegments(tool) {
-		for _, v := range commandVerbs {
-			if seg == v {
-				return true
-			}
-		}
-	}
-	return false
-}
+func isEditorTool(tool string) bool  { return hasVerb(tool, editorVerbs) }
+func isCommandTool(tool string) bool { return hasVerb(tool, commandVerbs) }

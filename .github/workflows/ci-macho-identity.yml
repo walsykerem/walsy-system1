@@ -1,0 +1,60 @@
+name: Mach-O identity
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macho-identity:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
+        with:
+          persist-credentials: false
+
+      - name: Read repository-local toolchain pin
+        id: pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          tool="$(sed -n 's/.*"toolchain":"\([^"]*\)".*/\1/p' walsy-system1.digest.json)"
+          if [[ "$tool" != go[0-9]*" darwin/arm64 "* ]]; then
+            echo "unsupported toolchain pin: $tool"
+            exit 1
+          fi
+          version="${tool#go}"
+          echo "version=${version%% *}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up pinned Go
+        uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
+        with:
+          # The digest is byte-exact; go-version-file (go 1.26) drifts by patch.
+          go-version: ${{ steps.pin.outputs.version }}
+
+      - name: Build and compare with digest
+        shell: bash
+        env:
+          CGO_ENABLED: "0"
+          GOFLAGS: ""
+        run: |
+          set -euo pipefail
+          runner="$(go env GOVERSION)"
+          version="$(sed -n 's/.*"toolchain":"go\([0-9.]*\) .*/\1/p' walsy-system1.digest.json)"
+          [ "$runner" = "go$version" ] || { echo "runner $runner != digest toolchain go$version"; exit 1; }
+          [ "$(go env GOOS)" = darwin ] && [ "$(go env GOARCH)" = arm64 ] || { echo "runner is $(go env GOOS)/$(go env GOARCH), digest pins darwin/arm64"; exit 1; }
+          GOFLAGS= CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/walsy-system1" ./cmd/walsy-system1
+          actual="$(shasum -a 256 "$RUNNER_TEMP/walsy-system1" | awk '{print $1}')"
+          size="$(stat -f %z "$RUNNER_TEMP/walsy-system1")"
+          want="$(sed -n 's/.*"file_sha256":"\([0-9a-f]*\)".*/\1/p' walsy-system1.digest.json)"
+          want_size="$(sed -n 's/.*"size":\([0-9]*\).*/\1/p' walsy-system1.digest.json)"
+          [ -n "$want" ] && [ -n "$want_size" ] || { echo "walsy-system1.digest.json has no size/sha256"; exit 1; }
+          echo "darwin/arm64 binary: sha256=$actual size=$size toolchain=$runner"
+          [ "$actual" = "$want" ] || { echo "digest drift: build $actual vs pinned $want"; exit 1; }
+          [ "$size" = "$want_size" ] || { echo "size drift: build $size vs pinned $want_size"; exit 1; }
+          echo "binary matches walsy-system1.digest.json"

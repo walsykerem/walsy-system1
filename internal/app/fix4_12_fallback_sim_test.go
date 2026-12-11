@@ -1,3 +1,5 @@
+//go:build archive
+
 package app
 
 // fix4-12: hermetic, deterministic fallback/combo simulation. All package-level

@@ -1,3 +1,5 @@
+//go:build archive
+
 package app
 
 // Genuine simulation for MANIFEST YC7 and YC8 (batch B34). No production file

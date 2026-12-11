@@ -1,3 +1,5 @@
+//go:build archive
+
 package app
 
 // Hermetic behavioural simulations for MANIFEST N21 and N23.

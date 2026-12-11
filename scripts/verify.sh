@@ -104,6 +104,9 @@ CGO_ENABLED=0 go vet ./scripts/...
 
 echo "== 8/10 decision_items checksum =="
 if command -v sha256sum >/dev/null 2>&1; then sha256sum -c decision_items.json.sha256.sig; else shasum -a 256 -c decision_items.json.sha256.sig; fi
+# Read-only pin check: it cannot rewrite evidence and fails only when a clean
+# tree's claim text no longer matches the recorded finalgate pin.
+./scripts/evidence-refresh.sh
 
 echo "== 9/10 release gate =="
 # Opt-in: the release gate needs RELEASE_APPROVAL, a config m1_approval_owner,

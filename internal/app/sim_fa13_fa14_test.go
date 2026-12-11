@@ -1,3 +1,5 @@
+//go:build archive
+
 package app
 
 // Genuine simulation for MANIFEST FA13 and FA14.

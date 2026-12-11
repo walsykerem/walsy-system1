@@ -5,3 +5,4 @@ decision-selftest
 
 # local crash dumps / build outputs
 /core
+/.codegraph/

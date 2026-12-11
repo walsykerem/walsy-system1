@@ -1,3 +1,5 @@
+//go:build archive
+
 package app
 
 // Static-only simulation proof for MANIFEST items N24 and N25.

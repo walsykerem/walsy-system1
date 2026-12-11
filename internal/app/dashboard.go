@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -277,7 +276,7 @@ func decodeRequest(w http.ResponseWriter, r *http.Request, v any) bool {
 	if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
 		return false
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBytes))
+	dec := json.NewDecoder(boundTransportBody(w, r, maxRequestBytes))
 	if dec.Decode(v) != nil {
 		return false
 	}
@@ -352,11 +351,7 @@ var unlockedGet = map[string]bool{
 // 127.0.0.1 would otherwise pass any Origin==Host comparison. Any loopback IP
 // accepted by the listener is accepted here.
 func loopbackHost(r *http.Request) bool {
-	host := r.Host
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	}
-	return isLoopbackHost(strings.Trim(host, "[]"))
+	return transportLoopbackHost(r)
 }
 
 // sameOrigin requires the Origin to equal r.Host exactly. Any other localhost
@@ -364,15 +359,7 @@ func loopbackHost(r *http.Request) bool {
 // dev page the write API. r.Host is loopback-validated before this runs.
 // Requests without an Origin (curl, CLI clients) are allowed.
 func sameOrigin(r *http.Request) bool {
-	origin := r.Header.Get("Origin")
-	if origin == "" {
-		return true
-	}
-	u, err := url.Parse(origin)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
-		return false
-	}
-	return u.Host == r.Host
+	return transportSameOrigin(r)
 }
 
 // uiFrameHeaders refuses framing by other sites while keeping this dashboard's
@@ -620,9 +607,7 @@ func soReleaseComplete() bool {
 	}
 	// Refuse redirects: a 30x would replay x-api-key to whatever host it names.
 	probe := *client
-	probe.CheckRedirect = func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}
+	probe.CheckRedirect = transportRefuseRedirect
 	body, err := json.Marshal(map[string]any{
 		"model": "clef",
 		"state": "stable release gate: verify all four attestations",
@@ -1211,14 +1196,7 @@ const (
 // serveDashboardContext drains in-flight requests when ctx is done, instead of
 // leaving a loopback server behind after its MCP transport is gone.
 func serveDashboardContext(ctx context.Context, ln net.Listener) error {
-	srv := &http.Server{
-		Addr:              ln.Addr().String(),
-		Handler:           NewDashboardHandler(),
-		ReadHeaderTimeout: httpReadHeaderTimeout,
-		ReadTimeout:       httpReadTimeout,
-		WriteTimeout:      buildTimeout + httpWriteTimeout,
-		IdleTimeout:       httpIdleTimeout,
-	}
+	srv := newTransportServer(ln.Addr().String(), NewDashboardHandler(), buildTimeout+httpWriteTimeout)
 	stopped := make(chan struct{})
 	go func() {
 		select {
