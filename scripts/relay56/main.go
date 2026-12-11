@@ -194,6 +194,15 @@ func shaFile(path string) string {
 	return verifykit.SHA256Hex(b)
 }
 
+// shaSource resolves a tracked test symlink before hashing the real file.
+func shaSource(path string) string {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		die(err)
+	}
+	return shaFile(resolved)
+}
+
 // buildTestBin makes a throwaway copy of the current source with only the
 // baked SO endpoint replaced. Production source and the shipped binary are
 // untouched; the transcript records both hashes so the limit is visible.
@@ -474,7 +483,7 @@ func main() {
 	fmt.Println("# relay56 live transcript")
 	fmt.Println("timestamp: " + time.Now().UTC().Format(time.RFC3339))
 	fmt.Println("harness: scripts/relay56/main.go sha256=" + shaFile(file))
-	fmt.Println("harness test: scripts/relay56/main_test.go sha256=" + shaFile(filepath.Join(dir, "main_test.go")))
+	fmt.Println("harness test: scripts/relay56/main_test.go sha256=" + shaSource(filepath.Join(dir, "main_test.go")))
 	fmt.Println("harness unix shim: scripts/relay56/harness_unix.go sha256=" + shaFile(filepath.Join(dir, "harness_unix.go")))
 	fmt.Println("harness windows shim: scripts/relay56/harness_windows.go sha256=" + shaFile(filepath.Join(dir, "harness_windows.go")))
 	fmt.Printf("binary: %s relay56-test (source copy, only soEndpointDefaultBase overridden; shipped %s walsy-system1 untouched)\n", shaFile(bin), shipped)

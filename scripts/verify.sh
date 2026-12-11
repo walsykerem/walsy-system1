@@ -16,6 +16,7 @@ cd "$(dirname "$0")/.."
 skipped=""
 
 echo "== 1/10 gofmt =="
+./scripts/collect-tests.sh --check
 unformatted="$(gofmt -l ./cmd ./internal ./scripts)"
 if [ -n "$unformatted" ]; then
   echo "gofmt needed for:" >&2

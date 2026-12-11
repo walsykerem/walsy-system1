@@ -23,8 +23,8 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 | Guard katmanı | 8 dosya, `write_guard.go` 2432 satır | Yazma, diff, destructive, attempt, admit rate, preflight | 4/5 güvenlik, 2/5 sadeleştirme |
 | Durum ve güvenlik | 7 dosya | 0700/0600 state, anahtar redaction, receipt zinciri, upgrade | 5/5 |
 | Dashboard ve UI | 5 dosya | Web UI, süreç başlatma, tek sahiplik claim dosyası | 4/5 |
-| Doğrulama araçları | 5 CLI, 13 CI workflow, 24 finalgate claim | Digest pinleme, transcript, sürüm kapıları | 5/5 disiplin, 3/5 maliyet |
-| Testler | 254 dosya, 56.762 satır | 1033 test fonksiyonu, 910 app testi | 4/5 kapsam, 2/5 bakım |
+| Doğrulama araçları | 5 CLI, 14 CI workflow, 24 finalgate claim | Digest pinleme, transcript, sürüm kapıları | 5/5 disiplin, 3/5 maliyet |
+| Testler | 254 dosya, 56.762 satır | 1033 test fonksiyonu, 917 app testi | 4/5 kapsam, 2/5 bakım |
 
 Üretim kodu 20.177 satır. Test kodu 56.762 satır. Oran 2.8 test satırı karşılığı 1 üretim satırı.
 
@@ -51,7 +51,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 | F09 | Evidence pinning is coupled to every source edit | overengineering | 0.8459 | 0.7889 | P1 | 0.9572 | medium | 0.9654 | Generate the pins from one script so a source change refreshes all evidence in one step. |
 | F10 | Normalization helpers are duplicated | overengineering | 0.8754 | 0.8599 | P1 | 0.9385 | low | 0.9622 | Move four helpers into one internal package and update callers. |
 | F11 | Release approval is still missing | geliştirme | 0.8825 | 0.6497 | P0 | 0.9592 | low | 0.9734 | Record RELEASE_APPROVAL with the named M1 owner. |
-| F12 | Mach-O identity is not proven in CI | geliştirme | 0.8786 | 0.6248 | P0 | 0.8309 | medium | 0.9667 | Add a darwin CI lane or a pinned cross-host identity check. |
+| F12 | Mach-O identity is proven in CI | geliştirme | 0.8786 | 0.6248 | P0 | 0.8309 | medium | 0.9667 | Keep the darwin runner and digest pin current. |
 | F13 | A port race exists in the signal test | geliştirme | 0.8971 | 0.6228 | P0 | 0.9267 | low | 0.9680 | Hold the probe listener until the child binds or retry on bind failure. |
 | F14 | Dashboard claim has no explicit exit cleanup | geliştirme | 0.8558 | 0.8408 | P0 | 0.8006 | low | 0.9487 | Remove the claim file on clean shutdown and keep liveness recovery for crashes. |
 | F15 | Weakest finalgate claim is close to the floor | geliştirme | 0.8933 | 0.7849 | P2 | 0.9344 | low | 0.9299 | Raise the weakest claim score above 0.85. |
@@ -92,7 +92,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 
 ### F05 Verification tooling has heavy process surface
 
-- Kanıt: Five custom Go CLIs, 13 GitHub workflow files, 24 finalgate claims and hash-pinned transcripts support a 58-production-file product.
+- Kanıt: Five custom Go CLIs, 14 GitHub workflow files, 24 finalgate claims and hash-pinned transcripts support a 58-production-file product.
 - Sınıf: overengineering (`answer_confidence=0.8639`, `confidence=0.4261`, `p=0.8639`)
 - Öncelik: P2 (`answer_confidence=0.8947`, `confidence=0.5143`, `p=0.8947`)
 - Efor: medium (`answer_confidence=0.9643`, `confidence=0.7776`, `p=0.9643`)
@@ -108,7 +108,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 
 ### F07 Documentation ledger is exhaustive
 
-- Kanıt: There are 51 markdown files and docs/SURFACES.md has click-by-click PASS rows A through G.
+- Kanıt: There are 51 markdown files and docs/SURFACES.md has click-by-click PASS rows A through G. The F rows were closed by fix11 real-handler e2e; named tests appear on D1, D3 and F1-F4.
 - Sınıf: overengineering (`answer_confidence=0.8125`, `confidence=0.3037`, `p=0.8125`)
 - Öncelik: P2 (`answer_confidence=0.9046`, `confidence=0.5459`, `p=0.9046`)
 - Efor: low (`answer_confidence=0.9831`, `confidence=0.8765`, `p=0.9831`)
@@ -132,7 +132,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 
 ### F10 Normalization helpers are duplicated
 
-- Kanıt: grep confirms validKey at state.go:49, foldKeyState at decision_bridge.go:366, stripInvisibles at route.go:212 and readBoundedRegular at diff_guard.go:91.
+- Kanıt: Source reads confirm validKey at state.go:49, foldKeyState at decision_bridge.go:366, stripInvisibles at route.go:212 and readBoundedRegular at diff_guard.go:91.
 - Sınıf: overengineering (`answer_confidence=0.8754`, `confidence=0.4575`, `p=0.8754`)
 - Öncelik: P1 (`answer_confidence=0.9385`, `confidence=0.6666`, `p=0.9385`)
 - Efor: low (`answer_confidence=0.9622`, `confidence=0.7680`, `p=0.9622`)
@@ -146,13 +146,13 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 - Efor: low (`answer_confidence=0.9734`, `confidence=0.8227`, `p=0.9734`)
 - Eylem: Record RELEASE_APPROVAL with the named M1 owner.
 
-### F12 Mach-O identity is not proven in CI
+### F12 Mach-O identity is proven in CI
 
-- Kanıt: docs/VERIFY.md says no CI lane proves the Mach-O identity; the linux lane pins a different artifact.
+- Kanıt: docs/VERIFY.md records the darwin lane in `.github/workflows/ci-macho-identity.yml`; the linux lane pins a different artifact in `ci-evidence-freshness.yml`.
 - Sınıf: improvement (`answer_confidence=0.8786`, `confidence=0.4667`, `p=0.8786`)
 - Öncelik: P0 (`answer_confidence=0.8309`, `confidence=0.4863`, `p=0.8309`)
 - Efor: medium (`answer_confidence=0.9667`, `confidence=0.7894`, `p=0.9667`)
-- Eylem: Add a darwin CI lane or a pinned cross-host identity check.
+- Eylem: Keep the darwin runner and digest pin current.
 
 ### F13 A port race exists in the signal test
 
@@ -164,7 +164,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 
 ### F14 Dashboard claim has no explicit exit cleanup
 
-- Kanıt: internal/app/dashboard_open.go writes a claim file with PID, addr and startedAt fields. No explicit cleanup on process exit was found.
+- Kanıt: internal/app/dashboard_open.go writes a claim file with PID, addr and startedAt fields. Process exit cleanup is not implemented.
 - Sınıf: improvement (`answer_confidence=0.8558`, `confidence=0.4048`, `p=0.8558`)
 - Öncelik: P0 (`answer_confidence=0.8006`, `confidence=0.4378`, `p=0.8006`)
 - Efor: low (`answer_confidence=0.9487`, `confidence=0.7082`, `p=0.9487`)
@@ -172,7 +172,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 
 ### F15 Weakest finalgate claim is close to the floor
 
-- Kanıt: FINALGATE-CURRENT.txt reports 24/24 closed claims, aggregate 0.8567 and minimum score 0.8066.
+- Kanıt: FINALGATE-CURRENT.txt reports 24/24 closed claims, aggregate 0.8581 and minimum score 0.8011.
 - Sınıf: improvement (`answer_confidence=0.8933`, `confidence=0.5101`, `p=0.8933`)
 - Öncelik: P2 (`answer_confidence=0.9344`, `confidence=0.6505`, `p=0.9344`)
 - Efor: low (`answer_confidence=0.9299`, `confidence=0.6339`, `p=0.9299`)

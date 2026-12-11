@@ -2,7 +2,7 @@
 
 Reference instance: `http://127.0.0.1:8787/`.
 
-Status key: `PASS` means works and verified, `GAP` means wrong and needs a fix, `UNVERIFIED` means not checked. Every row below is `PASS`. Four read-only agents checked A, B+C, D+E and F against source, httptest and a real Chrome instance on an isolated `:8794` port. The F rows were closed by fix11 real-handler e2e; test names are cited per row.
+Status key: `PASS` means works and verified, `GAP` means wrong and needs a fix, `UNVERIFIED` means not checked. Every row below is `PASS`. Four read-only agents checked A, B+C, D+E and F against source, httptest and a real Chrome instance on an isolated `:8794` port. The F rows were closed by fix11 real-handler e2e; named tests appear on D1, D3 and F1-F4.
 
 | ID | Owner | Entrypoint | Status | Evidence and result |
 | --- | --- | --- | --- | --- |

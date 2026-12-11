@@ -18,7 +18,7 @@ M1_RELEASE_APPROVAL_VALUE=m16221
 M1_RELEASE_APPROVAL_SOURCE=config:m1_approval_owner
 M1_RELEASE_APPROVAL_RULE=blocked_until_named_owner_exports_value_and_build_pins_match
 
-Machine check, repo-local only:
+Machine check, repo-local only, not read by release gate:
 `grep -q '^M1_RELEASE_APPROVAL=pending$' docs/TODO.md && grep -q '^M1_RELEASE_APPROVAL_OWNER=m16221$' docs/TODO.md && grep -q '^M1_RELEASE_APPROVAL_VALUE=m16221$' docs/TODO.md`
 
 `RELEASE_APPROVAL` is not exported. Value `m16221` is derived from local config `m1_approval_owner` and `approver`, which the release gate compares against the env owner. M1 stays BLOCKED until the named owner exports the value, config names the exact `m1_approval_tag` and `m1_approval_digest`, and the opt-in release gate passes. Never mark it done or grant release from a test fixture.

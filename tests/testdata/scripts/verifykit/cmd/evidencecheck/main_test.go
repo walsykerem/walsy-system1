@@ -1,0 +1,25 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"walsy-system1/scripts/verifykit"
+)
+
+func TestCheckCurrentRejectsStalePin(t *testing.T) {
+	claims := []verifykit.Claim{{ID: "K1", Text: "current claim"}}
+	fp := verifykit.FingerprintClaims(claims)
+	path := filepath.Join(t.TempDir(), "FINALGATE-CURRENT.txt")
+	body := fmt.Sprintf("CLAIMTEXT %064d closed 1/1\nK1   done    0.5000\n", 0)
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := checkCurrent(path, claims, fp)
+	if err == nil || !strings.Contains(err.Error(), "current claim text hashes to "+fp) {
+		t.Fatalf("stale pin error = %v, want a clear current-fingerprint message", err)
+	}
+}
