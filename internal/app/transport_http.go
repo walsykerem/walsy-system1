@@ -133,7 +133,9 @@ func protocolVersionSupported(r *http.Request) bool {
 }
 
 // originAllowed permits clients without Origin (non-browser) and browser
-// origins from loopback only. A mismatched browser origin is rejected with 403.
+// origins from the exact request Host only, and only when that Host is a
+// loopback address the listener accepts. A different origin is rejected with
+// 403, including another loopback port or a rebinding hostname.
 //
 // Note: this is a gate, not CORS. No Access-Control-Allow-Origin is ever sent
 // and OPTIONS is answered 405, so a real browser page cannot call this
@@ -149,7 +151,7 @@ func originAllowed(r *http.Request) bool {
 	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return false
 	}
-	return isLoopbackHost(u.Hostname())
+	return loopbackHost(r) && u.Host == r.Host
 }
 
 // sep2243Valid checks optional Mcp-Method/Mcp-Name headers against the frame.

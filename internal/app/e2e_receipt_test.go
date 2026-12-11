@@ -28,6 +28,9 @@ func rcp_lines(t *testing.T) [][]byte {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

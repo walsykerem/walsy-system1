@@ -7,8 +7,9 @@ one can be approved or failed on its own. Reference instance:
 Status key: PASS (works, verified) · GAP (wrong, fix needed) · UNVERIFIED.
 Verified by four read-only agents (A · B+C · D+E · G, source + httptest) and one
 real-browser agent (F, Chrome on an isolated :8794 instance). Round 9 evidence is
-source-checked and `go test ./...` only; no live-server curl was run, so rows
-touched in round 9 are marked `UNVERIFIED (source-checked)`, not live-verified.
+source-checked and `go test ./...` only. Rows touched in round 9 were marked
+`UNVERIFIED (source-checked)` then; the F rows below are closed by fix11
+real-handler e2e with the test names cited on each row.
 
 ## A — Providers (home rows + add form + provider sheet)
 
@@ -60,32 +61,32 @@ touched in round 9 are marked `UNVERIFIED (source-checked)`, not live-verified.
 
 ## D — Build
 
-- D1 six target buttons → `POST /ui/build-target` — PASS (selection readable from `TARGET:` line only, no `aria-pressed`)
+- D1 seven target buttons (darwin/arm64, darwin/amd64, linux/amd64, linux/arm64, windows/amd64, windows/arm64, native) → `POST /ui/build-target` — PASS (selection readable from `TARGET:` line only, no `aria-pressed`; `TestE2EPlatformTargetsUIAndRoute`)
 - D2 `NATIVE` → `POST /ui/build-target` — PASS (`darwin/arm64`)
-- D3 `BUILD SELECTED TARGET` → `POST /ui/build` — PASS (`BUILD OK: dist/…`, concurrent → `BUILD ALREADY RUNNING`, uncommitted working tree → `BUILD REFUSED: WORKING TREE HAS UNCOMMITTED CHANGES`)
+- D3 `BUILD SELECTED TARGET` → `POST /ui/build` — PASS (`BUILD OK: dist/…`, concurrent → `BUILD ALREADY RUNNING`, uncommitted working tree → `BUILD REFUSED: WORKING TREE HAS UNCOMMITTED CHANGES`; target → `GOOS`/`GOARCH` and `.exe` naming pinned by `TestE2EPlatformBuildPipeline`)
 - D4 build result page and `dist/` output — PASS (`dist/` gitignored)
+- D5 Windows cross-build — PASS (`GOOS=windows GOARCH=amd64|arm64 go build` rc=0 via stdlib `LockFileEx` + `noFollowFlag` shims; `os.OpenFile` maps `FILE_FLAG_OPEN_REPARSE_POINT` from the high flag bits, and the fstat regular-file check rejects symlink handles; no Windows binary executed. shortcut: Windows shim cannot inspect `Nlink`, so the hardlink read check is Unix-only; upgrade: query `GetFileInformationByHandle`)
 
 ## E — Infrastructure / global
 
 - E1 `GET /` — PASS · E2 `GET /style.css` — PASS · E3 `GET /favicon.ico` — PASS (204) · E4 `GET /api/health` — PASS
 - E5 unknown route — PASS (JSON 404 for a JSON `Accept`; a browser `Accept` gets the styled HTML 404 page)
-- E6 method and `sameOrigin` guards — PASS (dashboard answers 400 `method or origin not allowed` (`origin not allowed` / `method not allowed` on the split-guard routes) for wrong method or cross-origin; the MCP HTTP transport answers 405 wrong method / 403 cross-origin / 400 malformed)
+- E6 method and `sameOrigin` guards — PASS (dashboard answers 400 `method or origin not allowed` (`origin not allowed` / `method not allowed` on the split-guard routes) for wrong method or cross-origin; the MCP HTTP transport answers 405 wrong method / 403 cross-origin (including another loopback port or a rebinding Host) / 400 malformed)
 - E7 loopback `Host` guard — PASS
 - E8 `Cache-Control: no-store` — PASS (documents, assets, JSON)
 - E9 hash navigation — PASS (back button restores closed state; combo POSTs return to `/` without the hash, accepted)
 - E10 MCP `-transport tools` — PASS (`system1_status`, `system1_audit`, `system1_decide`)
 
-## F — Logs and prompts (UNVERIFIED (source-checked) in round 9; not live-verified)
+## F — Logs and prompts (PASS in fix11 e2e; round 9 was source-checked)
 
-- F1 `POST /api/logs/clear` — UNVERIFIED (source-checked) (`case "/api/logs/clear"` in `NewDashboardHandler`, `dashboard.go`): same-origin POST
-  clears the in-memory ring and `audit.jsonl`, returns `{"ok":true}`; the LOGS
+- F1 `POST /api/logs/clear` — PASS (`TestE2EFrontendLogsClearAndToast`, `TestDshClearEmptiesRingAndFile`, `TestDshClearDropsRotatedAuditTail`): same-origin POST
+  clears the in-memory ring and `audit.jsonl`, returns `{"ok":true}`; cross-origin POST is 400 and the LOGS
   sheet's `CLEAR LOGS` button confirms first.
-- F2 `POST /api/prompts/add` — UNVERIFIED (source-checked) (`case "/api/prompts/add"` in `NewDashboardHandler`, `dashboard.go`): same-origin JSON
-  `{name,text}` with both fields capped, returns `{"ok":true}`; `ADD PROMPT` in
-  the PROMPTS sheet keeps its plain POST fallback.
-- F3 LOGS sheet tail read — UNVERIFIED (source-checked) (`uiLogsSheet`, `auditLogRowsTail`, `auditLogEntries` in `logs.go`) — at most `logRingSize` newest
+- F2 `POST /api/prompts/add` — PASS (`TestE2EFrontendPromptsTaskBoardAndJSONAdd`, `TestDshPromptAddCapBoundary`, `TestFEUXPromptsAddContract`): same-origin JSON
+  `{name,text}` with both fields capped, returns `{"ok":true}`; `ADD PROMPT` keeps its plain POST fallback.
+- F3 LOGS sheet tail read — PASS (`TestDshLogTailNeverExceedsRingSize`, `TestDshLogRingEvictsAtDocumentedSize`, `TestDshAuditLineBytesWritten`) — at most `logRingSize` newest
   persisted rows from the last 1 MiB; a fresh load falls back to audit rows.
-- F4 Sheet toast forwarding — UNVERIFIED (source-checked) (`uiLogsSheet` reading `msg` via `uiMsgMs` in `ui.go`) — the redirect's `msg`/`MsgMs`
+- F4 Sheet toast forwarding — PASS (`TestE2EFrontendToastContract`, `TestE2EFrontendLogsClearAndToast`, `TestFEUXLogsClearContract`) — the redirect's `msg`/`MsgMs`
   render as a timed toast inside the LOGS iframe; `LOGS CLEARED` is `toast-ok`.
 
 ## Fixes applied after the audits

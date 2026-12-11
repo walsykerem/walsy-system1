@@ -373,11 +373,11 @@ func foldKeyState(obj map[string]any) {
 			for i := 0; i < len(words); i++ {
 				// "this same" is one redundant collocation: drop the pair without
 				// erasing which referent a lone "this"/"that" names.
-				if i+1 < len(words) && words[i] == "this" && words[i+1] == "same" {
+				if i+1 < len(words) && strings.EqualFold(words[i], "this") && strings.EqualFold(words[i+1], "same") {
 					i++
 					continue
 				}
-				if !keyStateFillers[words[i]] {
+				if !keyStateFillers[strings.ToLower(words[i])] {
 					out = append(out, words[i])
 				}
 			}
@@ -712,7 +712,20 @@ func (d *decisionBridge) decideWithKey(request []byte, base *[32]byte, identitie
 	}
 	r := d.flight.do(key, func() routeResult {
 		first := route(state, d.pin)
-		return d.reaskLowConfidence(state, first)
+		result := d.reaskLowConfidence(state, first)
+		// Store before flight removal so a late caller cannot start a second POST,
+		// but never inherit an answer from a swapped-out engine generation.
+		finalGen := d.pin.generation()
+		if finalGen == gen {
+			storeOK := result.Decision == decPin && passesKeyConfRule(result.LastDecision)
+			if storeOK || (result.Abstained && terminalNegative[result.Reason]) {
+				d.cache.store(key, cacheResult(result))
+				if storeOK {
+					d.setHold(finalGen, result.LastDecision.Conf)
+				}
+			}
+		}
+		return result
 	})
 	// Shadow only: preflight NEVER changes r. Recorded after r is final.
 	recordPreflight(p, r, d.preflight)
@@ -725,7 +738,6 @@ func (d *decisionBridge) decideWithKey(request []byte, base *[32]byte, identitie
 		}
 	}
 	admitStats.record(r.Decision == decPin)
-	admitConf := r.LastDecision.Conf
 	// FA8: once this bridge has admitted, a later below-cut re-vote on the same
 	// generation keeps the admit. Rotation clears the hold via syncHold.
 	// shortcut: only a >0.8 admit arms the hold; a 0.80 boundary admit stays
@@ -747,23 +759,6 @@ func (d *decisionBridge) decideWithKey(request []byte, base *[32]byte, identitie
 			"comparable", t.Comparable, "score_kind", t.ScoreKind,
 			"decided_by", t.DecidedBy, "winner", t.Winner,
 			"runner_up", t.RunnerUp, "reason", t.Reason)
-	}
-	// Terminal admits and short-lived terminal abstains are cached; transient
-	// and degraded states never are. Re-key after route: a successful admit may
-	// bump the pin generation while this call was in flight.
-	finalGen := d.pin.generation()
-	// A mid-flight engine swap invalidates the answer: neither the old nor the
-	// new generation may inherit a decision computed by the swapped-out engine.
-	// shortcut: only generation changes are guarded; a pin expiry alone is not a swap. Upgrade: track per-engine answer provenance.
-	if finalGen != gen {
-		return r
-	}
-	storeOK := r.Decision == decPin && passesKeyConfRule(r.LastDecision)
-	if storeOK || (r.Abstained && terminalNegative[r.Reason]) {
-		d.cache.store(key, cacheResult(r))
-		if storeOK {
-			d.setHold(finalGen, admitConf)
-		}
 	}
 	return r
 }
@@ -869,10 +864,6 @@ func (d *decisionBridge) decideFrameDetailed(raw []byte) (routeResult, soDecisio
 
 func (d *decisionBridge) decideFrameDetailedChecked(raw []byte, ident sessionIdentity) (routeResult, soDecision) {
 	return d.callDecideFrameDetailed(raw, []sessionIdentity{ident})
-}
-
-func safeDecideFrameDetailed(d *decisionBridge, raw []byte) (routeResult, soDecision, bool) {
-	return safeDecideFrameDetailedIdentities(d, raw, nil)
 }
 
 func safeDecideFrameDetailedChecked(d *decisionBridge, raw []byte, ident sessionIdentity) (routeResult, soDecision, bool) {
@@ -1148,10 +1139,6 @@ func (d *decisionBridge) enforcingGate(request []byte, identities ...sessionIden
 		return nil, false
 	}
 	tool := toolName(f.Params)
-	if f.Method == "initialize" {
-		// The documented budget boundary: a new MCP session starts a new budget.
-		routerBudgetReset()
-	}
 	// JSON-RPC 2.0 forbids replying to a notification (no id): gate it silently.
 	block := func(msg string) ([]byte, bool) {
 		if len(f.ID) == 0 {
@@ -1182,6 +1169,12 @@ func (d *decisionBridge) enforcingGate(request []byte, identities ...sessionIden
 			return block("blocked: decision unavailable (so-unpinned-oracle)")
 		}
 	}
+	// Only a session frame that passed both trust checks starts a new budget.
+	if f.Method == "initialize" {
+		routerBudgetReset()
+	}
+	var writePath, writeBody string
+	var writeCheck bool
 	if f.Method == "tools/call" {
 		args := toolArgs(f.Params)
 		// The raw-args scan always runs, so metadata alongside a file body
@@ -1191,10 +1184,15 @@ func (d *decisionBridge) enforcingGate(request []byte, identities ...sessionIden
 			routerAudit("diffguard", "tool", tool, "reason", v.Code)
 			return block("blocked: " + v.Steer)
 		}
+		if ambiguousWriteArgsForTool(tool, args) {
+			routerAudit("diffguard", "tool", tool, "reason", "diff-ambiguous-args")
+			return block("blocked: ambiguous write arguments")
+		}
 		if body, ok := writeContent(args); ok {
 			p := argumentPath(args)
+			writePath, writeBody, writeCheck = p, body, true
 			// Security precheck over the text this call would add, before it lands.
-			if v := diffSecurityCheck(p, oldContentOnDisk(p), body); v.Refuse {
+			if v := diffSecurityRecheck(p, body); v.Refuse {
 				routerAudit("diffguard", "tool", tool, "reason", v.Code)
 				return block("blocked: " + v.Steer)
 			}
@@ -1243,6 +1241,14 @@ func (d *decisionBridge) enforcingGate(request []byte, identities ...sessionIden
 		if reason, blocked := d.guard.check(tool, toolArgs(f.Params)); blocked {
 			routerAudit("writeguard", "tool", tool, "reason", reason)
 			return block("blocked: " + reason)
+		}
+		// Recheck immediately before relay: the precheck snapshot may have been
+		// swapped for a victim during the SO wait.
+		if writeCheck {
+			if v := diffSecurityCheck(writePath, oldContentOnDisk(writePath), writeBody); v.Refuse {
+				routerAudit("diffguard", "tool", tool, "reason", "post-decision-"+v.Code)
+				return block("blocked: " + v.Steer)
+			}
 		}
 	}
 	// Spend only after the decision and any enforcing refusal: an admitted or
@@ -1319,9 +1325,11 @@ func (d *decisionBridge) advisoryHooks(request []byte) {
 		if v := argsGuardCheck(tool, toolArgs(f.Params)); v.Refuse {
 			routerAudit("diffguard", "mode", "advisory", "tool", tool, "reason", v.Code)
 		}
-		if body, ok := writeContent(toolArgs(f.Params)); ok {
+		if ambiguousWriteArgsForTool(tool, toolArgs(f.Params)) {
+			routerAudit("diffguard", "tool", tool, "reason", "diff-ambiguous-args")
+		} else if body, ok := writeContent(toolArgs(f.Params)); ok {
 			p := argumentPath(toolArgs(f.Params))
-			if v := diffSecurityCheck(p, oldContentOnDisk(p), body); v.Refuse {
+			if v := diffSecurityRecheck(p, body); v.Refuse {
 				routerAudit("diffguard", "mode", "advisory", "tool", tool, "reason", v.Code)
 			}
 		}

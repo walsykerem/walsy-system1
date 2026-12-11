@@ -84,8 +84,8 @@ type silentDeadlineConn struct {
 }
 
 func (c *silentDeadlineConn) SetDeadline(t time.Time) error {
-	c.deadlines.Add(1)
 	c.deadline.Store(t)
+	c.deadlines.Add(1)
 	return nil
 }
 

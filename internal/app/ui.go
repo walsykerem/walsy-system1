@@ -364,6 +364,10 @@ func uiProviderKey(w http.ResponseWriter, r *http.Request) {
 		uiGo(w, r, target, "INVALID PROVIDER")
 		return
 	}
+	if _, loadErr := loadKeys(name); loadErr != nil {
+		uiGo(w, r, target, "STATE UNAVAILABLE")
+		return
+	}
 	if view, err := providerView(); err != nil || !providerExists(view, name) {
 		uiGo(w, r, target, "INVALID PROVIDER")
 		return

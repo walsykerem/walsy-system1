@@ -108,6 +108,33 @@ func TestOldContentOnDisk(t *testing.T) {
 			t.Fatalf("emptying write on symlink = %+v want diff-wipe", v)
 		}
 	})
+	t.Run("post-decision swap", func(t *testing.T) {
+		dir := t.TempDir()
+		victim := filepath.Join(dir, "victim.txt")
+		decoy := filepath.Join(dir, "decoy.txt")
+		link := filepath.Join(dir, "link.txt")
+		if err := os.WriteFile(victim, []byte("important\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(decoy, nil, 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(decoy, link); err != nil {
+			t.Skipf("symlink unsupported: %v", err)
+		}
+		if v := diffSecurityRecheck(link, ""); v.Refuse {
+			t.Fatal("empty decoy write should pass precheck")
+		}
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(victim, link); err != nil {
+			t.Fatal(err)
+		}
+		if v := diffSecurityRecheck(link, ""); !v.Refuse || v.Code != "diff-wipe" {
+			t.Fatalf("swap to nonempty victim during SO wait judged %+v, want diff-wipe", v)
+		}
+	})
 	// The path comes from tool arguments, so it can name a FIFO or a huge file.
 	// Neither may stall the gate or read past the cap into memory.
 	t.Run("bounds", func(t *testing.T) {
@@ -134,6 +161,43 @@ func TestOldContentOnDisk(t *testing.T) {
 			t.Fatalf("oversized = %d bytes want empty", len(got))
 		}
 	})
+}
+
+// A timed-out regular-file read must close the file it opened; otherwise a
+// tool-controlled path leaks a descriptor on every stalled read.
+func TestOldContentOnDiskTimeoutClosesFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "slow.txt")
+	if err := os.WriteFile(path, []byte("body"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
+	seen := make(chan *os.File, 1)
+	read := func(f *os.File, max int) ([]byte, error) {
+		seen <- f
+		<-release
+		return nil, nil
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = oldContentOnDiskRead(path, read)
+		close(done)
+	}()
+	var f *os.File
+	select {
+	case f = <-seen:
+	case <-time.After(time.Second):
+		t.Fatal("injected reader never started")
+	}
+	defer close(release)
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timeout path did not return")
+	}
+	if _, err := f.Stat(); err == nil {
+		t.Fatal("file still open after timeout")
+	}
 }
 
 // A command tool is refused on every destructive arm the regex claims to cover

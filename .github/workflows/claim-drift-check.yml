@@ -27,6 +27,18 @@ jobs:
         shell: bash
         run: CGO_ENABLED=0 go test -count=1 ./scripts/finalgate/...
 
+      - name: Check status claims against live sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          diff -u docs/TODO.md testdata/ci-linux/TODO.md
+          evidence='scripts/finalgate/evidence/FINALGATE-CURRENT.txt'
+          doc='docs/VERIFY.md'
+          while IFS= read -r line; do
+            grep -qF -- "$line" "$doc" || { echo "docs/VERIFY.md does not match $line"; exit 1; }
+          done <<< "$(grep -E '^(CLAIMTEXT|AGGREGATE|VERDICT) ' "$evidence")"
+          grep -qF 'Credential provenance is unverified' "$doc" || { echo 'missing unverified credential claim'; exit 1; }
+
       - name: Check cited K12-K16 evidence files exist
         shell: bash
         run: |

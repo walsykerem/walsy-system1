@@ -13,13 +13,18 @@ import (
 	"time"
 )
 
-// Four cross-compile pairs plus a native special case. Windows targets are not
-// offered: the receipt and guard paths use unix-only syscalls.
+// Six cross-compile pairs plus a native special case.
+// Windows cross-build uses the stdlib LockFileEx shim and maps os.OpenFile to
+// FILE_FLAG_OPEN_REPARSE_POINT (internal/app/platform_windows.go); the fstat
+// regular-file check rejects symlink handles. No Windows binary was executed here.
+// shortcut: Windows cannot inspect Nlink; upgrade: query GetFileInformationByHandle.
 var buildTargets = map[string][2]string{
-	"darwin/arm64": {"darwin", "arm64"},
-	"darwin/amd64": {"darwin", "amd64"},
-	"linux/amd64":  {"linux", "amd64"},
-	"linux/arm64":  {"linux", "arm64"},
+	"darwin/arm64":  {"darwin", "arm64"},
+	"darwin/amd64":  {"darwin", "amd64"},
+	"linux/amd64":   {"linux", "amd64"},
+	"linux/arm64":   {"linux", "arm64"},
+	"windows/amd64": {"windows", "amd64"},
+	"windows/arm64": {"windows", "arm64"},
 }
 
 const (

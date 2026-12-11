@@ -185,7 +185,9 @@ func TestBldTestTimeoutBanner(t *testing.T) {
 	dir := bld_source(t)
 	orig := buildTimeout
 	t.Cleanup(func() { buildTimeout = orig })
-	buildTimeout = 150 * time.Millisecond
+	// Leave enough budget for the stubbed vet/build under -race, so the
+	// deadline lands in the test phase this case is checking.
+	buildTimeout = 2 * time.Second
 	bld_swap(t, bld_okVet, bld_okBuild("new"), func(ctx context.Context, _ string) ([]byte, error) {
 		<-ctx.Done()
 		return []byte("test log"), ctx.Err()

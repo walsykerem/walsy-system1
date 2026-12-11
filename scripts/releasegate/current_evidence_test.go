@@ -74,7 +74,7 @@ func TestFreshFinalgateTranscriptSatisfiesReleaseGate(t *testing.T) {
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"model":"clef","answers":{"claim":{"choice":"done","confidence":0.95}}}`)
+		fmt.Fprint(w, `{"model":"clef","answers":{"claim":{"type":"choice","choice":"done","confidence":0.95}}}`)
 	}))
 	defer srv.Close()
 	cmd := exec.Command("go", "run", "./scripts/finalgate", "-so-final-complete", "0.8")

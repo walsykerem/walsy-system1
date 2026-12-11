@@ -43,24 +43,65 @@ func normKey(k string) string {
 }
 
 func stripVolatile(v any) any {
-	switch x := v.(type) {
-	case []any:
-		out := make([]any, 0, len(x))
-		for _, e := range x {
-			out = append(out, stripVolatile(e))
+	out, _ := stripVolatileChanged(v)
+	switch v.(type) {
+	case map[string]any:
+		if out == nil {
+			return map[string]any{}
 		}
-		return out
+	case []any:
+		if out == nil {
+			return []any{}
+		}
+	}
+	return out
+}
+
+// stripVolatileChanged strips volatile keys and reports whether anything was
+// removed. An empty container left only by removals reports its parent as
+// changed so the container itself can drop out of the canonical key.
+func stripVolatileChanged(v any) (any, bool) {
+	switch x := v.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(x))
+		changed := false
 		for k, val := range x {
 			if volatileKeys[normKey(k)] {
+				changed = true
 				continue
 			}
-			out[k] = stripVolatile(val)
+			nv, ch := stripVolatileChanged(val)
+			if ch {
+				changed = true
+				if nv == nil {
+					continue
+				}
+			}
+			out[k] = nv
 		}
-		return out
+		if changed && len(out) == 0 {
+			return nil, true
+		}
+		return out, changed
+	case []any:
+		out := make([]any, 0, len(x))
+		changed := false
+		for _, e := range x {
+			nv, ch := stripVolatileChanged(e)
+			if ch {
+				changed = true
+				if nv == nil {
+					continue
+				}
+			}
+			out = append(out, nv)
+		}
+		if changed && len(out) == 0 {
+			return nil, true
+		}
+		return out, changed
 	default:
-		return v
+		return v, false
 	}
 }
 

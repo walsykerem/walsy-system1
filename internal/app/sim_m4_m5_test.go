@@ -102,9 +102,7 @@ func w20_home(t *testing.T, so *w20_stub) string {
 	t.Setenv("WALSY_SO_MODE", "")
 	t.Setenv("EVREN_API_KEY", "")
 	t.Setenv("WALSY_SO_ENDPOINT", "")
-	oldOut := metricOut
-	metricOut = io.Discard
-	t.Cleanup(func() { metricOut = oldOut })
+	captureMetricOut(t, io.Discard)
 	routerReset()
 	t.Cleanup(routerReset)
 	oldEP := soEndpoint
@@ -235,8 +233,7 @@ func w20_run_binary(t *testing.T, home, endpoint string) string {
 	}
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
-			t.Logf("shipped binary exit=%d out=%q", ee.ExitCode(), w20_clip(out.String()))
-			return out.String()
+			t.Fatalf("shipped binary exit=%d out=%q", ee.ExitCode(), w20_clip(out.String()))
 		}
 		t.Fatalf("shipped binary launch failed: %v", err)
 	}

@@ -1,0 +1,4 @@
+ts	phase	decision	why	evidence	result
+2026-12-10T12:48:21Z	start	R34 resumed after checkpoint	restart grepika embedding, System One gates, and read-only audit loops	m26237	predicate open
+2026-12-10T15:50:48Z	loop-gate	Continue R34	exit predicate unmet; auditors and tests pending	4230489e-99b6-42a3-aab0-50f547d42638 confidence=0.9769837018713934	predicate open
+2026-12-10T15:52:53Z	app-test	Rerun internal/app test with full log	first run FAIL after 342.800s but tail -60 kept only route logs; failure line lost	sh_25ffdfb660010VWmDBwz6jWmh5 failure line not captured	failure triage pending

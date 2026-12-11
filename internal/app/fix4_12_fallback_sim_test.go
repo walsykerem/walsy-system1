@@ -186,7 +186,7 @@ func TestFix4_12FallbackGreenSecondaryTakesOver(t *testing.T) {
 	}{
 		{"http_500", func(int) (int, string) { return 500, `{"error":"primary down"}` }},
 		{"timeout", func(int) (int, string) {
-			time.Sleep(300 * time.Millisecond)
+			time.Sleep(900 * time.Millisecond)
 			return 200, w11_reply("yes", 0.95)(1)
 		}},
 		{"malformed_json", func(int) (int, string) { return 200, `{"answers":` }},
@@ -197,6 +197,13 @@ func TestFix4_12FallbackGreenSecondaryTakesOver(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			fix4_12_base(t)
+			// This asserts failover order, not the latency budget: the advisory
+			// 150ms total is split across pool candidates, so a racy harness can
+			// starve a loopback POST and abstain instead of reaching the
+			// secondary. Budget itself stays guarded by N15/FA9.
+			oldTimeout := soTimeout
+			soTimeout = 1500 * time.Millisecond
+			t.Cleanup(func() { soTimeout = oldTimeout })
 			primary, ps := fix4_12_server(t, tc.fail)
 			secondary, ss := fix4_12_server(t, func(int) (int, string) { return 200, w11_reply("yes", 0.95)(1) })
 			backstop, bs := fix4_12_server(t, func(int) (int, string) { return 500, `{}` })

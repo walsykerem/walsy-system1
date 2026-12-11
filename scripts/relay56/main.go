@@ -22,6 +22,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -131,9 +132,62 @@ func die(err error) {
 	os.Exit(2)
 }
 
+// readNoFollow keeps fixed /tmp harness paths from following a planted symlink
+// or reading through a hardlink to another user's file.
+func readNoFollow(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|noFollowOpenFlag|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	// O_NONBLOCK keeps a planted FIFO from blocking the open; reject its inode
+	// before any read, as the receipt store does.
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("unsafe harness inode (not regular): %s", path)
+	}
+	if err := rejectHardlink(f, path); err != nil {
+		return nil, err
+	}
+	return io.ReadAll(f)
+}
+
+func rejectHardlink(f *os.File, path string) error {
+	if n, ok := hardlinkCount(f); ok && n > 1 {
+		return fmt.Errorf("hardlinked harness path: %s", path)
+	}
+	return nil
+}
+
+// writeNoFollow replaces a fixed harness path without following a symlink or
+// truncating a hardlinked victim: the old link is removed, then the new file is
+// created exclusively with private permissions.
+func writeNoFollow(path string, data []byte) error {
+	_ = os.Remove(path)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|noFollowOpenFlag, 0600)
+	if err != nil {
+		return err
+	}
+	if err := rejectHardlink(f, path); err != nil {
+		f.Close()
+		return err
+	}
+	n, err := f.Write(data)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil && n != len(data) {
+		err = io.ErrShortWrite
+	}
+	return err
+}
+
 // shaFile hashes a file by path; used for the transcript's provenance header.
 func shaFile(path string) string {
-	b, err := os.ReadFile(path)
+	b, err := readNoFollow(path)
 	if err != nil {
 		die(err)
 	}
@@ -155,9 +209,9 @@ func buildTestBin(ep string) string {
 		die(err)
 	}
 	out := filepath.Join(dir, "relay56-test")
-	cmd := exec.Command("go", "build", "-trimpath", "-ldflags=-X walsy-system1/internal/app.soEndpointDefaultBase="+ep, "-o", out, "./cmd/walsy-system1")
+	cmd := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-X walsy-system1/internal/app.soEndpointDefaultBase="+ep, "-o", out, "./cmd/walsy-system1")
 	cmd.Dir = root
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=")
 	if b, err := cmd.CombinedOutput(); err != nil {
 		die(fmt.Errorf("build test binary: %v\n%s", err, b))
 	}
@@ -357,7 +411,7 @@ func checkForward(name string, m map[string]any, wantArg string) {
 // checkDisk asserts the refused text never landed, so "the write was refused"
 // is measured on disk instead of inferred from the reply.
 func checkDisk(name, path, forbidden string) {
-	b, err := os.ReadFile(path)
+	b, err := readNoFollow(path)
 	if err != nil {
 		if !os.IsNotExist(err) {
 			fmt.Printf("FAIL %-14s on disk: unreadable (%v)\n", name, err)
@@ -384,7 +438,7 @@ func checkDisk(name, path, forbidden string) {
 // code. The audit JSONL is the only observable that names a reason: a forwarded
 // frame's reply is the upstream echo and never carries the code.
 func checkReason(name, home, reason string) {
-	b, err := os.ReadFile(filepath.Join(home, ".walsy-system1", "audit.jsonl"))
+	b, err := readNoFollow(filepath.Join(home, ".walsy-system1", "audit.jsonl"))
 	if err != nil {
 		fmt.Printf("FAIL %-18s no audit log: %v\n", name, err)
 		fail++
@@ -422,6 +476,8 @@ func main() {
 	fmt.Println("timestamp: " + time.Now().UTC().Format(time.RFC3339))
 	fmt.Println("harness: scripts/relay56/main.go sha256=" + shaFile(file))
 	fmt.Println("harness test: scripts/relay56/main_test.go sha256=" + shaFile(filepath.Join(dir, "main_test.go")))
+	fmt.Println("harness unix shim: scripts/relay56/harness_unix.go sha256=" + shaFile(filepath.Join(dir, "harness_unix.go")))
+	fmt.Println("harness windows shim: scripts/relay56/harness_windows.go sha256=" + shaFile(filepath.Join(dir, "harness_windows.go")))
 	fmt.Printf("binary: %s relay56-test (source copy, only soEndpointDefaultBase overridden; shipped %s walsy-system1 untouched)\n", shaFile(bin), shipped)
 	fmt.Println("command: go run ./scripts/relay56 (CGO_ENABLED=0, private HOME per child)")
 	fmt.Println("--- run")
@@ -461,14 +517,14 @@ func main() {
 	// 3) an emptying write on a file that has content is refused, which only
 	// happens when the gate reads the old content from disk.
 	wipe := "/tmp/relay56-w.txt"
-	if err := os.WriteFile(wipe, []byte("keep this line\n"), 0644); err != nil {
+	if err := writeNoFollow(wipe, []byte("keep this line\n")); err != nil {
 		die(err)
 	}
 	c = spawn(ep)
 	handshake(c, 1)
 	checkForward("wipe-read", c.send(call(2, "read_file", map[string]any{"path": wipe})), wipe)
 	check("diff-wipe", msg(c.send(call(3, "write_file", map[string]any{"path": wipe, "content": ""}))), "this write empties", "blocked")
-	if b, err := os.ReadFile(wipe); err != nil || string(b) != "keep this line\n" {
+	if b, err := readNoFollow(wipe); err != nil || string(b) != "keep this line\n" {
 		fmt.Printf("FAIL wipe-kept     file changed: %q %v\n", b, err)
 		fail++
 	} else {
@@ -484,14 +540,14 @@ func main() {
 	for i := 0; i < 25; i++ {
 		body += fmt.Sprintf("line %d\n", i)
 	}
-	if err := os.WriteFile(del, []byte(body), 0644); err != nil {
+	if err := writeNoFollow(del, []byte(body)); err != nil {
 		die(err)
 	}
 	c = spawn(ep)
 	handshake(c, 1)
 	checkForward("del-read", c.send(call(2, "read_file", map[string]any{"path": del})), del)
 	check("diff-destructive", msg(c.send(call(3, "write_file", map[string]any{"path": del, "content": "line 0\n"}))), "only removes lines", "blocked")
-	if b, err := os.ReadFile(del); err != nil || string(b) != body {
+	if b, err := readNoFollow(del); err != nil || string(b) != body {
 		fmt.Printf("FAIL del-kept       file changed: %d B %v\n", len(b), err)
 		fail++
 	} else {

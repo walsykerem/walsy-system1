@@ -52,9 +52,9 @@ func gapRelaySubprocess(t *testing.T, testName, envKey string, timeout time.Dura
 		shipped := filepath.Join(root, "walsy-system1")
 		if _, err := os.Stat(shipped); err != nil {
 			shipped = filepath.Join(t.TempDir(), "walsy-system1")
-			build := exec.Command("go", "build", "-trimpath", "-o", shipped, "./cmd/walsy-system1")
+			build := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-o", shipped, "./cmd/walsy-system1")
 			build.Dir = root
-			build.Env = append(os.Environ(), "CGO_ENABLED=0")
+			build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=")
 			if out, err := build.CombinedOutput(); err != nil {
 				t.Fatalf("build relay56 shipped binary: %v\n%s", err, out)
 			}
@@ -150,6 +150,36 @@ func TestGapRelayMainTranscript(t *testing.T) {
 	out, code := gapRelaySubprocess(t, "TestGapRelayMainHelper", "RELAY56_GAP_MAIN_HELPER", 8*time.Minute)
 	if code != 0 {
 		t.Fatalf("main exit code = %d, want 0\n%s", code, out)
+	}
+	transcript, err := os.ReadFile("TRANSCRIPT.txt")
+	if err != nil {
+		t.Fatalf("read shipped transcript: %v", err)
+	}
+	for _, line := range strings.Split(string(transcript), "\n") {
+		if line == "" || strings.HasPrefix(line, "# ") || strings.HasPrefix(line, "timestamp: ") || line == "--- run" {
+			continue
+		}
+		if strings.HasPrefix(line, "--- ") {
+			break
+		}
+		// The harness-test binary is rebuilt for this test, so its hash is
+		// intentionally not reproducible from the shipped transcript. The
+		// shipped binary hash is still pinned and must match current output.
+		if strings.HasPrefix(line, "binary: ") {
+			fields := strings.Fields(line)
+			for i, tok := range fields {
+				if tok == "shipped" && i+2 < len(fields) {
+					pinned := strings.Join(fields[i:], " ")
+					if !strings.Contains(out, pinned) {
+						t.Fatalf("current output lacks shipped binary pin %q:\n%s", pinned, out)
+					}
+				}
+			}
+			continue
+		}
+		if !strings.Contains(out, line) {
+			t.Fatalf("current output lacks shipped transcript header %q:\n%s", line, out)
+		}
 	}
 	if !strings.Contains(out, "RELAY-OK") {
 		t.Fatalf("main output lacks RELAY-OK:\n%s", out)

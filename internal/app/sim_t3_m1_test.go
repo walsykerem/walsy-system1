@@ -102,9 +102,7 @@ type w18Metrics struct {
 func w18AttachMetrics(t *testing.T) *w18Metrics {
 	t.Helper()
 	m := &w18Metrics{marker: make(chan struct{})}
-	old := metricOut
-	metricOut = m
-	t.Cleanup(func() { metricOut = old })
+	captureMetricOut(t, m)
 	return m
 }
 

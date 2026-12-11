@@ -77,25 +77,34 @@ func TestGapTransportListenHTTPRejectsInvalidAddr(t *testing.T) {
 	}
 }
 
-// Browser origins are gated by loopback, not by exact Host; absent Origin
-// stays allowed for CLI clients. Both the predicate and the handler agree.
+// Browser origins are gated by exact request Host, not by loopback; absent
+// Origin stays allowed for CLI clients. Both the predicate and the handler agree.
 func TestGapTransportHTTPOriginPolicy(t *testing.T) {
 	cases := []struct {
 		origin string
+		host   string
 		want   bool
 	}{
-		{"", true},
-		{"http://127.0.0.1:9999", true},
-		{"https://localhost:8443", true},
-		{"http://[::1]:1234", true},
-		{"http://evil.example", false},
-		{"http://evil@127.0.0.1", false},
-		{"http://127.0.0.1.evil.example", false},
-		{"ftp://127.0.0.1", false},
-		{"://bad", false},
+		{"", "", true},
+		{"http://127.0.0.1:8080", "", true},
+		{"http://127.0.0.1:9999", "", false},
+		{"https://localhost:8443", "", false},
+		{"http://[::1]:1234", "", false},
+		{"http://evil.example", "", false},
+		{"http://evil@127.0.0.1:8080", "", false},
+		{"http://127.0.0.1:8080.evil.example", "", false},
+		{"http://evil.example:8080", "evil.example:8080", false},
+		{"http://127.0.0.2:8080", "127.0.0.2:8080", true},
+		{"http://127.0.0.2:9999", "127.0.0.2:8080", false},
+		{"ftp://127.0.0.1:8080", "", false},
+		{"://bad", "", false},
 	}
 	for _, tc := range cases {
 		r := httptest.NewRequest(http.MethodPost, "/", nil)
+		r.Host = tc.host
+		if r.Host == "" {
+			r.Host = "127.0.0.1:8080"
+		}
 		if tc.origin != "" {
 			r.Header.Set("Origin", tc.origin)
 		}
@@ -107,6 +116,7 @@ func TestGapTransportHTTPOriginPolicy(t *testing.T) {
 	post := func(origin string) int {
 		t.Helper()
 		r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("not-json"))
+		r.Host = "127.0.0.1:8080"
 		if origin != "" {
 			r.Header.Set("Origin", origin)
 		}
@@ -117,10 +127,15 @@ func TestGapTransportHTTPOriginPolicy(t *testing.T) {
 	if got := post("http://evil.example"); got != http.StatusForbidden {
 		t.Fatalf("remote Origin status = %d, want 403", got)
 	}
-	// An allowed origin reaches JSON parsing: 400 (not 403) proves it passed
-	// the origin gate without needing a live SO or upstream.
-	if got := post("http://127.0.0.1:9999"); got != http.StatusBadRequest {
-		t.Fatalf("loopback Origin status = %d, want 400 from body validation", got)
+	// Cross-loopback is still cross-origin: another localhost port must not
+	// pass the gate.
+	if got := post("http://127.0.0.1:9999"); got != http.StatusForbidden {
+		t.Fatalf("cross-loopback Origin status = %d, want 403", got)
+	}
+	// An exact-Host origin reaches JSON parsing: 400 (not 403) proves it
+	// passed the origin gate without needing a live SO or upstream.
+	if got := post("http://127.0.0.1:8080"); got != http.StatusBadRequest {
+		t.Fatalf("exact-Host Origin status = %d, want 400 from body validation", got)
 	}
 }
 

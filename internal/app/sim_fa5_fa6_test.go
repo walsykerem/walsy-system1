@@ -83,14 +83,15 @@ func w27_Attach(t *testing.T, srv *httptest.Server) {
 func w27_Capture(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	b := &bytes.Buffer{}
-	old := metricOut
-	metricOut = b
-	t.Cleanup(func() { metricOut = old })
+	captureMetricOut(t, b)
 	return b
 }
 
 func w27_Audit(t *testing.T) []byte {
 	t.Helper()
+	// Advisory work appends audit lines after the reply is flushed; drain it so
+	// a counted read sees every line the handler already committed to writing.
+	advisoryWG.Wait()
 	b, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), routerDir, routerAuditName))
 	if err != nil {
 		t.Fatal(err)
@@ -330,6 +331,9 @@ func TestSimFA6HTTPTransportAdvisory(t *testing.T) {
 	if st.count() != 1 {
 		t.Fatalf("two HTTP frames caused %d SO posts, want 1", st.count())
 	}
+	// A flushed reply returns before its advisory work finishes, so drain the
+	// handler goroutines before reading the buffer they write to.
+	advisoryWG.Wait()
 	if n := strings.Count(buf.String(), `"source":"preflight"`); n != 2 {
 		t.Fatalf("advisory shadow metrics = %d, want 2: %s", n, buf.String())
 	}

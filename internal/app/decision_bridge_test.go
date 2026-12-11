@@ -232,6 +232,7 @@ func TestArgsSecretCheckedWithBody(t *testing.T) {
 // framing. See frameGateWriter for how overlap is observed.
 func TestBridgeStdioSerializesClientWrites(t *testing.T) {
 	t.Setenv("WALSY_SO_MODE", "enforcing")
+	t.Setenv("EVREN_API_KEY", "")
 	t.Setenv("HOME", t.TempDir())
 	routerReset()
 	defer routerReset()
@@ -399,14 +400,35 @@ func TestEnforcingGateInitializeNotificationRefills(t *testing.T) {
 	t.Setenv("WALSY_ROUTER_RETRY_BUDGET", "1")
 	routerReset()
 	d := newDecisionBridge()
-	initNotification := []byte(`{"jsonrpc":"2.0","method":"initialize","params":{}}`)
-	if resp, blocked := d.enforcingGate(initNotification); !blocked || len(resp) != 0 {
-		t.Fatalf("initialize notification must be gated with no reply: blocked=%v resp=%q", blocked, resp)
+	initNotification := []byte(`{"jsonrpc":"2.0","method":"initialize","params":{` + explicitCaps + `}}`)
+	if resp, blocked := d.enforcingGate(initNotification); blocked || len(resp) != 0 {
+		t.Fatalf("initialize notification must pass with no reply: blocked=%v resp=%q", blocked, resp)
 	}
 	// The initialize notification refilled the budget; a capped first call passes.
 	call := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file",` + explicitCaps + `}}`)
 	if _, blocked := d.enforcingGate(call); blocked {
 		t.Fatal("first capped tool call after initialize notification must pass")
+	}
+}
+
+// A rejected initialize must not hand out a fresh budget.
+func TestEnforcingGateRejectedInitializeDoesNotRefill(t *testing.T) {
+	resetRouterForTest(t)
+	t.Setenv("EVREN_API_KEY", "")
+	t.Setenv("WALSY_SO_MODE", soModeEnforcing)
+	t.Setenv("WALSY_ROUTER_RETRY_BUDGET", "1")
+	routerReset()
+	if _, _, spent := routerBudgetSpend(); !spent {
+		t.Fatal("setup must spend the single retry token")
+	}
+	d := newDecisionBridge()
+	rejected := []byte(`{"jsonrpc":"2.0","method":"initialize","params":{}}`)
+	if resp, blocked := d.enforcingGate(rejected); !blocked || len(resp) != 0 {
+		t.Fatalf("capability-less initialize must be refused silently: blocked=%v resp=%q", blocked, resp)
+	}
+	call := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file",` + explicitCaps + `}}`)
+	if _, blocked := d.enforcingGate(call); !blocked {
+		t.Fatal("rejected initialize refilled the budget")
 	}
 }
 

@@ -18,8 +18,9 @@ import (
 // shortcut: tool-name verbs, not per-server schemas; upgrade when a client
 // ships tools/list input schemas worth parsing.
 const (
-	guardRepeatLimit = 8
-	guardMaxPaths    = 1024
+	guardRepeatLimit     = 8
+	guardMaxPaths        = 1024
+	directoryWritePrefix = "\x00directory-destination:"
 )
 
 var writeVerbs = []string{
@@ -31,16 +32,29 @@ var writeVerbs = []string{
 var pathArgs = []string{
 	"path", "file_path", "filePath", "filepath", "file",
 	"filename", "target", "source", "dest", "destination",
+	"new_path", "old_path", "from", "to",
 }
 
 type writeGuard struct {
 	mu    sync.Mutex
-	paths map[string]struct{}
+	canon map[string]string
 	seen  map[string]int
 }
 
 func newWriteGuard() *writeGuard {
-	return &writeGuard{paths: map[string]struct{}{}, seen: map[string]int{}}
+	return &writeGuard{canon: map[string]string{}, seen: map[string]int{}}
+}
+
+// licenseKey is the key a read licenses and a write must match: the lexical
+// absolute path. Lexical spelling is deliberate: two spellings that happen to
+// resolve to the same file (symlink, case, Unicode alias) are different keys,
+// so an alias cannot license the write it aliases.
+func licenseKey(p string) string {
+	abs, err := absoluteRawPath(normalizedPath(p))
+	if err != nil {
+		return ""
+	}
+	return abs
 }
 
 // toolArgs returns the arguments object of a tools/call frame, or nil.
@@ -54,37 +68,111 @@ func toolArgs(params json.RawMessage) json.RawMessage {
 	return p.Arguments
 }
 
-func normalizedPath(p string) string {
+// rawPath trims and expands ~ without cleaning, so a later `..` still applies
+// to the directory a symlink named rather than to its lexical spelling.
+func rawPath(p string) string {
 	p = strings.TrimSpace(p)
 	if p == "" {
 		return ""
 	}
 	if p == "~" || strings.HasPrefix(p, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			p = filepath.Join(home, strings.TrimPrefix(p, "~"))
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return ""
 		}
+		if p == "~" {
+			return home
+		}
+		return home + p[1:]
+	}
+	return p
+}
+
+func normalizedPath(p string) string {
+	p = rawPath(p)
+	if p == "" {
+		return ""
 	}
 	return filepath.Clean(p)
 }
 
-// samePath reports whether a write target (b) names a path this session already
-// touched (a). Two full paths match on a shared suffix, so the client's cwd
-// never has to match the relay's. In the mixed case only a full-path read
-// licenses a bare write: a bare read never licenses a pathed write, which would
-// let a write into an unread directory ride on a same-named file elsewhere.
+// samePath licenses a write only when it names the exact path the read touched.
+// Both sides resolve against the process CWD, as real tools do: an absolute
+// read cannot license a bare write to a same-named file in the read's directory.
+// Lexical equality keeps symlink, case and Unicode aliases from passing on
+// canonical resolution alone; canonicalPath then walks symlinks component by
+// component so `link/../file` cannot be cleaned into a different OS target.
 func samePath(a, b string) bool {
-	if a == b {
-		return true
-	}
-	sepA, sepB := strings.Contains(a, "/"), strings.Contains(b, "/")
-	switch {
-	case sepA && sepB:
-		return strings.HasSuffix(a, "/"+b) || strings.HasSuffix(b, "/"+a)
-	case sepA:
-		return strings.HasSuffix(a, "/"+b)
-	default:
+	left := normalizedPath(a)
+	right := normalizedPath(b)
+	if left == "" || right == "" {
 		return false
 	}
+	leftAbs, err := filepath.Abs(left)
+	if err != nil {
+		return false
+	}
+	rightAbs, err := filepath.Abs(right)
+	if err != nil {
+		return false
+	}
+	if leftAbs != rightAbs {
+		return false
+	}
+	leftCanon := canonicalPath(a)
+	rightCanon := canonicalPath(b)
+	return leftCanon != "" && rightCanon != "" && leftCanon == rightCanon
+}
+
+// canonicalPath resolves symlinks one component at a time. Cleaning the whole
+// path first would turn `/tmp/../private/tmp/x` into `/private/tmp/x` before
+// seeing that /tmp is a symlink; the OS instead reaches a different file.
+func canonicalPath(p string) string {
+	p = rawPath(p)
+	if p == "" {
+		return ""
+	}
+	abs, err := absoluteRawPath(p)
+	if err != nil {
+		return ""
+	}
+	vol := filepath.VolumeName(abs)
+	root := vol + string(filepath.Separator)
+	if vol == "" {
+		root = string(filepath.Separator)
+	}
+	cur := root
+	rest := strings.TrimPrefix(abs, root)
+	for _, part := range strings.FieldsFunc(rest, func(r rune) bool { return r == filepath.Separator }) {
+		if part == "" || part == "." {
+			continue
+		}
+		if part == ".." {
+			cur = filepath.Dir(cur)
+			continue
+		}
+		next := filepath.Join(cur, part)
+		if resolved, err := filepath.EvalSymlinks(next); err == nil {
+			cur = filepath.Clean(resolved)
+		} else {
+			cur = next
+		}
+	}
+	return filepath.Clean(cur)
+}
+
+func absoluteRawPath(p string) (string, error) {
+	if filepath.IsAbs(p) {
+		return p, nil
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	if cwd == "" || strings.HasSuffix(cwd, string(filepath.Separator)) {
+		return cwd + p, nil
+	}
+	return cwd + string(filepath.Separator) + p, nil
 }
 
 // check returns a block reason for a write to an unseen path or a runaway
@@ -96,16 +184,23 @@ func (g *writeGuard) check(tool string, args json.RawMessage) (string, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.seen == nil {
-		g.paths, g.seen = map[string]struct{}{}, map[string]int{}
+		g.canon, g.seen = map[string]string{}, map[string]int{}
 	}
-	paths := argumentPaths(args)
-	if !isWriteTool(tool) {
-		// Record every path the call named, bounded like the write cap.
-		for _, path := range paths {
-			if len(g.paths) >= guardMaxPaths {
-				break
+	paths, writes := writePathsForTool(tool, args)
+	if !writes {
+		// Only a real read licenses a later write. Tool names with path-like
+		// arguments but no read verb are not observations of the file.
+		if isReadTool(tool) {
+			for _, path := range argumentPathsRaw(args) {
+				key := licenseKey(path)
+				if key == "" {
+					continue
+				}
+				if _, ok := g.canon[key]; !ok && len(g.canon) >= guardMaxPaths {
+					break
+				}
+				g.canon[key] = canonicalPath(path)
 			}
-			g.paths[path] = struct{}{}
 		}
 		return "", false
 	}
@@ -126,20 +221,27 @@ func (g *writeGuard) check(tool string, args json.RawMessage) (string, bool) {
 				" times: change the arguments or say why it must repeat", true
 		}
 		g.seen[key] = n
-	} else if len(g.seen) < guardMaxPaths {
+	} else {
+		if len(g.seen) >= guardMaxPaths {
+			// Evict one key so a new call always enters the repeat counter.
+			for old := range g.seen {
+				delete(g.seen, old)
+				break
+			}
+		}
 		g.seen[key] = 1
 	}
 	// Judge every path the call names: a rename whose dest was never read must
 	// block even if its source was.
 	for _, path := range paths {
-		touched := false
-		for seen := range g.paths {
-			if samePath(seen, path) {
-				touched = true
-				break
-			}
+		if dir, found := strings.CutPrefix(path, directoryWritePrefix); found {
+			return "write to a path this session never touched under directory " + dir +
+				": read the exact child or state why it is new", true
 		}
-		if !touched {
+		// The read licensed this key; samePath rechecks the exact lexical and
+		// canonical target, so a symlink or case alias cannot spend the license.
+		key := licenseKey(path)
+		if canon, touched := g.canon[key]; !touched || canon != canonicalPath(path) || !samePath(path, key) {
 			return "write to a path this session never touched: " + path +
 				": read it first, or state why it is new", true
 		}
@@ -161,6 +263,98 @@ func guardReasonCode(reason string) string {
 	return "guard"
 }
 
+// Keep every string argument in the diff precheck: an unrecognised key that
+// looks like a body must not ride past the scan because only the first known
+// key was picked. Unknown string metadata is refused rather than guessed.
+var baseContentArgs = []string{"content", "new_content", "newContent", "text", "data", "patch", "diff", "body", "new_string", "contents", "file_text"}
+var editorContentArgs = []string{"new_text"}
+var contentArgs = append(append([]string{}, baseContentArgs...), editorContentArgs...)
+
+// writeMetaArgs are the non-body string keys a write tool may carry. Anything
+// else is an unrecognised body and fails closed when no known body exists.
+var writeMetaArgs = []string{"mode", "encoding", "description", "reason", "explanation", "format"}
+
+// commandBodyArgs are the text payloads of command runners, not file bodies.
+// They must not turn an ordinary command into a write just because it has a
+// command string; shell redirects are judged separately from the command text.
+var commandBodyArgs = []string{"command", "cmd", "command_line", "script", "text", "code", "args", "input"}
+
+// ambiguousWriteArgs is the tool-agnostic wrapper; callers that know the tool
+// should use ambiguousWriteArgsForTool so non-write commands keep their args.
+func ambiguousWriteArgs(args json.RawMessage) bool {
+	return ambiguousWriteArgsForTool("write_file", args)
+}
+
+// ambiguousWriteArgs flags calls whose body or target is not unique. The diff
+// precheck uses one path/body pair; picking the first of several would let a
+// second body or target escape the scan.
+func ambiguousWriteArgsForTool(tool string, args json.RawMessage) bool {
+	var m map[string]any
+	if json.Unmarshal(args, &m) != nil {
+		return false
+	}
+	pathSet := make(map[string]bool, len(pathArgs))
+	for _, k := range pathArgs {
+		pathSet[k] = true
+	}
+	known := make(map[string]bool, len(baseContentArgs)+len(editorContentArgs))
+	for _, k := range baseContentArgs {
+		known[k] = true
+	}
+	if isEditorTool(tool) {
+		for _, k := range editorContentArgs {
+			known[k] = true
+		}
+	}
+	meta := make(map[string]bool, len(writeMetaArgs)+len(commandBodyArgs))
+	for _, k := range writeMetaArgs {
+		meta[k] = true
+	}
+	// Command bodies are metadata only for command runners. On an editor tool,
+	// "text"/"new_text" are file bodies and must reach the diff precheck.
+	if isCommandTool(tool) {
+		for _, k := range commandBodyArgs {
+			meta[k] = true
+		}
+	}
+	bodies, unknown := 0, 0
+	writePaths, _ := writePathsForTool(tool, args)
+	write := isWriteTool(tool) || len(writePaths) > 0 || (!isCommandTool(tool) && hasWriteBodyForTool(tool, args))
+	for k, v := range m {
+		s, ok := v.(string)
+		if !ok || pathSet[k] || meta[k] {
+			continue
+		}
+		// An empty unknown string is still an unrecognised body candidate:
+		// {"new_text":""} must not slip past the wipe precheck.
+		if known[k] {
+			bodies++
+		} else if s != "" || write {
+			unknown++
+		}
+	}
+	if bodies == 0 {
+		// A write tool with no known body must not slip an unrecognised string
+		// (e.g. new_text) past the diff/wipe precheck. Ordinary command args
+		// stay free; path aliases are judged by writeGuard.check instead.
+		return write && unknown > 0
+	}
+	if unknown > 0 || bodies > 1 {
+		return true
+	}
+	seen := map[string]bool{}
+	for _, p := range argumentPaths(args) {
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		if len(seen) > 1 {
+			return true
+		}
+	}
+	return false
+}
+
 // writeContent returns the new file body a write tool carries, if any, so the
 // diff security precheck can scan exactly the text that would be written.
 func writeContent(args json.RawMessage) (string, bool) {
@@ -168,7 +362,7 @@ func writeContent(args json.RawMessage) (string, bool) {
 	if json.Unmarshal(args, &m) != nil {
 		return "", false
 	}
-	for _, k := range []string{"content", "new_content", "newContent", "text", "data", "patch", "diff", "body"} {
+	for _, k := range contentArgs {
 		if v, ok := m[k].(string); ok {
 			return v, true
 		}
@@ -203,6 +397,1960 @@ func argumentPaths(args json.RawMessage) []string {
 	return out
 }
 
+// argumentPathsRaw keeps .. components so canonicalPath can see which file a
+// symlinked prefix actually reaches. licenseKey still cleans the license name.
+func argumentPathsRaw(args json.RawMessage) []string {
+	var m map[string]any
+	if json.Unmarshal(args, &m) != nil {
+		return nil
+	}
+	var out []string
+	for _, k := range pathArgs {
+		if v, ok := m[k].(string); ok {
+			if p := rawPath(v); p != "" {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+// writePathsForTool returns the paths a call actually writes. A write verb is
+// explicit, a shell redirect is structural, and an editor with no write verb
+// still writes when it carries a body. Path recording alone is not a write.
+func writePathsForTool(tool string, args json.RawMessage) ([]string, bool) {
+	paths := argumentPathsRaw(args)
+	if isWriteTool(tool) {
+		return paths, true
+	}
+	if isCommandTool(tool) {
+		writes, ok := shellWrites(tool, args)
+		if !ok {
+			return nil, true
+		}
+		if len(writes) > 0 {
+			return writes, true
+		}
+		return nil, false
+	}
+	if len(paths) > 0 && hasWriteBodyForTool(tool, args) {
+		return paths, true
+	}
+	return paths, false
+}
+
+func hasWriteBodyForTool(tool string, args json.RawMessage) bool {
+	if isReadTool(tool) {
+		return false
+	}
+	var m map[string]any
+	if json.Unmarshal(args, &m) != nil {
+		return false
+	}
+	pathSet := make(map[string]bool, len(pathArgs))
+	for _, k := range pathArgs {
+		pathSet[k] = true
+	}
+	metaSet := make(map[string]bool, len(writeMetaArgs))
+	for _, k := range writeMetaArgs {
+		metaSet[k] = true
+	}
+	if isCommandTool(tool) {
+		for _, k := range commandBodyArgs {
+			metaSet[k] = true
+		}
+	}
+	for k, v := range m {
+		if _, ok := v.(string); !ok || pathSet[k] || metaSet[k] {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// shellWrites reads the command bodies of shell/runner tools. Redirects and
+// destination arguments are writes even when the tool name has no write verb.
+// A malformed quote fails closed: the caller sees writes=true with no path.
+func shellWrites(tool string, args json.RawMessage) ([]string, bool) {
+	if !isCommandTool(tool) {
+		return nil, true
+	}
+	var m map[string]any
+	if json.Unmarshal(args, &m) != nil {
+		return nil, true
+	}
+	var out []string
+	for _, k := range commandBodyArgs {
+		switch v := m[k].(type) {
+		case string:
+			targets, ok := shellWriteTargetsChecked(v, true)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, targets...)
+		case []any:
+			parts := make([]string, 0, len(v))
+			for _, item := range v {
+				body, ok := item.(string)
+				if !ok || body == "" {
+					continue
+				}
+				parts = append(parts, body)
+				targets, ok := shellWriteTargetsChecked(body, true)
+				if !ok {
+					return nil, false
+				}
+				out = append(out, targets...)
+			}
+			if len(parts) > 1 {
+				// Joined parts lose the argv quotes around -c; only the parts
+				// themselves can name a script file unambiguously.
+				targets, ok := shellWriteTargetsChecked(strings.Join(parts, " "), false)
+				if !ok {
+					return nil, false
+				}
+				out = append(out, targets...)
+			}
+		}
+	}
+	return out, true
+}
+
+func shellWriteTargets(body string) ([]string, bool) {
+	return shellWriteTargetsChecked(body, true)
+}
+
+func shellWriteTargetsChecked(body string, checkScripts bool) ([]string, bool) {
+	if shellExpansion(body) {
+		// The shell resolves the real operand, so no static path is trustworthy.
+		return nil, false
+	}
+	redirects, ok := redirectTargetsChecked(body)
+	if !ok {
+		return nil, false
+	}
+	out := append([]string{}, redirects...)
+	cmds, ok := commandWriteTargets(body)
+	if !ok {
+		return nil, false
+	}
+	out = append(out, cmds...)
+	nested, ok := embeddedWriteTargets(body)
+	if !ok {
+		return nil, false
+	}
+	out = append(out, nested...)
+	if inlineCodeRunnerWrites(body) || (checkScripts && shellScriptRunnerWrites(body)) {
+		return nil, false
+	}
+	return out, true
+}
+
+// shellExpansion reports whether the body lets the shell compute the real
+// operand ($VAR, `cmd`, $(cmd), <(cmd), >(cmd)). The path the guard sees is
+// then not the path that gets written, so the caller must fail closed.
+func shellExpansion(body string) bool {
+	single, escaped := false, false
+	for i := 0; i < len(body); i++ {
+		c := body[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if c == '\\' && !single {
+			escaped = true
+			continue
+		}
+		if c == '\'' {
+			single = !single
+			continue
+		}
+		if single {
+			continue
+		}
+		if c == '`' || c == '$' {
+			return true
+		}
+		if (c == '>' || c == '<') && i+1 < len(body) && body[i+1] == '(' {
+			return true
+		}
+	}
+	return false
+}
+
+// inlineCodeRunnerWrites fails closed on interpreters given inline code. The
+// code can open any path without a redirect or destination argument, so the
+// guard cannot prove which paths are written.
+func inlineCodeRunnerWrites(body string) bool {
+	// A here-doc feeds program text to whatever reads stdin, so the body can
+	// open any path without a redirect or destination argument.
+	if strings.Contains(body, "<<") {
+		return true
+	}
+	words := shellWords(body)
+	for i := 0; i < len(words); i++ {
+		if words[i].text == "" {
+			continue
+		}
+		name := filepath.Base(words[i].text)
+		// python3.11, perl5.36 and ruby3.2 are the same runner as their bare
+		// name; a version suffix must not turn the interpreter unknown.
+		if j := strings.IndexFunc(name, func(r rune) bool { return r >= '0' && r <= '9' }); j > 0 {
+			name = name[:j]
+		}
+		switch strings.TrimRight(name, "-.") {
+		case "python", "node", "ruby", "perl", "php", "lua", "deno", "bun", "awk", "gawk":
+			program := false
+			for j := i + 1; j < len(words) && !words[j].sep; j++ {
+				t := words[j].text
+				if t == "" {
+					continue
+				}
+				switch t {
+				case "-V", "--version", "-h", "--help":
+					continue
+				}
+				program = true
+				switch t {
+				case "-c", "-e", "-", "--eval", "--print", "-r", "-f":
+					return true
+				}
+			}
+			if program {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// shellScriptRunnerWrites fails closed when a shell is given a script file. Its
+// writes live in the file, so no outer redirect names the paths it touches.
+func shellScriptRunnerWrites(body string) bool {
+	words := shellWords(body)
+	for i, w := range words {
+		if w.text == "." && !w.sep {
+			continue
+		}
+		switch filepath.Base(w.text) {
+		case "sh", "bash", "zsh", "dash", "ksh", "fish", "source", ".":
+		default:
+			continue
+		}
+		skipNext := false
+		for _, next := range words[i+1:] {
+			if next.sep {
+				break
+			}
+			t := next.text
+			if t == "" {
+				continue
+			}
+			if skipNext {
+				skipNext = false
+				continue
+			}
+			if strings.HasPrefix(t, "-") {
+				if t != "--" && strings.Contains(t, "c") {
+					skipNext = true
+				}
+				continue
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// embeddedWriteTargets inspects quoted operands passed to sh -c, eval and
+// friends. The outer command can write through a nested shell even when the
+// outer body has no redirect of its own. shellWords has already removed the
+// outer quotes, so every operand is inspected rather than only those that
+// still carry a quote character: stripping an operand's own quotes would
+// unbalance a nested quoted redirect target.
+func embeddedWriteTargets(body string) ([]string, bool) {
+	return embeddedWriteTargetsDepth(body, 0)
+}
+
+// shortcut: a nesting depth and nested-body size cap, not a full parse; upgrade
+// when a legitimate command body needs deeper nesting than this.
+const (
+	maxNestedShellDepth = 4
+	maxNestedShellBody  = 1 << 16
+)
+
+func embeddedWriteTargetsDepth(body string, depth int) ([]string, bool) {
+	if depth > maxNestedShellDepth {
+		// Past this depth the body is not worth proving safe: fail closed.
+		return nil, false
+	}
+	if depth > 0 && len(body) > maxNestedShellBody {
+		return nil, false
+	}
+	var out []string
+	words := shellWords(body)
+	for _, w := range words {
+		if w.text == "" || w.sep || isShellOperator(w.text) {
+			continue
+		}
+		inner := w.text
+		if inner == "" || inner == body {
+			continue
+		}
+		// The inner body is another shell command: it expands its own variables
+		// at run time, so a literal path primed by a read cannot license it.
+		if shellExpansion(inner) {
+			return nil, false
+		}
+		redirects, ok := redirectTargetsChecked(inner)
+		if !ok {
+			return nil, false
+		}
+		out = append(out, redirects...)
+		cmds, ok := commandWriteTargets(inner)
+		if !ok {
+			return nil, false
+		}
+		out = append(out, cmds...)
+		nested, ok := embeddedWriteTargetsDepth(inner, depth+1)
+		if !ok {
+			return nil, false
+		}
+		out = append(out, nested...)
+	}
+	return out, true
+}
+
+func isShellOperator(word string) bool {
+	switch word {
+	case ">", ">>", ">|", "<", "<<", "&&", "||", ";":
+		return true
+	}
+	return false
+}
+
+// redirectTargets is the test-facing form. shellWrites carries the strictness
+// flag that lets an ambiguous quote fail closed.
+func redirectTargets(cmd string) []string {
+	out, _ := redirectTargetsChecked(cmd)
+	return out
+}
+
+// redirectTargetsChecked scans unquoted redirect operators and reads their
+// targets as shell words. A `>` inside quotes is data, and a target with an
+// unbalanced quote is not guessed at.
+func redirectTargetsChecked(cmd string) ([]string, bool) {
+	var out []string
+	single, double, escaped := false, false, false
+	for i := 0; i < len(cmd); i++ {
+		c := cmd[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if c == '\\' && !single {
+			escaped = true
+			continue
+		}
+		if c == '\'' && !double {
+			single = !single
+			continue
+		}
+		if c == '"' && !single {
+			double = !double
+			continue
+		}
+		if single || double || c != '>' || (i > 0 && cmd[i-1] == '>') {
+			continue
+		}
+		j := i + 1
+		if j < len(cmd) && cmd[j] == '>' {
+			j++
+		}
+		// >| is the noclobber override; it still names a file to write.
+		if j < len(cmd) && cmd[j] == '|' {
+			j++
+		}
+		for j < len(cmd) && (cmd[j] == ' ' || cmd[j] == '\t') {
+			j++
+		}
+		if j >= len(cmd) {
+			return nil, false
+		}
+		if cmd[j] == '&' {
+			// 2>&1 and >&- move or close a descriptor, not a file.
+			if j+1 < len(cmd) && (cmd[j+1] >= '0' && cmd[j+1] <= '9' || cmd[j+1] == '-') {
+				i = j
+				continue
+			}
+			j++
+			for j < len(cmd) && (cmd[j] == ' ' || cmd[j] == '\t') {
+				j++
+			}
+		}
+		if j >= len(cmd) || strings.ContainsRune("|;)", rune(cmd[j])) {
+			return nil, false
+		}
+		target, end, ok := redirectWord(cmd, j)
+		if !ok {
+			return nil, false
+		}
+		// rawPath keeps .. because the shell resolves symlinks before it.
+		if p := rawPath(target); p != "" && !streamDevice(p) {
+			out = append(out, p)
+		}
+		i = end - 1
+	}
+	return out, !single && !double && !escaped
+}
+
+// streamDevice reports standard stream and null devices, which a redirect
+// never writes as a file. Real devices (for example /dev/sda) stay judged.
+func streamDevice(p string) bool {
+	switch p {
+	case "/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty", "/dev/fd/0", "/dev/fd/1", "/dev/fd/2":
+		return true
+	}
+	return len(p) == len("/dev/fd/")+1 && strings.HasPrefix(p, "/dev/fd/") && p[len(p)-1] >= '0' && p[len(p)-1] <= '9'
+}
+
+// redirectWord reads one shell word, accepting only balanced quotes. An
+// unmatched quote or an escape with nothing after it is ambiguous, so the
+// caller refuses the whole command instead of guessing a target.
+func redirectWord(cmd string, start int) (string, int, bool) {
+	if cmd[start] == '\'' || cmd[start] == '"' {
+		q := cmd[start]
+		var b strings.Builder
+		for j := start + 1; j < len(cmd); j++ {
+			c := cmd[j]
+			if c == '\\' && q == '"' {
+				if j+1 >= len(cmd) {
+					return "", 0, false
+				}
+				j++
+				b.WriteByte(cmd[j])
+				continue
+			}
+			if c == q {
+				j++
+				if j < len(cmd) && !strings.ContainsRune(" \t\n\r;|&>", rune(cmd[j])) {
+					return "", 0, false
+				}
+				return b.String(), j, true
+			}
+			b.WriteByte(c)
+		}
+		return "", 0, false
+	}
+	var b strings.Builder
+	j := start
+	for j < len(cmd) && !strings.ContainsRune(" \t\n\r;|&>", rune(cmd[j])) {
+		c := cmd[j]
+		if c == '\'' || c == '"' || c == '\\' {
+			return "", 0, false
+		}
+		b.WriteByte(c)
+		j++
+	}
+	return b.String(), j, true
+}
+
+// commandDestinationPath marks a copy/move/install target that is an existing
+// directory. Reading that directory cannot name the child the command creates,
+// so the marker is refused unconditionally by check.
+func commandDestinationPath(raw string) string {
+	p := rawPath(raw)
+	if p == "" {
+		return ""
+	}
+	if info, err := os.Stat(p); err == nil && info.IsDir() {
+		return directoryWritePrefix + p
+	}
+	return p
+}
+
+// commandName walks wrappers (sudo/env/nice/time), their options and leading
+// NAME=value assignments so a writer hidden behind any of them is still judged.
+func commandName(words []shellWord, at int) (string, int, []string) {
+	var out []string
+	start := at
+	at = skipAssignments(words, at)
+	if at >= len(words) || (at > start && words[at].sep) {
+		return "", at, out
+	}
+	name := filepath.Base(words[at].text)
+	for name == "sudo" || name == "env" || name == "command" || name == "nice" || name == "time" ||
+		name == "nohup" || name == "exec" || name == "setsid" || name == "unbuffer" ||
+		name == "stdbuf" || name == "chrt" || name == "ionice" || name == "taskset" ||
+		name == "timeout" || name == "doas" {
+		at = skipAssignments(words, at+1)
+		for at < len(words) {
+			text := words[at].text
+			if text == "" || words[at].sep {
+				break
+			}
+			if !strings.HasPrefix(text, "-") {
+				break
+			}
+			option := text
+			eq := strings.IndexByte(text, '=')
+			if eq >= 0 {
+				option = text[:eq]
+			}
+			// time's -o writes a timing file even when its own command is
+			// read-only, so the wrapper target must survive the skip below.
+			if name == "time" && (option == "-o" || option == "--output" || option == "-a" || option == "--append") {
+				value := ""
+				if eq >= 0 {
+					value = text[eq+1:]
+				} else if at+1 < len(words) && !words[at+1].sep {
+					value = words[at+1].text
+				}
+				if p := rawPath(value); p != "" {
+					out = append(out, p)
+				}
+			}
+			if wrapperValueOption(name, option) && eq < 0 && at+1 < len(words) && !words[at+1].sep {
+				at += 2
+				continue
+			}
+			at++
+		}
+		at = skipAssignments(words, at)
+		// timeout's first operand is the duration, not the command.
+		if name == "timeout" && at < len(words) && words[at].text != "" && !words[at].sep {
+			at++
+			at = skipAssignments(words, at)
+		}
+		if at >= len(words) || words[at].text == "" || words[at].sep {
+			return "", at, out
+		}
+		name = filepath.Base(words[at].text)
+	}
+	return name, at, out
+}
+
+func skipAssignments(words []shellWord, at int) int {
+	for at < len(words) && assignmentWord(words[at].text) {
+		at++
+	}
+	return at
+}
+
+func assignmentWord(text string) bool {
+	i := strings.IndexByte(text, '=')
+	if i <= 0 {
+		return false
+	}
+	// FOO+=bar appends but still assigns; FOO[1]=bar is a subscripted assign.
+	// Both run before the command, so both must be skipped like FOO=bar.
+	name := strings.TrimSuffix(text[:i], "+")
+	if j := strings.IndexByte(name, '['); j >= 0 {
+		if !strings.HasSuffix(name, "]") {
+			return false
+		}
+		name = name[:j]
+	}
+	if name == "" {
+		return false
+	}
+	for j := 0; j < len(name); j++ {
+		c := name[j]
+		switch {
+		case c == '_' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z':
+		case c >= '0' && c <= '9' && j > 0:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// valueOption reports whether a truncate/shred option consumes the next word,
+// so the value is not mistaken for a target path.
+func valueOption(option string) bool {
+	switch option {
+	case "-s", "--size", "-n", "--iterations", "-r", "--reference":
+		return true
+	}
+	return false
+}
+
+// patchValueOption reports whether a patch option consumes the next word as a
+// value, not a target file. Without this, -o FILE names FILE as a patch target
+// although it is the output file.
+func patchValueOption(option string) bool {
+	switch option {
+	case "-o", "--output", "-i", "--input", "-r", "--reject-file", "-D", "--debug",
+		"-F", "--fuzz", "-p", "-B", "--prefix", "-Y", "--basename-prefix",
+		"-z", "--suffix", "-g", "--get", "-b", "--backup", "-V", "--version-control",
+		"-E", "--diff", "-T", "--file", "-d", "--directory":
+		return true
+	}
+	return false
+}
+
+// patchOutputOption reports options whose value names a file patch writes
+// outside its operands. Such a destination cannot be licensed by reading the
+// operands, so the caller fails closed.
+func patchOutputOption(option string) bool {
+	switch option {
+	case "-o", "--output", "-r", "--reject-file", "-B", "--prefix", "-Y", "--basename-prefix",
+		"-z", "--suffix", "-b", "--backup", "-V", "--version-control",
+		"-E", "--diff", "-T", "--file", "-d", "--directory":
+		return true
+	}
+	return strings.HasPrefix(option, "-o") && len(option) > 2
+}
+
+// wrapperValueOption reports whether a wrapper option consumes the next word.
+func wrapperValueOption(wrapper, option string) bool {
+	switch wrapper {
+	case "sudo":
+		switch option {
+		case "-u", "-U", "-g", "-C", "-R", "-h", "-p", "-r", "-t", "-T", "-P", "-D", "-a", "-A",
+			"--user", "--other-user", "--group", "--close-from", "--prompt", "--chdir", "--chroot", "--host", "--askpass":
+			return true
+		}
+	case "env":
+		switch option {
+		case "-u", "-S", "-C", "--unset", "--split-string", "--chdir":
+			return true
+		}
+	case "nice":
+		return option == "-n" || option == "--adjustment"
+	case "setsid", "unbuffer":
+		return false
+	case "time":
+		return option == "-o" || option == "--output" || option == "-a" || option == "--append"
+	case "stdbuf", "chrt", "ionice", "taskset", "timeout":
+		switch option {
+		case "-i", "-o", "-e", "-p", "-n", "-c", "-k", "--input", "--output", "--error",
+			"--pid", "--class", "--classdata", "--cpu-list", "--signal", "--kill-after":
+			return true
+		}
+	}
+	return false
+}
+
+// wrapperOutputTargets names files written by a wrapper's own options, not by
+// the command it runs. `time -o FILE cmd` writes FILE even when cmd is a no-op,
+// so hiding the option from commandName must not drop the target.
+func wrapperOutputTargets(words []shellWord, at int) []string {
+	var out []string
+	at = skipAssignments(words, at)
+	for at < len(words) {
+		if filepath.Base(words[at].text) != "time" {
+			break
+		}
+		at = skipAssignments(words, at+1)
+		for at < len(words) && words[at].text != "" && strings.HasPrefix(words[at].text, "-") {
+			text := words[at].text
+			switch {
+			case text == "-o" || text == "-a" || text == "--output":
+				if at+1 >= len(words) {
+					return nil
+				}
+				if p := rawPath(words[at+1].text); p != "" {
+					out = append(out, p)
+				}
+				at += 2
+			case strings.HasPrefix(text, "--output="):
+				if p := rawPath(strings.TrimPrefix(text, "--output=")); p != "" {
+					out = append(out, p)
+				}
+				at++
+			case wrapperValueOption("time", optionName(text)) && !strings.Contains(text, "=") && at+1 < len(words):
+				at += 2
+			default:
+				at++
+			}
+		}
+		at = skipAssignments(words, at)
+		if at >= len(words) || words[at].sep {
+			break
+		}
+	}
+	return out
+}
+
+func optionName(text string) string {
+	if eq := strings.IndexByte(text, '='); eq >= 0 {
+		return text[:eq]
+	}
+	return text
+}
+
+// commandWriteTargets names files written by shell commands that carry no
+// redirect. Only destinations are judged: a copy source is a read, not a write.
+// The bool is false when the command writes but its destination cannot be named
+// statically; the caller then fails closed.
+func commandWriteTargets(cmd string) ([]string, bool) {
+	words := shellWords(cmd)
+	var out []string
+	for i := 0; i < len(words); i++ {
+		if !words[i].sep || words[i].text == "" {
+			continue
+		}
+		name, at, wrapped := commandName(words, i)
+		out = append(out, wrapped...)
+		if at >= len(words) || words[at].text == "" {
+			continue
+		}
+		i = at
+		end := i + 1
+		for end < len(words) && !words[end].sep {
+			end++
+		}
+		args := words[i+1 : end]
+		switch name {
+		case "tee", "touch":
+			for j := 0; j < len(args); j++ {
+				w := args[j]
+				if w.text == "" {
+					continue
+				}
+				if strings.HasPrefix(w.text, "-") {
+					// touch -d/-r/-t take a time or reference file, not a target.
+					switch w.text {
+					case "-d", "--date", "-r", "--reference", "-t":
+						if j+1 < len(args) {
+							j++
+						}
+					}
+					continue
+				}
+				if p := rawPath(w.text); p != "" {
+					out = append(out, p)
+				}
+			}
+		case "cp", "mv", "install", "truncate", "shred":
+			// These options create derived or backup files whose names are not
+			// present in the command, so they cannot be licensed by a path.
+			for _, w := range args {
+				opt := optionName(w.text)
+				if name == "cp" && opt == "--parents" ||
+					name == "mv" && (opt == "-b" || opt == "--backup") ||
+					name == "install" && (opt == "-C" || opt == "-D") {
+					return nil, false
+				}
+			}
+			var dirs []string
+			rest := args
+			if name == "cp" || name == "mv" || name == "install" {
+				dirs, rest = splitTargetDirectory(args)
+			}
+			if len(dirs) > 0 {
+				for _, dir := range dirs {
+					if p := commandDestinationPath(dir); p != "" {
+						out = append(out, p)
+					}
+				}
+				break
+			}
+			var operands []string
+			for _, w := range rest {
+				if w.text == "" || strings.HasPrefix(w.text, "-") {
+					continue
+				}
+				operands = append(operands, w.text)
+			}
+			if name == "truncate" || name == "shred" {
+				// Both rewrite every operand, not just the last one, and both
+				// take option values (-s/--size, -n/--iterations, -r/--reference)
+				// that are not paths.
+				for j := 0; j < len(rest); j++ {
+					w := rest[j].text
+					if w == "" {
+						continue
+					}
+					if strings.HasPrefix(w, "-") {
+						if valueOption(w) && j+1 < len(rest) {
+							j++
+						}
+						continue
+					}
+					if p := rawPath(w); p != "" {
+						out = append(out, p)
+					}
+				}
+				break
+			}
+			last := ""
+			if len(operands) > 0 {
+				last = operands[len(operands)-1]
+			}
+			if name == "cp" || name == "mv" || name == "install" {
+				if p := commandDestinationPath(last); p != "" {
+					out = append(out, p)
+				}
+				// mv removes its sources, so a source that was never read is a
+				// write too: renaming lets the caller reach it under a new name.
+				if name == "mv" {
+					for _, src := range operands[:max(0, len(operands)-1)] {
+						if p := rawPath(src); p != "" {
+							out = append(out, p)
+						}
+					}
+				}
+			} else if p := rawPath(last); p != "" {
+				out = append(out, p)
+			}
+		case "rm", "unlink", "rmdir", "mkdir", "ln", "link", "mkfifo":
+			// These name the target as their operand, with no source/destination
+			// split. A flag we do not understand could hide one, so fail closed.
+			for _, w := range args {
+				if w.text == "" {
+					continue
+				}
+				if strings.HasPrefix(w.text, "-") && w.text != "--" {
+					continue
+				}
+				if w.text == "--" {
+					continue
+				}
+				if p := rawPath(w.text); p != "" {
+					out = append(out, p)
+				}
+			}
+		case "perl", "ruby":
+			for _, w := range args {
+				if w.text == "-i" || (strings.HasPrefix(w.text, "-i") && !strings.HasPrefix(w.text, "--")) || shortClusterHas(w.text, 'i') {
+					return nil, false
+				}
+			}
+		case "sort":
+			// sort only writes a file with -o/--output; stdout is not a write.
+			for j := 0; j < len(args); j++ {
+				w := args[j].text
+				switch {
+				case w == "-o" || w == "--output":
+					if j+1 < len(args) {
+						j++
+						if p := rawPath(args[j].text); p != "" {
+							out = append(out, p)
+						}
+					}
+				case strings.HasPrefix(w, "--output="):
+					if p := rawPath(strings.TrimPrefix(w, "--output=")); p != "" {
+						out = append(out, p)
+					}
+				case strings.HasPrefix(w, "-o") && len(w) > 2 && !strings.HasPrefix(w, "--"):
+					if p := rawPath(w[2:]); p != "" {
+						out = append(out, p)
+					}
+				}
+			}
+		case "chmod", "chown", "chgrp", "chflags":
+			// Normally the first non-flag operand is the mode or owner. With
+			// --reference the reference file is an option value, so operands
+			// after it are paths.
+			mode := false
+			reference := false
+			for j := 0; j < len(args); j++ {
+				w := args[j].text
+				if w == "" || strings.HasPrefix(w, "-") {
+					opt := optionName(w)
+					if opt == "-r" || opt == "--reference" || strings.HasPrefix(w, "--reference=") {
+						reference = true
+						if !strings.Contains(w, "=") && j+1 < len(args) {
+							j++
+						}
+						continue
+					}
+					if valueOption(w) && j+1 < len(args) {
+						j++
+					}
+					continue
+				}
+				if !mode && !reference {
+					mode = true
+					continue
+				}
+				if p := rawPath(w); p != "" {
+					out = append(out, p)
+				}
+			}
+		case "patch":
+			// patch names its target as an operand; without one it patches the
+			// files named inside the diff, which cannot be read here.
+			named := false
+			for j := 0; j < len(args); j++ {
+				w := args[j].text
+				if w == "" || w == "--" {
+					continue
+				}
+				if strings.HasPrefix(w, "-") {
+					name := optionName(w)
+					if patchOutputOption(name) {
+						return nil, false
+					}
+					if patchValueOption(name) && j+1 < len(args) {
+						j++
+					}
+					continue
+				}
+				named = true
+				if p := rawPath(w); p != "" {
+					out = append(out, p)
+				}
+			}
+			if !named {
+				return nil, false
+			}
+		case "find":
+			// find runs arbitrary commands and deletes files; the operand it
+			// acts on is a predicate result, not a nameable path.
+			for _, w := range args {
+				switch w.text {
+				case "-exec", "-execdir", "-ok", "-okdir", "-delete",
+					"-fprint", "-fprint0", "-fprintf", "-fls":
+					return nil, false
+				}
+			}
+		case "dd":
+			for _, w := range args {
+				if strings.HasPrefix(w.text, "of=") {
+					if p := rawPath(strings.TrimPrefix(w.text, "of=")); p != "" {
+						out = append(out, p)
+					}
+				}
+			}
+		case "sed":
+			// sed only writes with -i/--in-place; without it the file is a read.
+			targets, ok := sedInPlaceTargets(args)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, targets...)
+		case "curl":
+			targets, ok := curlTargets(args)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, targets...)
+		case "wget":
+			targets, ok := wgetTargets(args)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, targets...)
+		case "rsync":
+			out = append(out, rsyncTargets(args)...)
+		case "tar":
+			targets, ok := tarTargets(args)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, targets...)
+		case "unzip":
+			targets, ok := unzipTargets(args)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, targets...)
+		case "openssl":
+			out = append(out, opensslTargets(args)...)
+		case "gzip", "gunzip", "bzip2", "bunzip2", "xz", "unxz", "zip":
+			targets, ok := compressionTargets(name, args)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, targets...)
+		case "git":
+			targets, ok := gitWriteTargets(args)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, targets...)
+		case "xargs":
+			// xargs applies a wrapped command to generated arguments, so the
+			// real writer and its targets are not statically knowable.
+			return nil, false
+		case "awk", "gawk":
+			if awkInPlace(args) {
+				return nil, false
+			}
+		}
+	}
+	return out, true
+}
+
+// compressionTargets names files rewritten by stream compressors. Compressors
+// replace their file operands in place (or create a sibling archive), so each
+// operand is a write. Stdout and list/test modes write no file; a mode whose
+// operands cannot be named fails closed.
+func compressionTargets(name string, args []shellWord) ([]string, bool) {
+	readOnly := false
+	for _, w := range args {
+		switch optionName(w.text) {
+		case "-c", "--stdout", "--to-stdout", "-l", "--list", "-t", "--test", "--help":
+			readOnly = true
+		}
+	}
+	if readOnly {
+		return nil, true
+	}
+	var out []string
+	for _, w := range args {
+		if w.text == "" || strings.HasPrefix(w.text, "-") {
+			continue
+		}
+		if p := rawPath(w.text); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out, true
+}
+
+// gitWriteTargets judges path operands of git subcommands that overwrite the
+// working tree and fails closed for subcommands whose written paths are carried
+// inside a patch or a remote ref and cannot be named statically.
+func gitValueOption(name string) bool {
+	switch name {
+	case "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--exec-path":
+		return true
+	}
+	return false
+}
+
+func gitBoolOption(name string) bool {
+	switch name {
+	case "--bare", "--no-optional-locks", "--no-replace-objects", "--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs", "--no-pager", "-p", "--paginate", "-P", "--no-advice", "--version", "--help", "--html-path", "--man-path", "--info-path":
+		return true
+	}
+	return false
+}
+
+func gitOutputTargets(rest []shellWord) ([]string, bool) {
+	var out []string
+	for i := 0; i < len(rest); i++ {
+		text := rest[i].text
+		if text == "" {
+			continue
+		}
+		if strings.HasPrefix(text, "--output=") {
+			p := commandDestinationPath(strings.TrimPrefix(text, "--output="))
+			if p == "" {
+				return nil, false
+			}
+			out = append(out, p)
+			continue
+		}
+		if strings.HasPrefix(text, "-o=") {
+			p := commandDestinationPath(strings.TrimPrefix(text, "-o="))
+			if p == "" {
+				return nil, false
+			}
+			out = append(out, p)
+			continue
+		}
+		if strings.HasPrefix(text, "-o") && len(text) > 2 {
+			p := commandDestinationPath(strings.TrimPrefix(text, "-o"))
+			if p == "" {
+				return nil, false
+			}
+			out = append(out, p)
+			continue
+		}
+		name := optionName(text)
+		if name != "-o" && name != "--output" {
+			continue
+		}
+		if i+1 >= len(rest) {
+			return nil, false
+		}
+		p := commandDestinationPath(rest[i+1].text)
+		if p == "" {
+			return nil, false
+		}
+		out = append(out, p)
+		i++
+	}
+	return out, true
+}
+
+// gitWriteTargets judges path operands of git subcommands that overwrite the
+// working tree and fails closed for subcommands whose written paths are carried
+// inside a patch or a remote ref and cannot be named statically.
+// gitSubWrites reports whether a subcommand can change the worktree or index.
+// A global -C, --git-dir or --work-tree hides that write from path parsing.
+func gitSubWrites(sub string) bool {
+	switch sub {
+	case "status", "log", "show", "diff", "ls-files", "branch", "remote",
+		"rev-parse", "cat-file", "describe", "blame", "grep":
+		return false
+	}
+	return true
+}
+
+func gitWriteTargets(args []shellWord) ([]string, bool) {
+	var globalPathOptions []string
+	subIdx := -1
+	for i := 0; i < len(args); i++ {
+		text := args[i].text
+		if text == "" || text == "--" {
+			return nil, false
+		}
+		if !strings.HasPrefix(text, "-") {
+			subIdx = i
+			break
+		}
+		name := optionName(text)
+		if name == "-C" || strings.HasPrefix(name, "-C") || name == "--git-dir" || name == "--work-tree" {
+			globalPathOptions = append(globalPathOptions, text)
+			if !strings.Contains(text, "=") && !(strings.HasPrefix(name, "-C") && len(name) > 2) {
+				if i+1 >= len(args) {
+					return nil, false
+				}
+				i++
+			}
+			continue
+		}
+		if gitValueOption(name) {
+			if !strings.Contains(text, "=") {
+				if i+1 >= len(args) {
+					return nil, false
+				}
+				i++
+			}
+			continue
+		}
+		if gitBoolOption(name) || len(text) > 2 && (strings.HasPrefix(text, "-C") || strings.HasPrefix(text, "-c")) {
+			continue
+		}
+		return nil, false
+	}
+	if subIdx < 0 {
+		return nil, false
+	}
+	sub := args[subIdx].text
+	if len(globalPathOptions) > 0 && gitSubWrites(sub) {
+		return nil, false
+	}
+	rest := args[subIdx+1:]
+	sep := -1
+	for i, word := range rest {
+		if word.text == "--" {
+			sep = i
+			break
+		}
+	}
+	switch sub {
+	case "checkout", "restore":
+		if sep < 0 || sep+1 >= len(rest) {
+			return nil, false
+		}
+		var out []string
+		for _, word := range rest[sep+1:] {
+			if word.text == "" || strings.HasPrefix(word.text, "-") {
+				return nil, false
+			}
+			p := commandDestinationPath(word.text)
+			if p == "" {
+				return nil, false
+			}
+			out = append(out, p)
+		}
+		return out, true
+	case "archive":
+		targets, ok := gitOutputTargets(rest)
+		if !ok {
+			return nil, false
+		}
+		return targets, true
+	case "clone":
+		return gitCloneTargets(rest)
+	case "bundle":
+		if len(rest) < 2 || rest[0].text != "create" {
+			return nil, false
+		}
+		p := commandDestinationPath(rest[1].text)
+		if p == "" {
+			return nil, false
+		}
+		return []string{p}, true
+	case "clean", "config", "format-patch", "reset":
+		return nil, false
+	case "diff", "show", "log":
+		targets, ok := gitOutputTargets(rest)
+		if !ok {
+			return nil, false
+		}
+		return targets, true
+	case "apply", "am", "stash", "merge", "rebase", "pull", "cherry-pick", "revert":
+		return nil, false
+	case "switch", "worktree", "submodule", "init", "update-index", "checkout-index", "sparse-checkout":
+		return nil, false
+	}
+	return nil, true
+}
+
+// awkInPlace reports whether awk/gawk rewrites its input files via -i inplace.
+// gitCloneTargets judges the final operand, not the first one: clone options
+// such as -b consume a value before the repository URL. Hidden writer options
+// fail closed, and unmodeled options fail closed too.
+func gitCloneTargets(rest []shellWord) ([]string, bool) {
+	var operands []string
+	for i := 0; i < len(rest); i++ {
+		text := rest[i].text
+		if text == "" {
+			continue
+		}
+		if text == "--" {
+			for _, word := range rest[i+1:] {
+				if word.text != "" {
+					operands = append(operands, word.text)
+				}
+			}
+			break
+		}
+		if !strings.HasPrefix(text, "-") {
+			operands = append(operands, text)
+			continue
+		}
+		name := optionName(text)
+		if name == "--separate-git-dir" || name == "--template" {
+			return nil, false
+		}
+		hasValue := strings.IndexByte(text, '=') >= 0
+		if gitValueOption(name) || gitCloneValueOption(name) {
+			if !hasValue {
+				if i+1 >= len(rest) {
+					return nil, false
+				}
+				i++
+			}
+			continue
+		}
+		if gitBoolOption(name) || gitCloneBoolOption(name) {
+			if hasValue {
+				return nil, false
+			}
+			continue
+		}
+		return nil, false
+	}
+	if len(operands) < 2 {
+		return nil, false
+	}
+	p := commandDestinationPath(operands[len(operands)-1])
+	if p == "" {
+		return nil, false
+	}
+	return []string{p}, true
+}
+
+func gitCloneValueOption(name string) bool {
+	switch name {
+	case "-b", "--branch", "-o", "--origin", "-u", "--upload-pack", "--depth",
+		"--shallow-since", "--shallow-exclude", "--jobs", "-j", "--filter",
+		"--server-option", "--config", "-c", "--file", "--bundle-uri",
+		"--reference", "--reference-if-able":
+		return true
+	}
+	return false
+}
+
+func gitCloneBoolOption(name string) bool {
+	switch name {
+	case "--bare", "--mirror", "--no-checkout", "--single-branch",
+		"--no-single-branch", "--no-tags", "--recurse-submodules", "--recursive",
+		"--shallow-submodules", "--no-shallow-submodules", "--remote-submodules",
+		"--no-remote-submodules", "--resolve-undo", "--no-resolve-undo",
+		"--verbose", "-v", "--quiet", "-q", "--progress", "--no-progress",
+		"--local", "--no-local", "--hardlinks", "--no-hardlinks", "--shared",
+		"--reject-shallow", "--no-reject-shallow", "--sparse", "--no-sparse",
+		"--ipv4", "--ipv6", "--also-filter-submodules", "--no-also-filter-submodules":
+		return true
+	}
+	return false
+}
+
+func awkInPlace(args []shellWord) bool {
+	for _, w := range args {
+		t := w.text
+		if t == "-i" || strings.HasPrefix(t, "--include") {
+			return true
+		}
+		if strings.HasPrefix(t, "-i") && len(t) > 2 && strings.Contains(strings.ToLower(t[2:]), "inplace") {
+			return true
+		}
+	}
+	return false
+}
+
+// sedInPlaceTargets names every file sed writes: the operands `sed -i`
+// rewrites, and any file a `w` command in the script writes. The script operand
+// is not a file, -e carries the script inline, and -f carries a script file
+// whose contents this guard cannot read, so -f fails closed.
+func sedInPlaceTargets(args []shellWord) ([]string, bool) {
+	inPlace, scriptGiven := false, false
+	var operands, scripts []string
+	for i := 0; i < len(args); i++ {
+		w := args[i].text
+		if w == "" {
+			continue
+		}
+		switch {
+		case w == "--in-place":
+			inPlace = true
+		case strings.HasPrefix(w, "--in-place="):
+			if v := strings.TrimPrefix(w, "--in-place="); v != "" {
+				return nil, false
+			}
+			inPlace = true
+		case w == "--expression" || strings.HasPrefix(w, "--expression="):
+			scriptGiven = true
+			if v := strings.TrimPrefix(w, "--expression="); v != w {
+				scripts = append(scripts, v)
+			} else {
+				if i+1 >= len(args) {
+					return nil, false
+				}
+				scripts = append(scripts, args[i+1].text)
+				i++
+			}
+		case w == "--file" || strings.HasPrefix(w, "--file="):
+			return nil, false
+		case strings.HasPrefix(w, "--"):
+			// A long option this guard does not model writes no file.
+		case strings.HasPrefix(w, "-") && len(w) > 1:
+			// Short options cluster, and -e/-f/-i take the rest of the word as
+			// their argument: -ne s/a/b/, -e's/a/b/', -nf script, -i.bak.
+			letters := w[1:]
+			for k := 0; k < len(letters); k++ {
+				switch letters[k] {
+				case 'e':
+					scriptGiven = true
+					if k+1 < len(letters) {
+						scripts = append(scripts, letters[k+1:])
+					} else {
+						if i+1 >= len(args) {
+							return nil, false
+						}
+						scripts = append(scripts, args[i+1].text)
+						i++
+					}
+					k = len(letters)
+				case 'f':
+					return nil, false
+				case 'i':
+					// A backup suffix would write an unlicensed path.
+					if k+1 < len(letters) {
+						return nil, false
+					}
+					inPlace = true
+					k = len(letters)
+				}
+			}
+		default:
+			operands = append(operands, w)
+		}
+	}
+	// Without -e the first operand is the script; only the rest are files.
+	if !scriptGiven && len(operands) > 0 {
+		scripts = append(scripts, operands[0])
+		operands = operands[1:]
+	}
+	var out []string
+	for _, script := range scripts {
+		targets, ok := sedScriptWrites(script)
+		if !ok {
+			return nil, false
+		}
+		out = append(out, targets...)
+	}
+	if inPlace {
+		for _, o := range operands {
+			if p := rawPath(o); p != "" {
+				out = append(out, p)
+			}
+		}
+	}
+	return out, true
+}
+
+// sedScriptWrites names the files a sed script writes. The w/W command and
+// flag take a target that runs to the end of the line, so it may contain
+// spaces. The e command and flag run shell text whose writes cannot be named.
+// A script whose write target cannot be named fails closed.
+func sedScriptWrites(script string) ([]string, bool) {
+	var out []string
+	for i := 0; i < len(script); {
+		switch c := script[i]; {
+		case c == ' ' || c == '\t' || c == '\n' || c == ';' || c == '{' || c == '}':
+			i++
+		case c == 'w' || c == 'W':
+			target, next, ok := sedWriteTarget(script, i+1)
+			if !ok {
+				return nil, false
+			}
+			if p := rawPath(target); p != "" {
+				out = append(out, p)
+			}
+			i = next
+		case c == 's' || c == 'y':
+			// s<d>regexp<d>replacement<d>flags and y<d>source<d>dest<d>flags.
+			if i+1 >= len(script) {
+				return out, true
+			}
+			delim := script[i+1]
+			j := i + 2
+			for n := 0; n < 2 && j < len(script); n++ {
+				for j < len(script) && script[j] != delim {
+					if script[j] == '\\' {
+						j++
+					}
+					j++
+				}
+				j++
+			}
+			end := j
+			for end < len(script) && script[end] != '\n' && script[end] != ';' && script[end] != '}' {
+				end++
+			}
+			for ; j < end; j++ {
+				switch script[j] {
+				case 'e':
+					return nil, false
+				case 'w', 'W':
+					target, next, ok := sedWriteTarget(script, j+1)
+					if !ok {
+						return nil, false
+					}
+					if p := rawPath(target); p != "" {
+						out = append(out, p)
+					}
+					j = next - 1
+				}
+			}
+			i = end
+		case c == 'e':
+			return nil, false
+		default:
+			i++
+		}
+	}
+	return out, true
+}
+
+func sedWriteTarget(script string, from int) (string, int, bool) {
+	j := from
+	for j < len(script) && (script[j] == ' ' || script[j] == '\t') {
+		j++
+	}
+	end := strings.IndexByte(script[j:], '\n')
+	if end < 0 {
+		target := strings.TrimRight(script[j:], " \t")
+		if target == "" {
+			return "", len(script), false
+		}
+		return target, len(script), true
+	}
+	target := strings.TrimRight(script[j:j+end], " \t")
+	if target == "" {
+		return "", j + end, false
+	}
+	return target, j + end, true
+}
+
+// shortClusterHas reports whether a short-option cluster contains r. GNU sed
+// accepts -i anywhere in the cluster (-Ei, -ri, -ni), so a prefix test misses it.
+func shortClusterHas(w string, r byte) bool {
+	if len(w) < 3 || w[0] != '-' || w[1] == '-' {
+		return false
+	}
+	return strings.IndexByte(w[2:], r) >= 0
+}
+
+// curlTargets names files curl writes. -O derives the name from the URL at run
+// time, so it cannot be named here and fails closed. -c/-D/--trace/-ascii/--libcurl
+// write a file too; "-" is a stream, not a file.
+func curlTargets(args []shellWord) ([]string, bool) {
+	var out []string
+	// names collects -o/--output arguments, which --output-dir relocates.
+	var names []string
+	outputDir := ""
+	// writerOpt reports whether w is a curl option that names a written file.
+	writerOpt := func(w string) bool {
+		switch w {
+		case "-c", "--cookie-jar", "-D", "--dump-header", "--trace", "--trace-ascii",
+			"--libcurl", "--hsts", "--etag-save", "--alt-svc", "--trace-config":
+			return true
+		}
+		return false
+	}
+	for i := 0; i < len(args); i++ {
+		w := args[i].text
+		if w == "" {
+			continue
+		}
+		switch {
+		case w == "--output-dir" || strings.HasPrefix(w, "--output-dir="):
+			if v := strings.TrimPrefix(w, "--output-dir="); v != w {
+				outputDir = v
+			} else if i+1 < len(args) {
+				outputDir = args[i+1].text
+				i++
+			}
+		case w == "-O" || w == "--remote-name" || strings.HasPrefix(w, "--remote-name-"):
+			return nil, false
+		case writerOpt(w):
+			if i+1 >= len(args) {
+				return nil, false
+			}
+			if value := args[i+1].text; value != "-" {
+				if p := rawPath(value); p != "" {
+					out = append(out, p)
+				}
+			}
+			i++
+		case w == "-o" || w == "--output":
+			if i+1 >= len(args) {
+				return nil, false
+			}
+			names = append(names, args[i+1].text)
+			i++
+		case strings.HasPrefix(w, "--output="):
+			names = append(names, strings.TrimPrefix(w, "--output="))
+		case strings.HasPrefix(w, "--") && strings.Contains(w, "="):
+			opt, value, _ := strings.Cut(w, "=")
+			if writerOpt(opt) && value != "-" {
+				if p := rawPath(value); p != "" {
+					out = append(out, p)
+				}
+			}
+		case strings.HasPrefix(w, "-o") && len(w) > 2:
+			names = append(names, w[2:])
+		case strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && len(w) > 2:
+			// Clustered shorts such as -sSo FILE or -fsSLo FILE hide -o/-O.
+			cluster := w[1:]
+			for k := 0; k < len(cluster); k++ {
+				switch cluster[k] {
+				case 'O':
+					return nil, false
+				case 'o':
+					value := cluster[k+1:]
+					if value == "" {
+						if i+1 >= len(args) {
+							return nil, false
+						}
+						value = args[i+1].text
+						i++
+					}
+					names = append(names, value)
+					k = len(cluster)
+				}
+			}
+		}
+	}
+	// curl stores every --output name under --output-dir, wherever that option
+	// appears on the command line.
+	for _, name := range names {
+		if name == "" || name == "-" {
+			continue
+		}
+		if outputDir != "" {
+			name = outputDir + "/" + name
+		}
+		if p := rawPath(name); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out, true
+}
+
+// tarTargets names the archive tar writes with -f/--file. List, compare and
+// test modes write nothing; a create or an update writes only that archive.
+// Extraction overwrites the member names the archive carries, which this guard
+// cannot read, so it fails closed.
+func tarTargets(args []shellWord) ([]string, bool) {
+	var out []string
+	listing, extracting := false, false
+	for i := 0; i < len(args); i++ {
+		w := args[i].text
+		if w == "" {
+			continue
+		}
+		if strings.HasPrefix(w, "--") {
+			switch {
+			case w == "--list" || w == "--diff" || w == "--compare" || w == "--test-label":
+				listing = true
+			case w == "--extract" || w == "--get":
+				extracting = true
+			case w == "--file":
+				if i+1 < len(args) {
+					if p := rawPath(args[i+1].text); p != "" {
+						out = append(out, p)
+					}
+					i++
+				}
+			case strings.HasPrefix(w, "--file="):
+				if p := rawPath(strings.TrimPrefix(w, "--file=")); p != "" {
+					out = append(out, p)
+				}
+			}
+			continue
+		}
+		cluster := ""
+		if strings.HasPrefix(w, "-") && len(w) >= 2 {
+			cluster = w[1:]
+		} else if !strings.HasPrefix(w, "-") && tarModeCluster(w) {
+			// tar accepts dashless clusters such as `tar xf ARCH`, `tar cf OUT SRC`.
+			cluster = w
+		} else {
+			continue
+		}
+		// The cluster ends where -f begins its archive name, so a letter that
+		// appears inside the path cannot be read as a mode.
+		for k, c := range cluster {
+			switch c {
+			case 't', 'd':
+				listing = true
+				extracting = true
+			case 'x':
+				extracting = true
+			case 'f':
+				letters := cluster
+				if k+1 < len(letters) {
+					if p := rawPath(letters[k+1:]); p != "" {
+						out = append(out, p)
+					}
+				} else if i+1 < len(args) {
+					if p := rawPath(args[i+1].text); p != "" {
+						out = append(out, p)
+					}
+					i++
+				}
+				return tarArchiveTargets(out, listing, extracting)
+			}
+		}
+	}
+	return tarArchiveTargets(out, listing, extracting)
+}
+
+// tarModeCluster reports whether a dashless word is a tar mode cluster rather
+// than a path. Only words made entirely of tar mode/modifier letters qualify.
+func tarModeCluster(w string) bool {
+	if w == "" || len(w) < 2 {
+		return false
+	}
+	for _, c := range w {
+		switch c {
+		case 'c', 'x', 't', 'd', 'f', 'v', 'z', 'j', 'J', 'a', 'p', 'k', 'h', 'o', 'O', 'r', 'u', 'w', 'm', 'S', 'P', 'C', 'b', 'R', 'g', 'G', 'K', 'B', 'N', 'T', 'l', 'A', 's', 'e', 'L', 'F', 'I', 'X', 'H', 'Y', 'Z':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// tarArchiveTargets keeps an archive name for a create or update, and refuses a
+// mode whose written member names this guard cannot name.
+func tarArchiveTargets(out []string, listing, extracting bool) ([]string, bool) {
+	if listing {
+		return nil, true
+	}
+	if extracting {
+		return nil, false
+	}
+	return out, true
+}
+
+// unzipTargets judges unzip. List, test and pipe modes write nothing; an
+// extraction writes member names carried inside the archive, which this guard
+// cannot read, so it fails closed.
+func unzipTargets(args []shellWord) ([]string, bool) {
+	for _, w := range args {
+		if opt := optionName(w.text); opt == "-d" || opt == "--dir" {
+			return nil, false
+		}
+	}
+	for _, w := range args {
+		switch w.text {
+		case "-l", "-t", "-p", "-c", "-v", "-Z", "--help":
+			return nil, true
+		}
+	}
+	return nil, false
+}
+
+// opensslTargets names the files an openssl subcommand writes with -out and
+// -keyout.
+func opensslTargets(args []shellWord) []string {
+	var out []string
+	for i := 0; i < len(args); i++ {
+		switch w := args[i].text; {
+		case w == "-out" || w == "-keyout":
+			if i+1 < len(args) {
+				if p := rawPath(args[i+1].text); p != "" {
+					out = append(out, p)
+				}
+				i++
+			}
+		case strings.HasPrefix(w, "-out=") || strings.HasPrefix(w, "-keyout="):
+			if p := rawPath(w[strings.IndexByte(w, '=')+1:]); p != "" {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+// wgetTargets names files wget writes with -O/--output-document. A
+// directory prefix changes where a relative document lands, so it is applied
+// before the path is judged. Plain wget names the file from the URL and fails
+// closed.
+func wgetTargets(args []shellWord) ([]string, bool) {
+	var namedTargets []string
+	named := false
+	prefix := ""
+	add := func(target string) {
+		if target != "" && target != "-" {
+			namedTargets = append(namedTargets, target)
+		}
+	}
+	for i := 0; i < len(args); i++ {
+		w := args[i].text
+		if w == "" {
+			continue
+		}
+		switch {
+		case w == "-O" || w == "--output-document":
+			named = true
+			if i+1 >= len(args) {
+				return nil, false
+			}
+			add(args[i+1].text)
+			i++
+		case strings.HasPrefix(w, "--output-document="):
+			named = true
+			add(strings.TrimPrefix(w, "--output-document="))
+		case strings.HasPrefix(w, "-O") && len(w) > 2:
+			named = true
+			add(w[2:])
+		case w == "-P" || w == "--directory-prefix":
+			if i+1 >= len(args) {
+				return nil, false
+			}
+			prefix = args[i+1].text
+			i++
+		case strings.HasPrefix(w, "--directory-prefix="):
+			prefix = strings.TrimPrefix(w, "--directory-prefix=")
+		case strings.HasPrefix(w, "-P") && len(w) > 2:
+			prefix = w[2:]
+		}
+	}
+	if !named {
+		return nil, false
+	}
+	var out []string
+	for _, target := range namedTargets {
+		if prefix != "" && !filepath.IsAbs(target) {
+			target = filepath.Join(prefix, target)
+		}
+		if p := rawPath(target); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out, true
+}
+
+// rsyncTargets names what rsync writes: the last operand, its copy
+// destination. A --delete run also removes files under that destination, so the
+// directory is refused whole there. --remove-source-files deletes every source,
+// so each source is a write as well.
+func rsyncTargets(args []shellWord) []string {
+	var operands []string
+	removeSources := false
+	for i := 0; i < len(args); i++ {
+		w := args[i].text
+		if w == "" {
+			continue
+		}
+		if strings.HasPrefix(w, "-") {
+			if w == "--remove-source-files" ||
+				(strings.HasPrefix(w, "--remove-source-files=") && strings.TrimPrefix(w, "--remove-source-files=") != "false") {
+				removeSources = true
+			}
+			// -e/-f/--rsh/--filter/--exclude/--include/--files-from/--rsync-path
+			// take a value that is a rule or remote command, not an operand.
+			if rsyncValueOption(w) && !strings.Contains(w, "=") && i+1 < len(args) {
+				i++
+			}
+			continue
+		}
+		operands = append(operands, w)
+	}
+	if len(operands) < 2 {
+		return nil
+	}
+	var out []string
+	if p := commandDestinationPath(operands[len(operands)-1]); p != "" {
+		out = append(out, p)
+	}
+	if removeSources {
+		for _, src := range operands[:len(operands)-1] {
+			if p := rawPath(src); p != "" {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+// rsyncValueOption reports whether an rsync option consumes the next word as a
+// rule, remote shell or pattern instead of naming an operand.
+func rsyncValueOption(option string) bool {
+	switch option {
+	case "-e", "--rsh", "-f", "--filter", "--exclude", "--include",
+		"--files-from", "--rsync-path", "--exclude-from", "--include-from",
+		"--password-file", "--log-file", "--partial-dir", "--temp-dir",
+		"--backup-dir", "--compare-dest", "--copy-dest", "--link-dest",
+		"--chmod", "--chown", "--timeout", "--contimeout", "--bwlimit",
+		"--port", "--sockopts", "--address", "--out-format":
+		return true
+	}
+	return false
+}
+
+// splitTargetDirectory separates cp/mv/install's explicit destination option
+// from the source operands, so the source is not mistaken for the write target.
+func splitTargetDirectory(args []shellWord) ([]string, []shellWord) {
+	var dirs []string
+	var rest []shellWord
+	for i := 0; i < len(args); i++ {
+		text := args[i].text
+		if text == "" {
+			continue
+		}
+		switch {
+		case text == "-t" || text == "--target-directory":
+			if i+1 < len(args) {
+				if p := rawPath(args[i+1].text); p != "" {
+					dirs = append(dirs, p)
+				}
+				i++
+			}
+		case strings.HasPrefix(text, "--target-directory="):
+			if p := rawPath(strings.TrimPrefix(text, "--target-directory=")); p != "" {
+				dirs = append(dirs, p)
+			}
+		case strings.HasPrefix(text, "-t="):
+			if p := rawPath(strings.TrimPrefix(text, "-t=")); p != "" {
+				dirs = append(dirs, p)
+			}
+		case strings.HasPrefix(text, "-t") && len(text) > 2:
+			if p := rawPath(text[2:]); p != "" {
+				dirs = append(dirs, p)
+			}
+		case strings.HasPrefix(text, "-") && !strings.HasPrefix(text, "--") && len(text) > 2:
+			// GNU short options cluster, e.g. `cp -avt DIR SRC` or
+			// `install -ctDIR SRC`; `-t` still names the destination.
+			at := strings.IndexByte(text[1:], 't')
+			if at < 0 {
+				rest = append(rest, args[i])
+				break
+			}
+			suffix := text[at+2:]
+			if strings.HasPrefix(suffix, "=") {
+				suffix = suffix[1:]
+			}
+			if suffix == "" {
+				if i+1 < len(args) {
+					if p := rawPath(args[i+1].text); p != "" {
+						dirs = append(dirs, p)
+					}
+					i++
+				}
+			} else if p := rawPath(suffix); p != "" {
+				dirs = append(dirs, p)
+			}
+		default:
+			rest = append(rest, args[i])
+		}
+	}
+	return dirs, rest
+}
+
+type shellWord struct {
+	text string
+	sep  bool
+}
+
+// shellWords splits a command body on unquoted whitespace and shell
+// separators. `sep` marks the first word of each command, so an argument that
+// merely spells "tee" is not mistaken for the command itself.
+func shellWords(cmd string) []shellWord {
+	var out []shellWord
+	var b strings.Builder
+	single, double, escaped := false, false, false
+	sep := true
+	flush := func() {
+		if b.Len() > 0 {
+			out = append(out, shellWord{text: b.String(), sep: sep})
+			b.Reset()
+			sep = false
+		}
+	}
+	for i := 0; i < len(cmd); i++ {
+		c := cmd[i]
+		if escaped {
+			b.WriteByte(c)
+			escaped = false
+			continue
+		}
+		if c == '\\' && !single {
+			escaped = true
+			continue
+		}
+		if c == '\'' && !double {
+			single = !single
+			continue
+		}
+		if c == '"' && !single {
+			double = !double
+			continue
+		}
+		if !single && !double {
+			if c == ' ' || c == '\t' {
+				flush()
+				continue
+			}
+			if c == '\n' || c == '\r' {
+				flush()
+				sep = true
+				continue
+			}
+			if c == ';' || c == '|' || c == '&' || c == '<' || c == '>' {
+				flush()
+				sep = true
+				if i+1 < len(cmd) && cmd[i+1] == c {
+					i++
+				}
+				continue
+			}
+			// A subshell or group starts a command of its own; '!' negates one.
+			// Without this, "( tee /tmp/x )" hides the writer behind the "(".
+			if c == '(' || c == '{' || (c == '!' && b.Len() == 0) {
+				flush()
+				sep = true
+				continue
+			}
+			if c == ')' || c == '}' {
+				flush()
+				sep = false
+				continue
+			}
+		}
+		b.WriteByte(c)
+	}
+	flush()
+	return out
+}
+
 // toolSegments splits snake/kebab and camelCase before lowercasing, so
 // "write_file"/"writeFile" both yield "write" while "confirm_plan" (which holds
 // "rm") yields "confirm"+"plan" only.
@@ -232,6 +2380,27 @@ func isWriteTool(tool string) bool {
 	return false
 }
 
+// readVerbs name the tools whose path arguments are observations of a file.
+// A tool with no read verb cannot license a write merely by naming a path.
+var readVerbs = []string{
+	"read", "get", "grep", "search", "list", "view", "inspect", "stat", "cat",
+	"status",
+}
+
+func isReadTool(tool string) bool {
+	if isWriteTool(tool) || isCommandTool(tool) || isEditorTool(tool) {
+		return false
+	}
+	for _, seg := range toolSegments(tool) {
+		for _, v := range readVerbs {
+			if seg == v {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // commandVerbs name the tools that run a shell command, so the destructive-arg
 // scan only judges those and not an ordinary write whose body mentions "rm".
 // A false positive here only adds a regex scan, so the list errs wide: the
@@ -240,6 +2409,15 @@ func isWriteTool(tool string) bool {
 var commandVerbs = []string{
 	"run", "command", "bash", "shell", "exec", "terminal", "sh", "cmd",
 	"execute", "script", "python", "node", "deno", "zsh", "fish", "pwsh", "powershell",
+}
+
+func isEditorTool(tool string) bool {
+	for _, seg := range toolSegments(tool) {
+		if seg == "editor" {
+			return true
+		}
+	}
+	return false
 }
 
 func isCommandTool(tool string) bool {

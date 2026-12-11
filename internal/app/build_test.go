@@ -25,9 +25,12 @@ func TestResolveBuildTarget(t *testing.T) {
 		{"darwin/amd64", "darwin", "amd64"},
 		{"linux/amd64", "linux", "amd64"},
 		{"linux/arm64", "linux", "arm64"},
+		{"windows/amd64", "windows", "amd64"},
+		{"windows/arm64", "windows", "arm64"},
 		{"native", runtime.GOOS, runtime.GOARCH},
 		{"  NATIVE  ", runtime.GOOS, runtime.GOARCH},
 		{"DARWIN/ARM64", "darwin", "arm64"},
+		{" WINDOWS/AMD64 ", "windows", "amd64"},
 	}
 	for _, tc := range cases {
 		goos, goarch, err := resolveBuildTarget(tc.id)
@@ -35,7 +38,7 @@ func TestResolveBuildTarget(t *testing.T) {
 			t.Errorf("resolveBuildTarget(%q) = %q/%q, %v; want %q/%q", tc.id, goos, goarch, err, tc.goos, tc.goarch)
 		}
 	}
-	for _, bad := range []string{"", "windows/amd64", "windows/arm64", "plan9/amd64", "darwin/386", "linux/386", "native/x", "../evil"} {
+	for _, bad := range []string{"", "plan9/amd64", "darwin/386", "linux/386", "native/x", "../evil"} {
 		if _, _, err := resolveBuildTarget(bad); err == nil {
 			t.Errorf("resolveBuildTarget(%q): want error", bad)
 		}

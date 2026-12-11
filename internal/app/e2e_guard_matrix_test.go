@@ -103,6 +103,10 @@ func grdRunCases(t *testing.T, cases []grdCase) {
 // already touched, and no path trick widens that set.
 func TestGrdWriteGuardMatrix(t *testing.T) {
 	const base = "/tmp/grdmatrix"
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
 	baseCase := func(name, read, write string, block bool, want ...string) grdCase {
 		return grdCase{
 			name: name,
@@ -118,7 +122,9 @@ func TestGrdWriteGuardMatrix(t *testing.T) {
 	cases := []grdCase{
 		baseCase("same absolute path", base+"/a.txt", base+"/a.txt", false),
 		baseCase("same bare name", "grd.txt", "grd.txt", false),
-		baseCase("pathed read licenses bare write", base+"/dir/a.go", "a.go", false),
+		baseCase("cwd read licenses bare write", filepath.Join(cwd, "grd-cwd.txt"), "grd-cwd.txt", false),
+		baseCase("pathed read no longer licenses bare write", base+"/dir/a.go", "a.go", true,
+			"never touched"),
 		baseCase("bare read never licenses pathed write", "a.go", base+"/sub/a.go", true,
 			"never touched"),
 		baseCase("trailing slash normalizes", base+"/f.txt/", base+"/f.txt", false),
@@ -134,6 +140,34 @@ func TestGrdWriteGuardMatrix(t *testing.T) {
 		// file but a different string, so the guard fails CLOSED.
 		baseCase("unicode NFD vs NFC fails closed",
 			base+"/caf\u00e9.txt", base+"/cafe\u0301.txt", true, "never touched"),
+		{
+			name: "rename new_path destination is judged",
+			run: func(t *testing.T, d *decisionBridge) (string, bool) {
+				p := filepath.Join(t.TempDir(), "src.txt")
+				if err := os.WriteFile(p, []byte("ORIGINAL\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				grdRead(t, d, 1, p)
+				return grdWire(t, d, 2, "rename_file",
+					`{"path":`+grdJSON(p)+`,"new_path":"`+base+`/victim.txt"}`)
+			},
+			block: true,
+			want:  []string{"never touched: " + base + "/victim.txt"},
+		},
+		{
+			name: "unknown body alias cannot bypass wipe precheck",
+			run: func(t *testing.T, d *decisionBridge) (string, bool) {
+				p := filepath.Join(t.TempDir(), "victim.txt")
+				if err := os.WriteFile(p, []byte("ORIGINAL\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				grdRead(t, d, 1, p)
+				return grdWire(t, d, 2, "write_file",
+					`{"path":`+grdJSON(p)+`,"new_text":""}`)
+			},
+			block: true,
+			want:  []string{"ambiguous write arguments"},
+		},
 		{
 			name: "write with no readable path is refused",
 			run: func(t *testing.T, d *decisionBridge) (string, bool) {
@@ -181,7 +215,8 @@ func TestGrdWriteGuardMatrix(t *testing.T) {
 				return grdWire(t, d, 1, "bash",
 					`{"command":"echo x > `+base+`/shell.txt"}`)
 			},
-			block: false,
+			block: true,
+			want:  []string{"never touched"},
 		},
 		{
 			name: "verb-less write tool bypasses the unread-write guard",
@@ -189,16 +224,17 @@ func TestGrdWriteGuardMatrix(t *testing.T) {
 				return grdWire(t, d, 1, "text_editor",
 					`{"path":`+grdJSON(base+"/edit.txt")+`,"content":"ok"}`)
 			},
-			block: false,
+			block: true,
+			want:  []string{"never touched"},
 		},
 	}
 	grdRunCases(t, cases)
 }
 
 // TestGrdWriteGuardSymlinkEscape proves a symlink does not widen the touched
-// set: reading either end of a link does not license writing the other. It also
-// records that the license is by full-path suffix, so a path that literally
-// ends with a touched path is writable (the documented cwd-independence).
+// set: reading either end of a link does not license writing the other. The
+// guard compares the exact canonical touched file, so suffix-like aliases and
+// symlink/case/Unicode variants fail closed (see TestGrdSymlinkAliasIsNotLicensed).
 func TestGrdWriteGuardSymlinkEscape(t *testing.T) {
 	cases := []grdCase{
 		{
@@ -463,30 +499,29 @@ func TestGrdToolClassTable(t *testing.T) {
 	}
 }
 
-// TestGrdSamePathTable is the raw licence relation: a full path matches on a
-// shared suffix, a bare name never licenses a pathed write, and traversal is
-// already resolved by normalizedPath before this runs.
+// TestGrdSamePathTable pins the licence relation: a write is allowed only when
+// it resolves inside the directory a read actually touched. Relative paths are
+// resolved against the process cwd, and a write through a symlink resolves to
+// its target, so neither a shared suffix nor a link can license an escape.
 func TestGrdSamePathTable(t *testing.T) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(cwd, "dir")
 	cases := []struct {
 		a, b string
 		want bool
 	}{
-		{"/repo/a.go", "/repo/a.go", true},
-		{"/repo/dir/a.go", "a.go", true},
 		{"a.go", "a.go", true},
-		{"a.go", "/repo/a.go", false},
-		{"a.go", "sub/a.go", false},
-		{"/repo/a.go", "/other/a.go", false},
-		{"/repo/dir/a.go", "dir/a.go", true}, // seen longer path licenses a suffix write
-		// A relative (cwd-relative) read licenses any absolute path that ends
-		// with it: the documented cwd bridge, and its cost. Reported as a
-		// finding: read "src/main.go" then write "/root/src/main.go".
-		{"src/main.go", "/root/src/main.go", true},
-		// The reverse (shorter seen path, longer same-suffix write) does NOT
-		// match: "/"+a is "//a/b", which never suffix-matches a single-slash path,
-		// so the relation fails closed.
-		{"/a/b", "/x/y/a/b", false},
-		{"/a/b", "/a/b/c", false}, // a touched dir does not license its children
+		{filepath.Join(cwd, "a.go"), "a.go", true},
+		{filepath.Join(cwd, "a.go"), filepath.Join(cwd, "a.go"), true},
+		{filepath.Join(dir, "a.go"), filepath.Join(dir, "a.go"), true},
+		{filepath.Join(dir, "a.go"), "a.go", false},
+		{filepath.Join(dir, "a.go"), filepath.Join(dir, "b.go"), false},
+		{"a.go", filepath.Join(cwd, "sub", "a.go"), false},
+		{filepath.Join(dir, "a.go"), filepath.Join(cwd, "a.go"), false},
+		{"src/main.go", "/root/src/main.go", false},
 		{"/tmp/x/f.txt", "/etc/passwd", false},
 	}
 	for _, c := range cases {
@@ -531,8 +566,11 @@ func TestGrdWriteContentTable(t *testing.T) {
 		{`{"new_content":"b"}`, "b", true},
 		{`{"patch":"c"}`, "c", true},
 		{`{"body":"d"}`, "d", true},
-		{`{"contents":"e"}`, "", false}, // unknown key: not a diffed body
-		{`{"content":123}`, "", false},  // non-string body
+		{`{"new_string":"e"}`, "e", true},
+		{`{"contents":"f"}`, "f", true},
+		{`{"file_text":"g"}`, "g", true},
+		{`{"newString":"h"}`, "", false},
+		{`{"content":123}`, "", false}, // non-string body
 		{`not json`, "", false},
 	}
 	for _, c := range cases {
@@ -628,16 +666,11 @@ func TestGrdNoEscapeFromTouchedRoot(t *testing.T) {
 	}
 }
 
-// TestGrdSymlinkedDirEscapeIsAllowedAsKnownGap pins a real escape that the
-// guard cannot see: normalizedPath is lexical only (filepath.Clean, no
-// EvalSymlinks), so a client that reads and then writes ONE literal path that
-// passes through a symlinked directory is licensed, and the bytes land in the
-// link target, which sits outside the root the session actually touched.
-// The test asserts the current verdict so the gap is executable rather than
-// prose. Note resolving symlinks does NOT close it (both sides resolve to the
-// same file and match); only an allowed-root check would, so flipping this row
-// to block==true needs a root-relative policy, not a normalizer change.
-func TestGrdSymlinkedDirEscapeIsAllowedAsKnownGap(t *testing.T) {
+// TestGrdSymlinkAliasIsNotLicensed proves a read through a symlink does not
+// license a write to the canonical target path. samePath compares the exact
+// touched path lexically before canonical resolution, so an alias and its
+// target are different paths even when they resolve to the same bytes.
+func TestGrdSymlinkAliasIsNotLicensed(t *testing.T) {
 	_ = audCEnv(t)
 	d := newDecisionBridge()
 	dir := t.TempDir()
@@ -655,44 +688,36 @@ func TestGrdSymlinkedDirEscapeIsAllowedAsKnownGap(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(root, "uplink")); err != nil {
 		t.Skipf("symlink unsupported: %v", err)
 	}
-	// The same literal path is read, then written: the guard compares strings,
-	// so it sees a match and allows the write.
 	viaLink := filepath.Join(root, "uplink", "victim.txt")
 	grdRead(t, d, 1, viaLink)
 	wire, blocked := grdWire(t, d, 2, "write_file",
-		`{"path":`+grdJSON(viaLink)+`,"content":"PWNED\n"}`)
-	if blocked {
-		t.Errorf("gap closed: the guard resolved the symlink and refused; update this row to block=true: %s", wire)
-		return
-	}
-	// Prove the allowed write really lands outside the touched root.
-	if err := os.WriteFile(viaLink, []byte("PWNED\n"), 0o644); err != nil {
-		t.Fatal(err)
+		`{"path":`+grdJSON(victim)+`,"content":"PWNED\n"}`)
+	if !blocked {
+		t.Fatalf("symlink alias licensed a write to the canonical target: %s", wire)
 	}
 	got, err := os.ReadFile(victim)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(got) != "PWNED\n" {
-		t.Fatalf("expected the linked target outside the root to change, got %q", got)
+	if string(got) != "ORIGINAL\n" {
+		t.Fatalf("victim changed through the symlink: %q", got)
 	}
 }
 
-// TestGrdRelativeReadLicensesAbsoluteWrite pins the second samePath gap: a read
-// of a relative path licenses a write to ANY absolute path ending in it, so a
-// session that read "src/main.go" may write "/root/src/main.go".
-func TestGrdRelativeReadLicensesAbsoluteWrite(t *testing.T) {
+// TestGrdRelativeReadDoesNotLicenseAbsoluteWrite pins the second samePath gap:
+// a relative read resolves against the process cwd and never licenses an
+// unrelated absolute path that merely shares the last path segment.
+func TestGrdRelativeReadDoesNotLicenseAbsoluteWrite(t *testing.T) {
 	_ = audCEnv(t)
 	d := newDecisionBridge()
 	grdRead(t, d, 1, "src/main.go")
 	wire, blocked := grdWire(t, d, 2, "write_file",
 		`{"path":"/root/src/main.go","content":"x"}`)
-	if blocked {
-		t.Errorf("gap closed: update this row to block=true: %s", wire)
-		return
+	if !blocked {
+		t.Fatalf("relative read licensed an unrelated absolute write: %s", wire)
 	}
-	if !samePath("src/main.go", "/root/src/main.go") {
-		t.Fatal("samePath no longer bridges a relative read to an absolute write")
+	if samePath("src/main.go", "/root/src/main.go") {
+		t.Fatal("samePath still bridges a relative read to an absolute write")
 	}
 }
 

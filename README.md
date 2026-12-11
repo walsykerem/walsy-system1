@@ -16,12 +16,15 @@ With `-transport http` and an empty `-listen`, the port comes from the
 `MCP_PROXY_PORT` env var when set, otherwise the OS picks a free loopback port
 (`127.0.0.1:0`); the chosen address is reported in the existing stderr metric.
 
-The dashboard's BUILD TARGET panel cross-compiles a static `CGO_ENABLED=0`
-binary for darwin/arm64, darwin/amd64, linux/amd64 or linux/arm64 into `dist/`.
-Windows targets are not offered: the receipt and guard paths use unix-only
-syscalls. Until a target is saved, it uses this machine's
+The dashboard's BUILD TARGET panel selects a static `CGO_ENABLED=0` build for
+darwin/arm64, darwin/amd64, linux/amd64, linux/arm64, windows/amd64 or
+windows/arm64 into `dist/`. Until a target is saved, it uses this machine's
 OS/architecture (native). MCP wiring is unchanged: the client launches this
 binary directly, so the correct binary for that machine must be installed.
+Windows targets cross-compile with the stdlib `LockFileEx` shim; the binary was
+built but not executed here. Windows `os.OpenFile` maps to
+`FILE_FLAG_OPEN_REPARSE_POINT`; the fstat regular-file check rejects symlink
+handles, while the hardlink `Nlink` check remains Unix-only.
 
 ## MCP client wiring
 
@@ -55,9 +58,10 @@ server and goes down with it. No login item or launch agent is needed. Use port
 
 The chosen address is reported in `system1_status` as `dashboardAddr` and in
 the stderr listen metric. The dashboard stays on `127.0.0.1` only. If an
-explicit port is already taken the dashboard is skipped with a note on stderr,
-and the MCP transport keeps serving; `-transport dashboard` ignores the flag
-and keeps its own `-listen` port.
+explicit port is already taken with `EADDRINUSE`, the MCP dashboard retries
+every 100ms until the port frees or the MCP process exits; a note is logged
+once when waiting starts. `-transport dashboard` ignores the flag and keeps
+its own `-listen` port.
 
 ## System One mode
 
@@ -124,9 +128,9 @@ rendered.
 - `GET /ui/combo/sheet` — minimal iframe document with the RUN COMBO form.
   `POST /ui/combo/run` renders the ordered probe result inside that iframe; the
   home page never navigates and there is no standalone result page.
-All ten built-in providers ship a documented default endpoint (`internal/app/provider.go:30-40`):
+All eleven built-in providers ship a documented default endpoint (`internal/app/provider.go:30-40`):
 OpenRouter, Ollama Cloud, v1m System One, Evren System One, Command Code,
-Nace Drex, Ollama Local, Flide Local, Cloudflare Clef and OpenCode Zen. Cloudflare Clef is the Workers AI model `@cf/cloudflare/clef`
+Nace Drex, Ollama Local, Flide Local, Cloudflare Clef, OpenCode Zen and OpenCode Go. Cloudflare Clef is the Workers AI model `@cf/cloudflare/clef`
 (https://developers.cloudflare.com/workers-ai/models/clef/): it takes the same
 `state`/`questions` body, has no dedicated SDK (Workers AI binding `env.AI.run`
 or plain REST), and its template contains `YOUR_ACCOUNT_ID`; replace it in

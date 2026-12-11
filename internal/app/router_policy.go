@@ -50,17 +50,17 @@ type routerBreaker struct {
 }
 
 type routerPolicy struct {
-	init             bool
-	budgetMax        int
-	budgetLeft       int
-	budgetRefills    int
-	latencyRing      int
-	latencyThreshold time.Duration
-	deny             map[string]bool
-	mirror           string
-	threshold        int
-	cooldown         time.Duration
-	breakers         map[string]routerBreaker
+	init              bool
+	budgetMax         int
+	budgetLeft        int
+	budgetRefillTimes []time.Time
+	latencyRing       int
+	latencyThreshold  time.Duration
+	deny              map[string]bool
+	mirror            string
+	threshold         int
+	cooldown          time.Duration
+	breakers          map[string]routerBreaker
 }
 
 var (
@@ -155,20 +155,33 @@ func routerBudgetSpend() (left, max int, spent bool) {
 	return routerState.budgetLeft, routerState.budgetMax, true
 }
 
-// routerMaxRefills bounds new-session refills so looping initialize cannot make the throttle unbounded.
-const routerMaxRefills = 8
+// Refills are bounded per sliding window so looping initialize cannot make the
+// throttle unbounded, while a real burst of new sessions still gets budgets.
+const (
+	routerMaxRefills   = 8
+	routerRefillWindow = time.Minute
+)
 
 // routerBudgetReset refills the budget at its documented boundary: a new MCP
-// session (initialize) or process start. Refills are bounded by routerMaxRefills;
-// past that the budget stays spent.
+// session (initialize) or process start. Only the last routerRefillWindow of
+// refills counts; past routerMaxRefills in that window the budget stays spent.
 func routerBudgetReset() {
 	routerMu.Lock()
 	defer routerMu.Unlock()
 	routerInitLocked()
-	if routerState.budgetRefills >= routerMaxRefills {
+	now := time.Now()
+	cutoff := now.Add(-routerRefillWindow)
+	recent := routerState.budgetRefillTimes[:0]
+	for _, at := range routerState.budgetRefillTimes {
+		if at.After(cutoff) {
+			recent = append(recent, at)
+		}
+	}
+	if len(recent) >= routerMaxRefills {
+		routerState.budgetRefillTimes = recent
 		return
 	}
-	routerState.budgetRefills++
+	routerState.budgetRefillTimes = append(recent, now)
 	routerState.budgetLeft = routerState.budgetMax
 }
 
@@ -535,7 +548,7 @@ func appendAuditLine(path string, line []byte) error {
 // retries on ENOENT, and the standalone opener prepares its own.
 func lockAuditFile(path string) (*os.File, error) {
 	lockPath := path + ".lock"
-	lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+	lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|noFollowFlag|syscall.O_NONBLOCK, 0600)
 	if err != nil {
 		return nil, err
 	}
@@ -548,11 +561,11 @@ func lockAuditFile(path string) (*os.File, error) {
 	}
 	deadline := time.Now().Add(routerAuditLockTimeout)
 	for {
-		err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		err := tryLockFileExclusive(lf)
 		if err == nil {
 			return lf, nil
 		}
-		if err != syscall.EWOULDBLOCK {
+		if !lockWouldBlock(err) {
 			lf.Close()
 			return nil, err
 		}
@@ -565,7 +578,7 @@ func lockAuditFile(path string) (*os.File, error) {
 }
 
 func unlockAuditFile(lf *os.File) {
-	_ = syscall.Flock(int(lf.Fd()), syscall.LOCK_UN)
+	_ = unlockFile(lf)
 	lf.Close()
 }
 
@@ -574,7 +587,7 @@ func unlockAuditFile(lf *os.File) {
 // same fstat also drives rotation, so the hot path needs no pre-open Lstat. The
 // caller holds the audit lock.
 func openAuditFileLocked(path string) (*os.File, error) {
-	flags := os.O_WRONLY | os.O_CREATE | os.O_APPEND | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+	flags := os.O_WRONLY | os.O_CREATE | os.O_APPEND | noFollowFlag | syscall.O_NONBLOCK
 	f, err := os.OpenFile(path, flags, 0600)
 	if err != nil {
 		return nil, err

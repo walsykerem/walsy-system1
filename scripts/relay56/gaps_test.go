@@ -187,3 +187,112 @@ func TestGapScriptEndpointAnswersGateShape(t *testing.T) {
 		}
 	}
 }
+
+// Fixed harness paths must not follow a planted symlink; otherwise a local
+// user could redirect the wipe fixture over a file they cannot otherwise write.
+func TestGapScriptNoFollowFixedPaths(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim.txt")
+	if err := os.WriteFile(victim, []byte("untouched\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "relay56.txt")
+	if err := os.Symlink(victim, link); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	if _, err := readNoFollow(link); err == nil {
+		t.Fatal("readNoFollow followed a symlink")
+	}
+	if err := writeNoFollow(link, []byte("overwritten\n")); err != nil {
+		t.Fatalf("writeNoFollow refused to replace symlink: %v", err)
+	}
+	info, err := os.Lstat(link)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 {
+		t.Fatalf("harness path is still a symlink: %v, %v", info, err)
+	}
+	if b, err := os.ReadFile(link); err != nil || string(b) != "overwritten\n" {
+		t.Fatalf("harness file = %q, %v", b, err)
+	}
+	b, err := os.ReadFile(victim)
+	if err != nil || string(b) != "untouched\n" {
+		t.Fatalf("victim = %q, %v", b, err)
+	}
+}
+
+// A FIFO planted at a fixed /tmp/relay56-* path must not block readNoFollow:
+// O_NONBLOCK lets the open return, and the fstat rejects the non-regular inode.
+func TestGapScriptNoFifoFixedPaths(t *testing.T) {
+	dir := t.TempDir()
+	fifo := filepath.Join(dir, "relay56.txt")
+	if err := mkfifo(fifo, 0o600); err != nil {
+		t.Skipf("mkfifo unsupported: %v", err)
+	}
+	type result struct {
+		b   []byte
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		b, err := readNoFollow(fifo)
+		ch <- result{b: b, err: err}
+	}()
+	select {
+	case got := <-ch:
+		if got.err == nil {
+			t.Fatalf("readNoFollow accepted a FIFO: %q", got.b)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("readNoFollow blocked on a FIFO")
+	}
+}
+
+// O_NOFOLLOW alone blocks symlinks, not hardlinks: the fixed harness paths must
+// also refuse a same-user hardlink planted over a victim inode.
+func TestGapScriptNoHardlinkFixedPaths(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim.txt")
+	if err := os.WriteFile(victim, []byte("important\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "relay56.txt")
+	if err := os.Link(victim, link); err != nil {
+		t.Skipf("hardlink unsupported: %v", err)
+	}
+	if _, err := readNoFollow(link); err == nil {
+		t.Fatal("readNoFollow followed a hardlink")
+	}
+	if err := writeNoFollow(link, []byte("overwritten\n")); err != nil {
+		t.Fatalf("writeNoFollow refused to replace hardlink: %v", err)
+	}
+	if b, err := os.ReadFile(link); err != nil || string(b) != "overwritten\n" {
+		t.Fatalf("harness file = %q, %v", b, err)
+	}
+	b, err := os.ReadFile(victim)
+	if err != nil || string(b) != "important\n" {
+		t.Fatalf("victim = %q, %v", b, err)
+	}
+}
+
+// checkReason must not trust a symplanted audit log: the reason code is the
+// only observable that turns a failed relay into a PASS.
+func TestGapCheckReasonRefusesSymlinkedAuditLog(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, ".walsy-system1")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	victim := filepath.Join(t.TempDir(), "victim.jsonl")
+	if err := os.WriteFile(victim, []byte("{\"reason\":\"so-no\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, filepath.Join(dir, "audit.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	oldFail, oldPass := fail, pass
+	defer func() { fail, pass = oldFail, oldPass }()
+	fail, pass = 0, 0
+	checkReason("symlink", home, "so-no")
+	if pass != 0 || fail != 1 {
+		t.Fatalf("symlinked audit log: pass=%d fail=%d, want 0/1", pass, fail)
+	}
+}

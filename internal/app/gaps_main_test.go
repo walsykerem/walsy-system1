@@ -95,9 +95,7 @@ func TestGapMainPrefixWriter(t *testing.T) {
 func TestGapMainRunStdioRelaysThroughCat(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("WALSY_SO_MODE", "advisory")
-	oldMetric := metricOut
-	metricOut = io.Discard
-	t.Cleanup(func() { metricOut = oldMetric })
+	captureMetricOut(t, io.Discard)
 
 	inR, inW, err := os.Pipe()
 	if err != nil {

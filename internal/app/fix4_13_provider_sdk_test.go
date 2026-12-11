@@ -17,7 +17,7 @@ import (
 
 const fix4_13Endpoint = "https://evren-llmapi.ssyz.org.tr/v1/systemone"
 
-// fix4_13BakedDefaults are the ten user-editable UI registry defaults, not SDK dependencies.
+// fix4_13BakedDefaults are the user-editable UI registry defaults, not SDK dependencies.
 var fix4_13BakedDefaults = map[string]bool{
 	"https://openrouter.ai/api/v1/systemone":                                                   true,
 	"https://ollama.com/v1/systemone":                                                          true,
@@ -29,6 +29,7 @@ var fix4_13BakedDefaults = map[string]bool{
 	"http://127.0.0.1:8788/v1/systemone":                                                       true,
 	"https://api.cloudflare.com/client/v4/accounts/YOUR_ACCOUNT_ID/ai/run/@cf/cloudflare/clef": true,
 	"https://opencode.ai/zen/v1/systemone":                                                     true,
+	"https://opencode.ai/inference/go/systemone/v1/systemone":                                  true,
 }
 
 func fix4_13KnownProviderHost(host string) bool {

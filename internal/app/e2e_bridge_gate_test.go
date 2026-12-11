@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // brg_frame builds a JSON-RPC initialize frame whose params carry the decision
@@ -42,6 +43,9 @@ func brg_params(t *testing.T, raw []byte) []byte {
 // boundary probes.
 func brg_bridge(t *testing.T, body string) (*decisionBridge, *w28_stub) {
 	t.Helper()
+	oldTimeout := soTimeout
+	soTimeout = 2 * time.Second
+	t.Cleanup(func() { soTimeout = oldTimeout })
 	return w28_env(t, body, 0)
 }
 

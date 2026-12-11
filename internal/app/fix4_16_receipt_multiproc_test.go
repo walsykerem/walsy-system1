@@ -10,11 +10,31 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
 const fix416HelperEnv = "WALSY_FIX4_16_HELPER"
+
+// exec copies stdout and stderr in separate goroutines; bytes.Buffer is not
+// safe for that, and the deadline path reads the log while they run.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
 
 // Re-exec helper: two independent processes append to the same on-disk chain.
 // TestMain replaces HOME, so the parent passes it explicitly.
@@ -28,13 +48,22 @@ func TestFix416ReceiptHelperProcess(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "helper: missing home or child")
 		os.Exit(2)
 	}
+	count := 200
+	if v := os.Getenv("WALSY_FIX4_16_COUNT"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			fmt.Fprintln(os.Stderr, "helper: invalid count")
+			os.Exit(2)
+		}
+		count = n
+	}
 	_ = os.Setenv("HOME", home)
 	c := loadReceiptChain()
 	if c == nil {
 		fmt.Fprintln(os.Stderr, "helper: broken chain")
 		os.Exit(3)
 	}
-	for i := 0; i < 200; i++ {
+	for i := 0; i < count; i++ {
 		r := receipt{Event: "decision", Decision: decPin, Method: "tools/call",
 			Reason: "child-" + child, Tool: fmt.Sprintf("child-%s-%d", child, i)}
 		if _, err := c.appendReceipt(r); err != nil {
@@ -57,22 +86,26 @@ func TestFix416MultiProcessReceiptLedger(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	marker := filepath.Join(home, "child-")
-	const n = 200
+	// appendReceipt re-verifies the whole on-disk chain under the flock; 50
+	// appends per process still exercises interleaving without a 60s -race
+	// timeout from the quadratic verification.
+	const n = 50
 
 	cmds := make([]*exec.Cmd, 2)
 	stdins := make([]io.WriteCloser, 2)
-	logs := make([]bytes.Buffer, 2)
+	logs := []*syncBuffer{{}, {}}
 	for i := range cmds {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestFix416ReceiptHelperProcess$")
 		cmd.Env = append(os.Environ(), fix416HelperEnv+"=1", "WALSY_FIX4_16_HOME="+home,
-			"WALSY_FIX4_16_CHILD="+strconv.Itoa(i), "WALSY_FIX4_16_MARKER="+marker)
+			"WALSY_FIX4_16_CHILD="+strconv.Itoa(i), "WALSY_FIX4_16_MARKER="+marker,
+			"WALSY_FIX4_16_COUNT="+strconv.Itoa(n))
 		in, err := cmd.StdinPipe()
 		if err != nil {
 			t.Fatal(err)
 		}
 		stdins[i] = in
-		cmd.Stdout = &logs[i]
-		cmd.Stderr = &logs[i]
+		cmd.Stdout = logs[i]
+		cmd.Stderr = logs[i]
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}

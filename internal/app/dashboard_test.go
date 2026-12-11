@@ -779,3 +779,69 @@ func TestKeytestWithoutStoredKeyIsNotInvalidKey(t *testing.T) {
 		t.Fatalf("unreadable key probe = %+v, want 500/STATE UNAVAILABLE", out)
 	}
 }
+
+// A model the provider was never configured with is a request error, not a
+// successful probe: reporting WINNER for a ghost model can drive a bad choice.
+func TestKeytestRejectsUnconfiguredModel(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	check(t, saveCustomProvider("MODEL-P", "http://127.0.0.1:9/v1", "K") == nil, "seed provider")
+	check(t, saveModels(map[string][]string{"MODEL-P": {"probe-model"}}) == nil, "seed models")
+	check(t, saveKey("MODEL-P", "sk-probe-key") == nil, "seed key")
+
+	req := dashRequest(http.MethodPost, "/api/keytest", strings.NewReader(`{"provider":"MODEL-P","model":"GHOST-MODEL"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	NewDashboardHandler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ghost-model probe status = %d, want 200; body=%q", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Status int    `json:"status"`
+		Result string `json:"result"`
+		Winner string `json:"winner"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("ghost-model probe body not JSON: %v %q", err, rec.Body.String())
+	}
+	if out.Status != http.StatusNotFound || out.Result != "MODEL NOT FOUND" || out.Winner != "" {
+		t.Fatalf("ghost-model probe = %+v, want 404/MODEL NOT FOUND/no winner", out)
+	}
+
+	// The configured model is still accepted: validation is not blanket refusal.
+	good := dashRequest(http.MethodPost, "/api/keytest", strings.NewReader(`{"provider":"MODEL-P","model":"probe-model"}`))
+	good.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	NewDashboardHandler().ServeHTTP(rec, good)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("configured-model probe status = %d, want 200; body=%q", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("configured-model probe body not JSON: %v %q", err, rec.Body.String())
+	}
+	if out.Status == http.StatusNotFound || out.Result == "MODEL NOT FOUND" {
+		t.Fatalf("configured model refused as ghost: %+v", out)
+	}
+}
+
+func TestProviderViewRejectsUnreadableKeyState(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	check(t, saveCustomProvider("BAD-VIEW", "http://127.0.0.1:9/v1", "K") == nil, "seed provider")
+	check(t, saveModels(map[string][]string{"BAD-VIEW": {"probe-model"}}) == nil, "seed models")
+
+	path, err := keyFilePath("BAD-VIEW")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("sk-stored\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := providerView(); err == nil {
+		t.Fatal("providerView accepted unreadable key state")
+	}
+}

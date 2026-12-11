@@ -659,13 +659,10 @@ func TestRunRejectsBadVerdictSchemaAndModel(t *testing.T) {
 	}
 }
 
-// The transcripts the repo carries must satisfy the gate: evidenceShape
-// rejects summaries and stubs, so the shipped evidence is checked here
-// instead of being taken on faith.
-// No current successful finalgate run exists in this environment (live System
-// One key is invalid). The shipped gate must fail closed instead of falling
-// back to round-9 scores; the historical record is not current evidence.
-func TestShippedEvidenceFailsClosedWithoutCurrentRun(t *testing.T) {
+// The transcript files the repo carries must be present, non-empty and current.
+// checkEvidence applies its anchor/shape/freshness checks to the shipped files;
+// this test also pins the historical record so a later run cannot overwrite it.
+func TestShippedEvidencePresentAndCurrent(t *testing.T) {
 	root, err := findRoot()
 	if err != nil {
 		t.Fatalf("repo root not found: %v", err)
@@ -674,8 +671,8 @@ func TestShippedEvidenceFailsClosedWithoutCurrentRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "evidence missing: "+currentFinalgateEvidence) {
-		t.Fatalf("checkEvidence(root) = %v, want missing current finalgate evidence", err)
+	if err := checkEvidence(root); err != nil {
+		t.Fatalf("checkEvidence(root): %v", err)
 	}
 	after, err := os.ReadFile(filepath.Join(root, filepath.FromSlash("scripts/finalgate/evidence/FINALGATE-R9.txt")))
 	if err != nil {

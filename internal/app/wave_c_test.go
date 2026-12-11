@@ -140,9 +140,7 @@ func TestFA5PreflightAdvisory(t *testing.T) {
 	p := preflightVerdict{Reason: "so-pending", Ambiguous: true}
 	real := routeResult{Decision: decPin, Reason: "so-admit", Covered: true, ConfBucket: "0.9"}
 	var buf bytes.Buffer
-	old := metricOut
-	metricOut = &buf
-	t.Cleanup(func() { metricOut = old })
+	captureMetricOut(t, &buf)
 	recordPreflight(p, real, newPreflightCalibration())
 	if real.Decision != decPin || real.Reason != "so-admit" || !real.Covered || real.ConfBucket != "0.9" {
 		t.Fatalf("preflight mutated the real decision: %+v", real)

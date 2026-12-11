@@ -3,14 +3,29 @@ package app
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"testing"
 )
 
+// captureMetricOut points metricOut at w for the duration of the test. Advisory
+// goroutines started by an HTTP handler write metrics after the reply is
+// flushed, so the swap waits for them both before (a previous test's writer must
+// not land in w) and after (nothing writes w once the test ends). Without the
+// drains, swapping a plain package variable races the writer.
+func captureMetricOut(t *testing.T, w io.Writer) {
+	t.Helper()
+	advisoryWG.Wait()
+	old := metricOut
+	metricOut = w
+	t.Cleanup(func() {
+		advisoryWG.Wait()
+		metricOut = old
+	})
+}
+
 func TestEmitMetricAllowlist(t *testing.T) {
 	var buf bytes.Buffer
-	orig := metricOut
-	metricOut = &buf
-	defer func() { metricOut = orig }()
+	captureMetricOut(t, &buf)
 
 	emitMetric(metric{Seq: 1, PID: 2, Decision: "passthrough", ConfBucket: "0.9"})
 	var got map[string]any

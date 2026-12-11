@@ -38,6 +38,8 @@ var bakedProviders = [...]provider{
 	{Name: "Flide Local", Base: "http://127.0.0.1:8788/v1/systemone"},
 	{Name: "Cloudflare Clef", Base: "https://api.cloudflare.com/client/v4/accounts/YOUR_ACCOUNT_ID/ai/run/@cf/cloudflare/clef"},
 	{Name: "OpenCode Zen", Base: "https://opencode.ai/zen/v1/systemone"},
+	// Decision endpoint from opencode.ai/docs/console/go; model jev-1.14.
+	{Name: "OpenCode Go", Base: "https://opencode.ai/inference/go/systemone/v1/systemone", KeyEnv: "OPENCODE_API_KEY"},
 }
 
 func bakedRegistry() []provider {
@@ -357,6 +359,14 @@ func bakedBase(name string) string {
 func validProviderBase(base string) bool {
 	return baseRejectReason(base) == ""
 }
+
+// SOEndpointRejectReason applies the provider URL boundary before a command
+// loads or sends a key. The core gate calls baseRejectReason directly.
+func SOEndpointRejectReason(base string) string { return baseRejectReason(base) }
+
+// SOEndpointIsLoopback gates keyless local mocks; verdicts must not be forged
+// by an unauthenticated endpoint on a remote host.
+func SOEndpointIsLoopback(base string) bool { return isLoopbackBase(base) }
 
 // baseRejectReason names why a base would leak a key or cannot be called, so
 // the UI can say it instead of silently snapping the field back.

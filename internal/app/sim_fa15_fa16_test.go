@@ -27,7 +27,7 @@ import (
 
 const (
 	faW32SOYes      = `{"answers":{"gate":{"type":"choice","choice":"yes","confidence":0.95}},"usage":{"evren":{"credits":1}}}`
-	faW32SOComplete = `{"answers":{"release":{"type":"choice","choice":"complete","confidence":0.95}},"usage":{"evren":{"credits":1}}}`
+	faW32SOComplete = `{"answers":{"release":{"type":"choice","choice":"complete","confidence":0.95}},"model":"clef","usage":{"evren":{"credits":1}}}`
 )
 
 func faW32Env(t *testing.T) string {
@@ -475,6 +475,30 @@ func TestSimFA16PR4975Provenance(t *testing.T) {
 	}
 	if pr["code_present"] != true {
 		t.Fatalf("FA16 release.pr.code_present=%v want true for v0.5.109 code", pr["code_present"])
+	}
+}
+
+// A duplicate nested choice is a malformed SO reply, not a complete verdict.
+// plain json.Unmarshal would keep the last one; the release gate must refuse.
+func TestSimFA16SORejectsDuplicateChoice(t *testing.T) {
+	faW32Env(t)
+	faW32SO(t, `{"answers":{"release":{"type":"choice","choice":"incomplete","confidence":0.95,"choice":"complete"}}}`)
+	h := NewDashboardHandler()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/release", strings.NewReader(`{"criteria":{"f1_build_equivalence":true,"verify_pass":true,"so_final_complete":true,"m1_approval":true}}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "http://127.0.0.1:8080")
+	req.Host = "127.0.0.1:8080"
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("release status %d: %s", rec.Code, rec.Body.String())
+	}
+	var got map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("release JSON: %v: %s", err, rec.Body.String())
+	}
+	if got["stable_release"] != false {
+		t.Fatalf("duplicate choice passed release gate: %s", rec.Body.String())
 	}
 }
 
