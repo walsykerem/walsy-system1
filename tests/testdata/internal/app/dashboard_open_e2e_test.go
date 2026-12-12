@@ -34,6 +34,7 @@ func TestDashboardAutoOpenE2E(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build dir %q: %v\n%s", build.Dir, err, out)
 	}
+	tiSharedBin = bin
 
 	cmd := exec.Command(bin, "-transport", "tools", "-dashboard-listen", "0")
 	cmd.Env = append(os.Environ(), "WALSY_SO_MODE=advisory")
@@ -107,4 +108,10 @@ func TestDashboardAutoOpenE2E(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Run("mcp single instance and log clear", checkMCPInstanceSingleOwnerAndLogClear)
+	t.Run("entrypoint config and startup errors", checkTIEntrypoint)
+	t.Run("stdio transport passthrough", checkTIStdioTransport)
+	t.Run("unix transport passthrough", checkTIUnixTransport)
+	t.Run("http transport echo", checkTIHTTPTransport)
+	t.Run("dashboard claim one owner", checkTIDashboardClaimSingleOwner)
+	t.Run("mcp owner log clear api", checkTIMCPOwnerAndLogClearAPI)
 }

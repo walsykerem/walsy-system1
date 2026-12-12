@@ -1,0 +1,1 @@
+../../tests/testdata/scripts/verifykit/hashpin_redirect_test.go

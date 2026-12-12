@@ -229,6 +229,16 @@ func TestGrdWriteGuardMatrix(t *testing.T) {
 		},
 	}
 	grdRunCases(t, cases)
+	t.Run("GE write guard", checkGEWriteGuard)
+	t.Run("GE diff guard", checkGEDiffGuard)
+	t.Run("GE destructive approval", checkGEDestructive)
+	t.Run("GE final audit", checkGEFinalAudit)
+	t.Run("GE preflight", checkGEPreflight)
+	t.Run("GE dashboard", checkGEDashboard)
+	t.Run("GE UI", checkGEUI)
+	t.Run("GE build and version", checkGEBuildVersion)
+	t.Run("GE verify", checkGEVerify)
+	t.Run("GE attempts", checkGEAttempts)
 }
 
 // TestGrdWriteGuardSymlinkEscape proves a symlink does not widen the touched

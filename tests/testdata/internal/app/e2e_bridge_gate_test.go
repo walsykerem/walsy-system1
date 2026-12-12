@@ -163,6 +163,19 @@ func TestBrgRequestFallbackKeepsContent(t *testing.T) {
 	if len(bodies) == 0 || !strings.Contains(bodies[0], "classify the ticket") {
 		t.Fatalf("SO body missing prompt text: %v", bodies)
 	}
+
+	t.Run("decision_requires", checkDstDecisionRequires)
+	t.Run("enforcing_budget_guard", checkDstEnforcingBudgetGuard)
+	t.Run("state_models_filter", checkDstStateModelsFilter)
+	t.Run("cache_ttl", checkDstCacheTTL)
+	t.Run("receipt_integrity", checkDstReceiptChainIntegrity)
+	t.Run("provider_explicit_local", checkDstProviderExplicitLocal)
+	t.Run("combo_failover", checkDstComboFailover)
+	t.Run("router_latency_clear", checkDstRouterLatencyClear)
+	t.Run("admit_reason_truncation", checkDstAdmitReasonTruncation)
+	t.Run("flight_distinct_keys", checkDstFlightDistinctKeys)
+	t.Run("strict_so_duplicate_keys", checkDstStrictSODuplicateKeys)
+	t.Run("answer_shape", checkDstAnswerShape)
 }
 
 // TestBrgRequestFallbackFoldsLikeState: "request" carries the decision text
