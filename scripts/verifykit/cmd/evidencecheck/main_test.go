@@ -1,0 +1,1 @@
+../../../../tests/testdata/scripts/verifykit/cmd/evidencecheck/main_test.go

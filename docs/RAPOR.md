@@ -48,7 +48,7 @@ elevation via capability opt-in and no config backfill (CWE-862, A01).
         └─ ENFORCING ─ SO endpoint ─ upstream or -32001
 ```
 
-Default mode, once chosen, is advisory: a denied, low-confidence or unreachable
+Advisory is an explicitly configured mode; a denied, low-confidence or unreachable
 oracle never blocks the client (the frame is relayed). Enforcing is explicit
 opt-in only, and there an SO outage does block `tools/call` with JSON-RPC
 `-32001 blocked: so-degraded`.

@@ -1,0 +1,118 @@
+// Command evidencecheck verifies that recorded finalgate evidence is pinned to
+// the claim text currently in scripts/finalgate/main.go. It is read-only and
+// never calls System One.
+package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"walsy-system1/scripts/verifykit"
+)
+
+var (
+	currentPin = regexp.MustCompile(`(?m)^CLAIMTEXT ([0-9a-f]{64}) closed ([0-9]+)/([0-9]+)$`)
+	historyPin = regexp.MustCompile(`(?m)^# CLAIMTEXT ([0-9a-f]{64})`)
+	doneLine   = regexp.MustCompile(`(?m)^K([0-9]+)[ \t]+done[ \t]+[0-9]+\.[0-9]+$`)
+)
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) != 0 {
+		fmt.Fprintln(stderr, "usage: evidencecheck")
+		return 2
+	}
+	claims, err := verifykit.ReadClaims(filepath.Join("scripts", "finalgate", "main.go"))
+	if err != nil {
+		fmt.Fprintf(stderr, "evidence pins: BLOCKED: %v\n", err)
+		return 2
+	}
+	fp := verifykit.FingerprintClaims(claims)
+	dir := filepath.Join("scripts", "finalgate", "evidence")
+	if err := checkCurrent(filepath.Join(dir, "FINALGATE-CURRENT.txt"), claims, fp); err != nil {
+		fmt.Fprintf(stderr, "STALE PIN: %v\n", err)
+		return 1
+	}
+	if err := checkHistory(filepath.Join(dir, "FINALGATE-R9.txt"), fp); err != nil {
+		fmt.Fprintf(stderr, "STALE PIN: %v\n", err)
+		return 1
+	}
+	if err := checkTranscript(filepath.Join(dir, "K12.txt")); err != nil {
+		fmt.Fprintf(stderr, "STALE PIN: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "evidence pins: OK (%d claims, fingerprint %s)\n", len(claims), fp)
+	return 0
+}
+
+func checkCurrent(path string, claims []verifykit.Claim, fp string) error {
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("%s unreadable: %w", path, err)
+	}
+	if strings.Contains(string(body), "HISTORICAL RECORD") {
+		return fmt.Errorf("%s is marked historical but must hold the current pin", path)
+	}
+	pin := currentPin.FindStringSubmatch(string(body))
+	if pin == nil {
+		return fmt.Errorf("%s has no CLAIMTEXT <hash> closed <n>/<n> line", path)
+	}
+	if pin[1] != fp {
+		return fmt.Errorf("%s records CLAIMTEXT %s, current claim text hashes to %s; re-run finalgate and re-pin evidence, do not hand-edit scores", path, pin[1], fp)
+	}
+	closed, err1 := strconv.Atoi(pin[2])
+	total, err2 := strconv.Atoi(pin[3])
+	if err1 != nil || err2 != nil || closed != len(claims) || total != len(claims) {
+		return fmt.Errorf("%s records %s/%s closed, current claim list has %d claims", path, pin[2], pin[3], len(claims))
+	}
+	seen := map[string]bool{}
+	for _, hit := range doneLine.FindAllStringSubmatch(string(body), -1) {
+		seen["K"+hit[1]] = true
+	}
+	for _, c := range claims {
+		if !seen[c.ID] {
+			return fmt.Errorf("%s has no done score for %s", path, c.ID)
+		}
+	}
+	if n := doneLine.FindAllStringSubmatchIndex(string(body), -1); len(n) != len(claims) {
+		return fmt.Errorf("%s has %d done scores, current claim list has %d", path, len(n), len(claims))
+	}
+	return nil
+}
+
+func checkHistory(path, current string) error {
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("%s unreadable: %w", path, err)
+	}
+	if !strings.Contains(string(body), "HISTORICAL RECORD") {
+		return fmt.Errorf("%s must stay marked historical", path)
+	}
+	pin := historyPin.FindStringSubmatch(string(body))
+	if pin == nil {
+		return fmt.Errorf("%s has no historical CLAIMTEXT pin", path)
+	}
+	if pin[1] == current {
+		return fmt.Errorf("%s was re-pinned to current claims; its scores were measured against the original text and must keep their own fingerprint", path)
+	}
+	return nil
+}
+
+func checkTranscript(path string) error {
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("%s unreadable: %w", path, err)
+	}
+	if err := verifykit.VerifyVerdict(string(body)); err != nil {
+		return fmt.Errorf("%s verdict is invalid: %w", path, err)
+	}
+	return nil
+}

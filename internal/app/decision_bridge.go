@@ -355,40 +355,6 @@ func gateKeyBytes(request []byte, cap capabilityConfig) [32]byte {
 	return out
 }
 
-// foldKeyState drops only exact polite/filler tokens from state text so a
-// rephrased request reuses its cell. Meaning-bearing words are never dropped:
-// a demonstrative (this/that) selects its referent, so it stays in the key.
-var keyStateFillers = map[string]bool{
-	"please": true, "kindly": true, "just": true, "simply": true,
-	"the": true, "a": true, "an": true,
-}
-
-func foldKeyState(obj map[string]any) {
-	// "request" is decision content too (buildState's fallback, route.go:357),
-	// so it folds like "state" or a padded rephrase misses its own cell.
-	for _, field := range [2]string{"state", "request"} {
-		if s, ok := obj[field].(string); ok {
-			words := strings.Fields(s)
-			out := words[:0]
-			for i := 0; i < len(words); i++ {
-				// "this same" is one redundant collocation: drop the pair without
-				// erasing which referent a lone "this"/"that" names.
-				if i+1 < len(words) && strings.EqualFold(words[i], "this") && strings.EqualFold(words[i+1], "same") {
-					i++
-					continue
-				}
-				if !keyStateFillers[strings.ToLower(words[i])] {
-					out = append(out, words[i])
-				}
-			}
-			obj[field] = strings.Join(out, " ")
-		}
-	}
-	if params, ok := obj["params"].(map[string]any); ok {
-		foldKeyState(params)
-	}
-}
-
 // gateKey is the string wrapper kept for tests and callers that compare hex.
 func gateKey(request []byte, cap capabilityConfig) string {
 	k := gateKeyBytes(request, cap)
@@ -652,14 +618,7 @@ func (d *decisionBridge) decide(request []byte) routeResult {
 // request; gateKeyBytes reads prompts from disk, so a frame-level caller must
 // not pay for it twice.
 func (d *decisionBridge) decideWithKey(request []byte, base *[32]byte, identities ...sessionIdentity) routeResult {
-	keySet := false
-	if ident, ok := checkedIdentity(identities); ok {
-		keySet = ident.keySet
-	} else {
-		d.mu.RLock()
-		keySet = d.keySet
-		d.mu.RUnlock()
-	}
+	keySet := d.decisionCall(request, identities).ident.keySet
 	if keySet {
 		d.marker.Do(func() {
 			emitMetric(metric{Seq: 1, PID: os.Getpid(), Route: markerKey, Reason: "key_set"})
@@ -832,6 +791,22 @@ func (d *decisionBridge) decideFrame(raw []byte) routeResult {
 	return r
 }
 
+// decisionCall is the one typed input every decision wrapper normalizes to:
+// the raw frame and a single resolved request-scoped identity.
+type decisionCall struct {
+	raw   []byte
+	ident sessionIdentity
+}
+
+// decisionCall resolves the optional identity once at the trust boundary.
+// An explicitly supplied invalid identity stays invalid and fails closed.
+func (d *decisionBridge) decisionCall(raw []byte, identities []sessionIdentity) decisionCall {
+	if ident, ok := checkedIdentity(identities); ok {
+		return decisionCall{raw: raw, ident: ident}
+	}
+	return decisionCall{raw: raw, ident: d.sharedIdentity()}
+}
+
 // decideFrameDetailedFn is kept as any so an existing two-argument test hook
 // still compiles; the production path uses the checked three-argument form.
 type decideFrameDetailedLegacyFn func(*decisionBridge, []byte) (routeResult, soDecision)
@@ -839,22 +814,22 @@ type decideFrameDetailedCheckedFn func(*decisionBridge, []byte, ...sessionIdenti
 
 var decideFrameDetailedFn any = decideFrameDetailedCheckedFn((*decisionBridge).decideFrameDetailedInner)
 
+// callDecideFrameDetailed is the single typed dispatch: every wrapper funnels
+// through it after resolving its identity, so legacy and checked hooks cannot
+// drift into separate decision paths.
 func (d *decisionBridge) callDecideFrameDetailed(raw []byte, identities []sessionIdentity) (routeResult, soDecision) {
-	ident, ok := checkedIdentity(identities)
-	if !ok {
-		ident = d.sharedIdentity()
-	}
+	c := d.decisionCall(raw, identities)
 	switch fn := decideFrameDetailedFn.(type) {
 	case decideFrameDetailedCheckedFn:
-		return fn(d, raw, ident)
+		return fn(d, c.raw, c.ident)
 	case func(*decisionBridge, []byte, sessionIdentity) (routeResult, soDecision):
-		return fn(d, raw, ident)
+		return fn(d, c.raw, c.ident)
 	case decideFrameDetailedLegacyFn:
-		return fn(d, raw)
+		return fn(d, c.raw)
 	case func(*decisionBridge, []byte) (routeResult, soDecision):
-		return fn(d, raw)
+		return fn(d, c.raw)
 	default:
-		return d.decideFrameDetailedInner(raw, ident)
+		return d.decideFrameDetailedInner(c.raw, c.ident)
 	}
 }
 
@@ -1156,10 +1131,7 @@ func (d *decisionBridge) enforcingGate(request []byte, identities ...sessionIden
 	// that prevents a second, earlier guard here.
 	// Endpoint/key identity pinned at session start; drift fails closed only
 	// in enforcing mode. Advisory mode never consults the pin.
-	ident, ok := checkedIdentity(identities)
-	if !ok {
-		ident = d.sharedIdentity()
-	}
+	ident := d.decisionCall(request, identities).ident
 	if soMode() == soModeEnforcing {
 		soConfigMu.RLock()
 		liveKeySet, livePin := soAPIKey() != "", soOracleIdentity()
@@ -1521,31 +1493,8 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 		for {
 			select {
 			case resp := <-clientReplies:
-				if armWriteDeadlineOK(clientOut, httpReadTimeout) {
-					if _, err := clientOut.Write(resp); err != nil {
-						failWrite()
-						return
-					}
-				} else {
-					ch := make(chan error, 1)
-					go func() {
-						_, err := clientOut.Write(resp)
-						ch <- err
-					}()
-					select {
-					case err := <-ch:
-						if err != nil {
-							failWrite()
-							return
-						}
-					case <-writeFailed:
-						// shortcut: a writer without SetWriteDeadline can stay blocked
-						// on caller-owned stdout; abandon it, do not join it at teardown.
-						return
-					case <-time.After(httpReadTimeout):
-						failWrite()
-						return
-					}
+				if writeBridgeReply(resp, clientOut, writeFailed, failWrite) {
+					return
 				}
 			case <-stopWriting:
 				for {
@@ -1553,29 +1502,8 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 					// buffered refusal; the timeout bounds a writer that never returns.
 					select {
 					case resp := <-clientReplies:
-						if armWriteDeadlineOK(clientOut, httpReadTimeout) {
-							if _, err := clientOut.Write(resp); err != nil {
-								failWrite()
-								return
-							}
-						} else {
-							ch := make(chan error, 1)
-							go func() {
-								_, err := clientOut.Write(resp)
-								ch <- err
-							}()
-							select {
-							case err := <-ch:
-								if err != nil {
-									failWrite()
-									return
-								}
-							case <-writeFailed:
-								return
-							case <-time.After(httpReadTimeout):
-								failWrite()
-								return
-							}
+						if writeBridgeReply(resp, clientOut, writeFailed, failWrite) {
+							return
 						}
 					default:
 						return
@@ -1826,6 +1754,39 @@ func halfCloseWriter(w io.Writer) {
 	if c, ok := w.(interface{ Close() error }); ok {
 		_ = c.Close()
 	}
+}
+
+// writeBridgeReply writes one queued client reply. It reports whether the
+// writer goroutine must stop: a failed write, a failed connection or a write
+// that outlived its bound. Both the live and drain paths use this one shape.
+func writeBridgeReply(resp []byte, w io.Writer, writeFailed <-chan struct{}, failWrite func()) bool {
+	if armWriteDeadlineOK(w, httpReadTimeout) {
+		if _, err := w.Write(resp); err != nil {
+			failWrite()
+			return true
+		}
+		return false
+	}
+	ch := make(chan error, 1)
+	go func() {
+		_, err := w.Write(resp)
+		ch <- err
+	}()
+	select {
+	case err := <-ch:
+		if err != nil {
+			failWrite()
+			return true
+		}
+	case <-writeFailed:
+		// shortcut: a writer without SetWriteDeadline can stay blocked
+		// on caller-owned stdout; abandon it, do not join it at teardown.
+		return true
+	case <-time.After(httpReadTimeout):
+		failWrite()
+		return true
+	}
+	return false
 }
 
 // writeUpstreamFrame bounds a write to upstreamIn. Deadline-capable writers get

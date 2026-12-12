@@ -5,9 +5,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -17,19 +14,15 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"walsy-system1/internal/app"
+	"walsy-system1/scripts/verifykit"
 )
 
 const defaultEndpoint = "https://evren-llmapi.ssyz.org.tr/v1/systemone"
-
-// refuseRedirect keeps the provider from redirecting the caller's key to a
-// host the operator never approved; Go forwards x-api-key across a hop.
-func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 type soAnswer struct {
 	Type          string             `json:"type"`
@@ -66,101 +59,7 @@ func main() {
 // redactKey keeps a trusted endpoint that echoes x-api-key out of gate errors;
 // SO-derived strings can re-enter an error after the response body is parsed.
 func redactKey(s string) string {
-	for _, k := range []string{os.Getenv("EVREN_API_KEY"), configValue("evren_api_key")} {
-		if k == "" {
-			continue
-		}
-		s = strings.ReplaceAll(s, k, "[REDACTED]")
-		// A key echoed back through %q or a JSON body carries escapes the raw
-		// spelling does not, so redact those forms too.
-		if q := strconv.Quote(k); len(q) > 2 {
-			s = strings.ReplaceAll(s, q[1:len(q)-1], "[REDACTED]")
-		}
-		s = strings.ReplaceAll(s, base64.StdEncoding.EncodeToString([]byte(k)), "[REDACTED]")
-		s = strings.ReplaceAll(s, base64.RawStdEncoding.EncodeToString([]byte(k)), "[REDACTED]")
-		s = strings.ReplaceAll(s, base64.URLEncoding.EncodeToString([]byte(k)), "[REDACTED]")
-		s = strings.ReplaceAll(s, base64.RawURLEncoding.EncodeToString([]byte(k)), "[REDACTED]")
-		// A key echoed through JSON can spell each character as \uXXXX (or
-		// escape / as \/), so a raw ReplaceAll misses it. Match each key
-		// character as its raw or escaped spelling.
-		s = redactKeyEcho(s, k)
-		// A key split by arbitrary whitespace (line-wrapped echo) still leaks the live credential.
-		s = redactBrokenKey(s, k)
-	}
-	return s
-}
-
-// redactBrokenKey removes k from s even when whitespace is interleaved between
-// its characters (a line-wrapped or indented echo). It is O(n*m) on strings
-// this size and never matches ordinary text: the compaction must equal k.
-// redactKeyEcho removes k from s when a JSON encoder spelled its characters
-// with \uXXXX escapes (or escaped a slash as \/). Each key character may be
-// raw or escaped, so mixed echoes are covered without over-matching pixels of
-// ordinary text: the full key pattern must match in order.
-func redactKeyEcho(s, k string) string {
-	if k == "" {
-		return s
-	}
-	var b strings.Builder
-	b.WriteString("(?i)")
-	for _, r := range k {
-		lit := regexp.QuoteMeta(string(r))
-		esc := fmt.Sprintf("\\\\u%04x", r)
-		if r == '/' {
-			b.WriteString("(?:" + lit + "|" + esc + "|\\\\/)")
-		} else {
-			b.WriteString("(?:" + lit + "|" + esc + ")")
-		}
-	}
-	re, err := regexp.Compile(b.String())
-	if err != nil {
-		return s
-	}
-	return re.ReplaceAllString(s, "[REDACTED]")
-}
-
-func redactBrokenKey(s, k string) string {
-	if len(k) == 0 {
-		return s
-	}
-	isWS := func(c byte) bool { return c == ' ' || c == '\n' || c == '\r' || c == '\t' }
-	for {
-		found := -1
-		for i := 0; i < len(s) && found < 0; i++ {
-			j, m := i, 0
-			for j < len(s) && m < len(k) {
-				if isWS(s[j]) {
-					j++
-					continue
-				}
-				if s[j] != k[m] {
-					break
-				}
-				j++
-				m++
-			}
-			if m == len(k) {
-				found = i
-				_ = j
-				// span is [i, end) where end re-walks to the same match
-				end := i
-				mm := 0
-				for end < len(s) && mm < len(k) {
-					if isWS(s[end]) {
-						end++
-						continue
-					}
-					end++
-					mm++
-				}
-				s = s[:i] + "[REDACTED]" + s[end:]
-				break
-			}
-		}
-		if found < 0 {
-			return s
-		}
-	}
+	return verifykit.RedactKeys(s, os.Getenv("EVREN_API_KEY"), configValue("evren_api_key"))
 }
 
 // State quotes recorded local evidence verbatim; it never re-runs or asserts a
@@ -341,19 +240,11 @@ func finalgateShape(root, body string) error {
 // finalgateClaimIDs reads the claim ids the final gate asserts, so a recorded
 // transcript that closed a different claim set cannot pass this gate.
 func finalgateClaimIDs(root string) ([]string, error) {
-	raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash("scripts/finalgate/main.go")))
+	claims, err := verifykit.ReadClaims(filepath.Join(root, filepath.FromSlash("scripts/finalgate/main.go")))
 	if err != nil {
-		return nil, fmt.Errorf("cannot read the final gate claims: %w", err)
+		return nil, err
 	}
-	m := claimID.FindAllStringSubmatch(string(raw), -1)
-	if len(m) == 0 {
-		return nil, errors.New("no final gate claim list in scripts/finalgate/main.go")
-	}
-	ids := make([]string, 0, len(m))
-	for _, hit := range m {
-		ids = append(ids, hit[1])
-	}
-	return ids, nil
+	return verifykit.ClaimIDs(claims), nil
 }
 
 // claimTextFingerprint hashes the claim text as well as its id, so a recorded
@@ -363,31 +254,7 @@ func claimTextFingerprint(root string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("cannot read the final gate claims: %w", err)
 	}
-	texts := map[string]string{}
-	for _, hit := range claimTextLine.FindAllStringSubmatch(string(raw), -1) {
-		text, err := strconv.Unquote(hit[2])
-		if err != nil {
-			return "", fmt.Errorf("cannot read claim K%s text: %w", hit[1], err)
-		}
-		texts[hit[1]] = text
-	}
-	if len(texts) == 0 {
-		return "", errors.New("no final gate claim list in scripts/finalgate/main.go")
-	}
-	ids := make([]string, 0, len(texts))
-	for id := range texts {
-		ids = append(ids, id)
-	}
-	sort.Slice(ids, func(i, j int) bool {
-		a, _ := strconv.Atoi(ids[i])
-		b, _ := strconv.Atoi(ids[j])
-		return a < b
-	})
-	h := sha256.New()
-	for _, id := range ids {
-		fmt.Fprintf(h, "%s\x00%s\n", id, texts[id])
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return verifykit.FingerprintSource(string(raw))
 }
 
 // testShape wants the recorded go test output of one named test: the run
@@ -416,16 +283,11 @@ var evidenceAnchors = map[string][]string{
 var (
 	recordedTests     = regexp.MustCompile(`(?m)^app test functions: ([0-9]+)$`)
 	recordedDigest    = regexp.MustCompile(`(?m)^lrecon digest: ([0-9a-f]{64})$`)
-	recordedExit      = regexp.MustCompile(`(?m)^EXIT=[0-9]+$`)
-	recordedPass      = regexp.MustCompile(`(?m)^PASS (?:10|([0-9]))/10(?:, skipped: ([0-9 ]+))?$`)
-	recordedSkip      = regexp.MustCompile(`(?m)^SKIP ([0-9]+)/10:`)
 	recordedClaim     = regexp.MustCompile(`(?m)^K([0-9]+)\s+done\s+([0-9]\.[0-9]{4})$`)
 	recordedClaimText = regexp.MustCompile(`^CLAIMTEXT ([0-9a-f]{64}) closed ([0-9]+)/([0-9]+)$`)
 	recordedVerdict   = regexp.MustCompile(`(?m)^VERDICT COMPLETE ([0-9]+)/([0-9]+)$`)
 	recordedAggregate = regexp.MustCompile(`(?m)^AGGREGATE .* open ([0-9]+)$`)
 	recordedOK        = regexp.MustCompile(`(?m)^ok\s+\S+\s+\S+$`)
-	claimID           = regexp.MustCompile(`(?m)^\t\{"K([0-9]+)",`)
-	claimTextLine     = regexp.MustCompile(`(?m)^\t\{"K([0-9]+)",\s*("(?:\\.|[^"\\])*")\},?$`)
 )
 
 // transcriptVerdict checks the lines verify.sh prints about itself: the last
@@ -434,54 +296,7 @@ var (
 // A verdict the script never printed, or one that claims stages it also
 // recorded as skipped, is not evidence of a pass.
 func transcriptVerdict(body string) error {
-	lines := strings.Split(strings.TrimRight(body, "\n"), "\n")
-	if n := len(lines); n < 2 || lines[n-1] != "EXIT=0" || !recordedPass.MatchString(lines[n-2]) {
-		tail := ""
-		if n >= 2 {
-			tail = strings.Join(lines[n-2:], "\n")
-		}
-		return fmt.Errorf("last lines are %q, want a PASS n/10 verdict then EXIT=0", tail)
-	}
-	if len(recordedExit.FindAllString(body, -1)) != 1 {
-		return errors.New("want exactly one EXIT line")
-	}
-	p := recordedPass.FindAllStringSubmatch(body, -1)
-	if len(p) != 1 {
-		return errors.New("want exactly one PASS n/10 verdict line")
-	}
-	passed := 10
-	if p[0][1] != "" {
-		passed, _ = strconv.Atoi(p[0][1])
-	}
-	listed := strings.Fields(p[0][2])
-	skips := recordedSkip.FindAllStringSubmatch(body, -1)
-	skipped := map[string]bool{}
-	for _, s := range skips {
-		// verify.sh prints one SKIP line per stage; a duplicate is a
-		// hand-edited verdict even if the arithmetic still balances.
-		if skipped[s[1]] {
-			return fmt.Errorf("SKIP %s/10 recorded more than once", s[1])
-		}
-		skipped[s[1]] = true
-		// verify.sh prints a SKIP line only for its two opt-in stages; a
-		// transcript claiming any other stage was skipped is fabricated.
-		if s[1] != "5" && s[1] != "9" {
-			return fmt.Errorf("SKIP %s/10: verify.sh only skips stages 5 and 9", s[1])
-		}
-	}
-	for _, n := range listed {
-		if !skipped[n] {
-			return fmt.Errorf("verdict lists skipped stage %s but no SKIP %s/10 line recorded it", n, n)
-		}
-		delete(skipped, n)
-	}
-	if len(skips) != len(listed) || passed+len(skips) != 10 {
-		return fmt.Errorf("PASS %d/10 with %d skip lines and %d skipped stages does not add up", passed, len(skips), len(listed))
-	}
-	for n := range skipped {
-		return fmt.Errorf("SKIP %s/10 recorded but the verdict does not list it", n)
-	}
-	return nil
+	return verifykit.VerifyVerdict(body)
 }
 
 // freshEvidence fails a recorded transcript that no longer matches this
@@ -566,19 +381,8 @@ func countAppTests(dir string) (int, error) {
 }
 
 func manifestDigest(root string) string {
-	raw, err := os.ReadFile(filepath.Join(root, "walsy-system1.digest.json"))
-	if err != nil {
-		return ""
-	}
-	var file struct {
-		Target struct {
-			FileSHA256 string `json:"file_sha256"`
-		} `json:"target"`
-	}
-	if json.Unmarshal(raw, &file) != nil {
-		return ""
-	}
-	return file.Target.FileSHA256
+	digest, _ := verifykit.ManifestDigest(filepath.Join(root, "walsy-system1.digest.json"))
+	return digest
 }
 
 // binaryDigest hashes the bytes that would actually ship: a manifest string
@@ -588,8 +392,7 @@ func binaryDigest(root string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("release binary unreadable: %w", err)
 	}
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:]), nil
+	return verifykit.SHA256Hex(b), nil
 }
 
 // changelogHasHeading requires the tag to start a Markdown heading line, so a
@@ -704,7 +507,7 @@ func run(thr float64) error {
 	}
 	// A redirect would carry the key to a host the operator never approved;
 	// Go forwards x-api-key across a hop, so the redirect is refused.
-	resp, err := (&http.Client{CheckRedirect: refuseRedirect}).Do(req)
+	resp, err := (&http.Client{CheckRedirect: verifykit.RefuseRedirect}).Do(req)
 	if err != nil {
 		return err
 	}
@@ -826,15 +629,5 @@ func configValue(key string) string {
 }
 
 func configValueFrom(path, key string) string {
-	b, err := app.ReadStateFile(path)
-	if err != nil {
-		return ""
-	}
-	for _, line := range strings.Split(string(b), "\n") {
-		name, value, ok := strings.Cut(strings.TrimSpace(line), "=")
-		if ok && name == key {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
+	return verifykit.ConfigValueFrom(path, key)
 }

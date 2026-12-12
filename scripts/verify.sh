@@ -16,6 +16,7 @@ cd "$(dirname "$0")/.."
 skipped=""
 
 echo "== 1/10 gofmt =="
+./scripts/collect-tests.sh --check
 unformatted="$(gofmt -l ./cmd ./internal ./scripts)"
 if [ -n "$unformatted" ]; then
   echo "gofmt needed for:" >&2
@@ -27,12 +28,13 @@ echo "== 2/10 go vet =="
 CGO_ENABLED=0 go vet ./...
 
 echo "== 3/10 go build =="
-# GOFLAGS is forced empty: an ambient -tags (e.g. sqlite_fts5) rewrites build
-# info and changes the bytes the digest pins.
+# An ambient -tags (e.g. sqlite_fts5) rewrites build info and changes the bytes
+# the digest pins. Empty GOFLAGS does not clear a go env -w value, so force an
+# empty tag set here.
 # macOS caches an ad-hoc code signature by inode; rewriting the existing file
 # in place makes the just-built binary get SIGKILL before it can run.
 rm -f walsy-system1
-GOFLAGS= CGO_ENABLED=0 go build -trimpath -buildvcs=false -o walsy-system1 ./cmd/walsy-system1
+GOFLAGS='-tags=' CGO_ENABLED=0 go build -trimpath -buildvcs=false -o walsy-system1 ./cmd/walsy-system1
 
 echo "== 4/10 go test -race =="
 # The race detector needs cgo; do not inherit an ambient CGO_ENABLED=0.
@@ -104,6 +106,9 @@ CGO_ENABLED=0 go vet ./scripts/...
 
 echo "== 8/10 decision_items checksum =="
 if command -v sha256sum >/dev/null 2>&1; then sha256sum -c decision_items.json.sha256.sig; else shasum -a 256 -c decision_items.json.sha256.sig; fi
+# Read-only pin check: it cannot rewrite evidence and fails only when a clean
+# tree's claim text no longer matches the recorded finalgate pin.
+./scripts/evidence-refresh.sh
 
 echo "== 9/10 release gate =="
 # Opt-in: the release gate needs RELEASE_APPROVAL, a config m1_approval_owner,

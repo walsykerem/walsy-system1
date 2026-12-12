@@ -19,26 +19,23 @@ jobs:
         with:
           persist-credentials: false
 
-      # The tests cannot be moved out of their packages (they are `package app`
-      # and use unexported identifiers), so this folder is built at run time and
-      # is always the tree of the commit being tested.
-      - name: Collect every Go test file into one folder
+      # Tests live in tests/testdata and are linked back into their packages,
+      # so the bundle is the committed tree, not a copy assembled at run time.
+      - name: Bundle every Go test file
         shell: bash
         run: |
           set -euo pipefail
+          [ -d tests/testdata ] || { echo "no test files collected" >&2; exit 1; }
           out="$RUNNER_TEMP/test-bundle"
           rm -rf "$out"
-          while IFS= read -r -d '' f; do
-            mkdir -p "$out/$(dirname "$f")"
-            cp "$f" "$out/$f"
-          done < <(find . -name '*_test.go' -not -path './.git/*' -print0)
           mkdir -p "$out"
-          n="$(find "$out" -name '*_test.go' | wc -l | tr -d ' ')"
+          cp -a tests/testdata "$out/"
+          n="$(find "$out/testdata" -name '*_test.go' | wc -l | tr -d ' ')"
           [ "$n" -gt 0 ] || { echo "no test files collected" >&2; exit 1; }
           {
             echo "commit: $GITHUB_SHA"
             echo "files: $n"
-            echo "lines: $(find "$out" -name '*_test.go' -exec cat {} + | wc -l)"
+            echo "lines: $(find "$out/testdata" -name '*_test.go' -exec cat {} + | wc -l)"
           } > "$out/MANIFEST.txt"
           cat "$out/MANIFEST.txt"
 

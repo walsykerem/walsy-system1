@@ -151,7 +151,7 @@ func originAllowed(r *http.Request) bool {
 	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return false
 	}
-	return loopbackHost(r) && u.Host == r.Host
+	return transportOriginAllowedParsed(r, u)
 }
 
 // sep2243Valid checks optional Mcp-Method/Mcp-Name headers against the frame.
@@ -183,7 +183,7 @@ func newUpstreamHTTPClient() *http.Client {
 	tr.MaxIdleConnsPerHost = 256
 	// A 30x would replay the body and Mcp-Session-Id to a host the operator
 	// never approved; keep the same refusal the provider gate uses.
-	return &http.Client{Timeout: upstreamHTTPTimeout, Transport: tr, CheckRedirect: refuseRedirect}
+	return &http.Client{Timeout: upstreamHTTPTimeout, Transport: tr, CheckRedirect: transportRefuseRedirect}
 }
 
 var upstreamHTTPClient = newUpstreamHTTPClient()
@@ -311,7 +311,7 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 			writeHTTPJSONError(w, http.StatusForbidden, "origin forbidden")
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, maxHTTPFrame)
+		r.Body = boundTransportBody(w, r, maxHTTPFrame)
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			var tooLarge *http.MaxBytesError
@@ -464,12 +464,6 @@ func serveHTTP(l net.Listener, upstream ...string) error {
 	if len(upstream) > 0 && upstream[0] != "" {
 		handler = mcpHTTPHandlerUpstream(upstream[0])
 	}
-	srv := &http.Server{
-		Handler:           handler,
-		ReadHeaderTimeout: httpReadHeaderTimeout,
-		ReadTimeout:       httpReadTimeout,
-		WriteTimeout:      httpWriteTimeout,
-		IdleTimeout:       httpIdleTimeout,
-	}
+	srv := newTransportServer("", handler, httpWriteTimeout)
 	return srv.Serve(l)
 }

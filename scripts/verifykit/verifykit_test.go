@@ -1,0 +1,1 @@
+../../tests/testdata/scripts/verifykit/verifykit_test.go

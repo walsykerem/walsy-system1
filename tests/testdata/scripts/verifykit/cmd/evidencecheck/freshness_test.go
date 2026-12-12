@@ -1,0 +1,74 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"walsy-system1/scripts/verifykit"
+)
+
+func geWrite(t *testing.T, name, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestGECurrentEvidencePin(t *testing.T) {
+	claims := []verifykit.Claim{{ID: "K1", Text: "alpha"}}
+	fp := verifykit.FingerprintClaims(claims)
+	if fp != "0f387991271aa1e2b02e80ad672ee49a339e69ef7d7cc5c5155e4d20b4bd038a" {
+		t.Fatalf("claim fingerprint = %q", fp)
+	}
+	path := geWrite(t, "current.md", "CLAIMTEXT "+fp+" closed 1/1\nK1 done 95.0\n")
+	if err := checkCurrent(path, claims, fp); err != nil {
+		t.Fatalf("valid pin = %v", err)
+	}
+	stale := geWrite(t, "stale.md", "CLAIMTEXT "+strings.Repeat("0", 64)+" closed 1/1\nK1 done 95.0\n")
+	if err := checkCurrent(stale, claims, fp); err == nil || !strings.Contains(err.Error(), "re-run finalgate and re-pin evidence") {
+		t.Fatalf("stale pin = %v", err)
+	}
+	missing := geWrite(t, "missing.md", "CLAIMTEXT "+fp+" closed 1/1\n")
+	if err := checkCurrent(missing, claims, fp); err == nil || !strings.Contains(err.Error(), "no done score for K1") {
+		t.Fatalf("missing score = %v", err)
+	}
+	historical := geWrite(t, "historical.md", "HISTORICAL RECORD\nCLAIMTEXT "+fp+" closed 1/1\nK1 done 95.0\n")
+	if err := checkCurrent(historical, claims, fp); err == nil || !strings.Contains(err.Error(), "must hold the current pin") {
+		t.Fatalf("historical as current = %v", err)
+	}
+}
+
+func TestGEHistoricalEvidencePin(t *testing.T) {
+	current := strings.Repeat("a", 64)
+	path := geWrite(t, "history.md", "HISTORICAL RECORD\n# CLAIMTEXT "+strings.Repeat("b", 64)+" closed 1/1\n")
+	if err := checkHistory(path, current); err != nil {
+		t.Fatalf("valid history pin = %v", err)
+	}
+	repinned := geWrite(t, "repinned.md", "HISTORICAL RECORD\n# CLAIMTEXT "+current+" closed 1/1\n")
+	if err := checkHistory(repinned, current); err == nil || !strings.Contains(err.Error(), "must keep their own fingerprint") {
+		t.Fatalf("re-pinned history = %v", err)
+	}
+	unmarked := geWrite(t, "unmarked.md", "# CLAIMTEXT "+strings.Repeat("b", 64)+" closed 1/1\n")
+	if err := checkHistory(unmarked, current); err == nil || !strings.Contains(err.Error(), "must stay marked historical") {
+		t.Fatalf("unmarked history = %v", err)
+	}
+}
+
+func TestGETranscriptVerdictInEvidencecheck(t *testing.T) {
+	valid := geWrite(t, "transcript.txt", "SKIP 5/10: stage unavailable\nPASS 9/10, skipped: 5\nEXIT=0\n")
+	if err := checkTranscript(valid); err != nil {
+		t.Fatalf("valid transcript = %v", err)
+	}
+	tampered := geWrite(t, "tampered.txt", "SKIP 5/10: stage unavailable\nPASS 9/10, skipped: 5\nEXIT=1\n")
+	if err := checkTranscript(tampered); err == nil || !strings.Contains(err.Error(), "verdict is invalid") {
+		t.Fatalf("tampered transcript = %v", err)
+	}
+	missing := geWrite(t, "missing.txt", "PASS 10/10\n")
+	if err := checkTranscript(missing); err == nil || !strings.Contains(err.Error(), "verdict is invalid") {
+		t.Fatalf("incomplete transcript = %v", err)
+	}
+}

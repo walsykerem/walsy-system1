@@ -2,7 +2,6 @@ package app
 
 import (
 	"encoding/json"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -26,23 +25,9 @@ type diffVerdict struct {
 // that only removes lines is the shape of an accidental wipe, not a fix.
 const diffDeleteLines = 20
 
-var diffSecretPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`-----BEGIN[ A-Z]*PRIVATE KEY-----`),
-	regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`),
-	regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})`),
-	regexp.MustCompile(`\bxox[abposr]-[A-Za-z0-9-]{10,}`),
-	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`), // JWT bearer token
-	regexp.MustCompile(`\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{12,}`),                   // prefixed client secret / key
-}
-
 // diffEnvRef matches a value that IS an environment reference, so a hash that
 // merely starts with "$" is still refused.
 var diffEnvRef = regexp.MustCompile(`^\$(?:\{[^}]*\}|[A-Z_][A-Z0-9_]*)$`)
-
-// diffSecretAssign matches a credential key assigned a quoted or bare literal.
-// An auth scheme prefix (Bearer/Basic/...) is skipped so the literal after it
-// is judged, not the short scheme word.
-var diffSecretAssign = regexp.MustCompile(`(?i)\\?["']?\b(password|passwd|pwd|secret|api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|proxy[_-]?authorization|authorization|set[_-]?cookie|cookie|token|aws_secret_access_key|aws_access_key_id)\b\\?["']?\s*[:=]\s*(?:(?:bearer|basic|token|digest|negotiate)\s+)?("([^"]*)"|'([^']*)'|([^\s,;#]{6,}))`)
 
 // destructiveCommand shapes a shell command that removes or overwrites data
 // wholesale, where there is no file body to diff. The leading class includes a
@@ -86,10 +71,6 @@ func oldContentOnDisk(path string) string {
 // diffSecurityRecheck resolves the current path again immediately before relay.
 func diffSecurityRecheck(path, body string) diffVerdict {
 	return diffSecurityCheck(path, oldContentOnDisk(path), body)
-}
-
-func readBoundedRegular(f *os.File, max int) ([]byte, error) {
-	return io.ReadAll(io.LimitReader(f, int64(max+1)))
 }
 
 // oldContentOnDiskRead injects the read so the timeout cleanup path is testable

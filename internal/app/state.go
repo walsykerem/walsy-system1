@@ -43,21 +43,6 @@ func isDemoName(name string) bool {
 	return strings.HasPrefix(name, "DEMO/")
 }
 
-// validKey is the field shape check used by the sheet handler, where "" means
-// keep/clear. Storage boundaries (addKey, saveKey) reject empty separately.
-// loadKeys splits on "\n", so separators must never get in.
-func validKey(k string) bool {
-	if len(k) > 4096 || (k != "" && strings.TrimSpace(k) == "") || strings.ContainsAny(k, "\r\n") {
-		return false
-	}
-	for _, r := range k {
-		if unicode.IsControl(r) {
-			return false
-		}
-	}
-	return true
-}
-
 // hasControl guards the comma registry: names are stored one per line and
 // models one per TAB field, so a control byte would split or drop the record.
 func hasControl(s string) bool {

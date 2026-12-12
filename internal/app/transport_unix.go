@@ -134,9 +134,9 @@ const unixDialTimeout = 5 * time.Second
 // slots (and its fds) until the process exits. Only sockets expose
 // SetWriteDeadline; stdio keeps no write deadline and stays exempt.
 func armWriteDeadline(w io.Writer, timeout time.Duration) {
-	if c, ok := w.(interface{ SetWriteDeadline(time.Time) error }); ok {
-		_ = c.SetWriteDeadline(time.Now().Add(timeout))
-	}
+	// The shared boundary owns the deadline type switch; keep the signature
+	// and cited line position stable for existing callers and evidence.
+	armTransportWriteDeadline(w, timeout)
 }
 
 // serveUnix accepts clients until the listener closes, at most unixMaxConns at
@@ -229,7 +229,7 @@ func serveUnix(l net.Listener, dial func() (net.Conn, error)) {
 		// SetReadDeadline leaves the write side free: the decision bridge
 		// refreshes reads per frame, so a shared write clock would silently cut
 		// off replies after 30s on a long-lived session.
-		_ = c.SetReadDeadline(time.Now().Add(httpReadTimeout))
+		armTransportReadDeadline(c, httpReadTimeout)
 		mu.Lock()
 		active[c] = struct{}{}
 		mu.Unlock()
@@ -249,8 +249,8 @@ func serveUnix(l net.Listener, dial func() (net.Conn, error)) {
 				d := newDecisionBridge()
 				br := bufio.NewReader(c)
 				for {
-					_ = c.SetReadDeadline(time.Now().Add(httpReadTimeout))
-					raw, err := readFrame(br)
+					armTransportReadDeadline(c, httpReadTimeout)
+					raw, err := readTransportFrame(br)
 					if err != nil {
 						if err == io.EOF && len(raw) > 0 {
 							_ = d.decideFrame(raw)
@@ -268,7 +268,7 @@ func serveUnix(l net.Listener, dial func() (net.Conn, error)) {
 				// dial failure frees the concurrency slot at once.
 				if uc, ok := c.(*net.UnixConn); ok {
 					_ = uc.CloseWrite()
-					_ = c.SetReadDeadline(time.Now().Add(httpReadTimeout))
+					armTransportReadDeadline(c, httpReadTimeout)
 					_, _ = io.Copy(io.Discard, c)
 				}
 				return

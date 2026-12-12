@@ -1,0 +1,1 @@
+../../../../tests/testdata/scripts/verifykit/cmd/evidencecheck/freshness_test.go
