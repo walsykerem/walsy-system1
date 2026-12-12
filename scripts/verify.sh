@@ -28,12 +28,13 @@ echo "== 2/10 go vet =="
 CGO_ENABLED=0 go vet ./...
 
 echo "== 3/10 go build =="
-# GOFLAGS is forced empty: an ambient -tags (e.g. sqlite_fts5) rewrites build
-# info and changes the bytes the digest pins.
+# An ambient -tags (e.g. sqlite_fts5) rewrites build info and changes the bytes
+# the digest pins. Empty GOFLAGS does not clear a go env -w value, so force an
+# empty tag set here.
 # macOS caches an ad-hoc code signature by inode; rewriting the existing file
 # in place makes the just-built binary get SIGKILL before it can run.
 rm -f walsy-system1
-GOFLAGS= CGO_ENABLED=0 go build -trimpath -buildvcs=false -o walsy-system1 ./cmd/walsy-system1
+GOFLAGS='-tags=' CGO_ENABLED=0 go build -trimpath -buildvcs=false -o walsy-system1 ./cmd/walsy-system1
 
 echo "== 4/10 go test -race =="
 # The race detector needs cgo; do not inherit an ambient CGO_ENABLED=0.
