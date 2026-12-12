@@ -484,7 +484,10 @@
         keyBtn.disabled = true;
         fetch('/api/keytest', {method: 'POST', headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({provider: provider, model: keyModel.value})})
-          .then(function (r) { return r.json(); })
+          .then(function (r) {
+            if (!r.ok) return r.json().then(function (j) { throw new Error(j.error || ('http ' + r.status)); });
+            return r.json();
+          })
           .then(function (j) {
             keyResult.textContent = j.result || '';
             // A model the endpoint does not serve (forbidden or missing) is
@@ -496,7 +499,9 @@
               if (next) { keyModel.value = next.value; keyModel.dispatchEvent(new Event('change')); keyBtn.click(); }
             }
           })
-          .catch(function () { keyResult.textContent = 'TEST UNAVAILABLE'; })
+          .catch(function (err) {
+            keyResult.textContent = err && err.message ? err.message : 'TEST UNAVAILABLE';
+          })
           .finally(function () { keyBtn.disabled = !keyEnabled(); });
       });
     }

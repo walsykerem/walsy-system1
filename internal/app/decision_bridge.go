@@ -469,6 +469,13 @@ func cacheResult(r routeResult) cachedDecision {
 		// a coarse bucket, so a hit can rebuild it for toolsDecide like an admit.
 		return cachedDecision{Abstain: true, Reason: r.Reason, ConfBucket: confBucket(r.LastDecision.Conf), Label: label, Steer: r.Steer}
 	}
+	// A hysteresis admit has no confidence bucket to rebuild its typed answer.
+	// Keep the served shape so a cache hit repeats the live decision exactly.
+	if r.Reason == "so-admit-hysteresis" {
+		return cachedDecision{Choice: "yes", ConfBucket: r.ConfBucket, Reason: r.Reason,
+			Label: r.Label, Steer: r.Steer,
+			LastDecision: soDecision{Choice: r.LastDecision.Choice, Conf: r.LastDecision.Conf}}
+	}
 	// Label is stored verbatim, never synthesized: a hit must expose exactly
 	// the label the live admit exposed. The typed choice stays in Choice.
 	return cachedDecision{Choice: "yes", ConfBucket: r.ConfBucket, Reason: "margin=1", Label: r.Label, Steer: r.Steer}
@@ -504,9 +511,13 @@ func cachedResult(c cachedDecision) routeResult {
 	if last == "" {
 		last = c.Choice
 	}
-	return routeResult{Decision: decPin, Reason: "cache-hit", Covered: true,
+	reason, conf := "cache-hit", bucketConf(c.ConfBucket)
+	if c.Reason == "so-admit-hysteresis" {
+		reason, conf = c.Reason, c.LastDecision.Conf
+	}
+	return routeResult{Decision: decPin, Reason: reason, Covered: true,
 		ConfBucket: c.ConfBucket, Label: c.Label, Steer: c.Steer,
-		LastDecision: soDecision{Choice: last, Conf: bucketConf(c.ConfBucket)}}
+		LastDecision: soDecision{Choice: last, Conf: conf}}
 }
 
 // passesKeyConfRule enforces the rule already embedded in the cache key:
@@ -710,6 +721,9 @@ func (d *decisionBridge) decideWithKey(request []byte, base *[32]byte, identitie
 		// confidence the model never gave (metric.go:35-37).
 		r = routeResult{Decision: decPin, Reason: "so-admit-hysteresis", Covered: true,
 			ConfBucket: r.ConfBucket, Label: r.Label, Steer: r.Steer, LastDecision: r.LastDecision}
+		// The flight stored the pre-promotion abstain. Replace it with the
+		// decision this caller actually received.
+		d.cache.store(key, cacheResult(r))
 	}
 	// FA11: reason-coded ranking trace only; no raw confidence or probabilities.
 	if r.LastDecision.Choice != "" {

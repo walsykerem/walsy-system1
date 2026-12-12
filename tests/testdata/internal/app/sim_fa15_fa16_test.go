@@ -362,6 +362,11 @@ func TestSimFA15VerifyScriptHarness(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	for _, stub := range []string{"collect-tests.sh", "evidence-refresh.sh"} {
+		if err := os.WriteFile(filepath.Join(fakeRoot, "scripts", stub), []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// Stage 4 greps the test files for the count it records, so the tree needs
 	// one; verify.sh is still stubbed here and never compiles it.
 	if err := os.WriteFile(filepath.Join(fakeRoot, "internal", "app", "sample_test.go"), []byte("package app\n\nfunc TestSample() {}\n"), 0600); err != nil {
@@ -387,6 +392,15 @@ func TestSimFA15VerifyScriptHarness(t *testing.T) {
 		t.Fatal(err)
 	} else if err := os.WriteFile(filepath.Join(fakeRoot, "decision_items.json.sha256.sig"), b, 0600); err != nil {
 		t.Fatal(err)
+	}
+	// verify.sh enumerates tracked Go through git, so the fake repo needs an
+	// index before the script runs.
+	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}} {
+		gitCmd := exec.Command("git", args...)
+		gitCmd.Dir = fakeRoot
+		if out, err := gitCmd.CombinedOutput(); err != nil {
+			t.Fatalf("FA15 fake repo git %v failed: %v: %s", args, err, out)
+		}
 	}
 	bin := filepath.Join(home, "verifybin")
 	if err := os.MkdirAll(bin, 0700); err != nil {
@@ -425,7 +439,7 @@ func TestSimFA15VerifyScriptHarness(t *testing.T) {
 		t.Fatal(err)
 	}
 	stages := string(log)
-	for _, want := range []string{"CGO_ENABLED=0|build -trimpath -buildvcs=false", "CGO_ENABLED=1|test -race -count=1 -timeout 60m ./...", "vet ./..."} {
+	for _, want := range []string{"CGO_ENABLED=0|build -trimpath -buildvcs=false", "CGO_ENABLED=1|test -race -count=1 -timeout 60m ./...", "test -tags archive ./internal/app -count=1", "vet ./..."} {
 		if !strings.Contains(stages, want) {
 			t.Fatalf("FA15 verify.sh weakened a gate %q: %s", want, stages)
 		}

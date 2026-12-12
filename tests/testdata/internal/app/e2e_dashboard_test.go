@@ -546,15 +546,17 @@ func TestDashSavePromptsKeepsUnreadableBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	corrupt := []byte("not json at all")
-	if err := os.WriteFile(path, corrupt, 0o600); err != nil {
-		t.Fatal(err)
+	for i := 0; i < 3; i++ {
+		if err := os.WriteFile(path, corrupt, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := savePrompts([]Prompt{{Name: "sim", Text: "alpha"}}); err != nil {
+			t.Fatalf("save %d over a corrupt file failed: %v", i+1, err)
+		}
 	}
-	if err := savePrompts([]Prompt{{Name: "sim", Text: "alpha"}}); err != nil {
-		t.Fatalf("save over a corrupt file failed: %v", err)
-	}
-	all, err := filepath.Glob(path + ".corrupt-*")
+	all, err := filepath.Glob(path + ".corrupt*")
 	if err != nil || len(all) != 1 {
-		t.Fatalf("no single backup of the unreadable file: %v %v", all, err)
+		t.Fatalf("backups = %v (%v), want one bounded backup", all, err)
 	}
 	if got, err := os.ReadFile(all[0]); err != nil || string(got) != string(corrupt) {
 		t.Fatalf("backup = %q (%v), want the original bytes", got, err)

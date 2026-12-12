@@ -39,6 +39,7 @@ GOFLAGS='-tags=' CGO_ENABLED=0 go build -trimpath -buildvcs=false -o walsy-syste
 echo "== 4/10 go test -race =="
 # The race detector needs cgo; do not inherit an ambient CGO_ENABLED=0.
 CGO_ENABLED=1 go test -race -count=1 -timeout 60m ./...
+go test -tags archive ./internal/app -count=1
 # The root package test count, so the evidence file can carry the number a
 # claim quotes instead of the claim counting test functions on its own.
 echo "app test functions: $(grep -h '^func Test' internal/app/*_test.go | wc -l | tr -d ' ')"
@@ -95,7 +96,7 @@ fi
 
 echo "== 6/10 non-ascii scan =="
 files=()
-for f in internal/app/*.go internal/app/web/* cmd/*/*.go scripts/*.go scripts/*/*.go; do
+for f in internal/app/*.go internal/app/web/* cmd/*/*.go $(git ls-files -s scripts | awk '$4 ~ /\.go$/ {print $4}'); do
   [ -e "$f" ] || { echo "scan source missing: $f" >&2; exit 1; }
   files+=("$f")
 done

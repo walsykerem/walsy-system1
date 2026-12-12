@@ -75,3 +75,24 @@ func TestClaimsNameOnlyExistingTests(t *testing.T) {
 		t.Fatalf("claims certify tests that do not exist:\n%s", strings.Join(missing, "\n"))
 	}
 }
+
+func TestK7SavedTranscriptCitationResolves(t *testing.T) {
+	t.Chdir("../..")
+	want := claimSaved["K7"]
+	if len(want) != 1 || want[0].path != "scripts/relay56/TRANSCRIPT.txt" || want[0].from != 17 || want[0].to != 18 {
+		t.Fatalf("K7 saved citation = %+v, want transcript lines 17-18", want)
+	}
+	text, err := span(want[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, "PASS diff-wipe") || !strings.Contains(text, "PASS wipe-kept") {
+		t.Fatalf("saved transcript window = %q", text)
+	}
+	if err := resolve(claim{id: "K7", text: "blocked content disk"}); err != nil {
+		t.Fatalf("resolve ignored saved citation: %v", err)
+	}
+	if err := resolve(claim{id: "KX", text: "blocked content disk"}); err == nil {
+		t.Fatal("unknown claim id resolved without a citation")
+	}
+}

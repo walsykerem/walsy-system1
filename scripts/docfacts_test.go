@@ -1,0 +1,1 @@
+../tests/testdata/scripts/docfacts_test.go

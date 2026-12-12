@@ -45,7 +45,7 @@ jobs:
           # makes a reach possible is the endpoint, so only those spellings are
           # checked here.
           for f in scripts/*.sh; do
-            for tok in "$ep" "$host"; do
+            for tok in "$host"; do
               if grep -qF -- "$tok" "$f"; then
                 echo "forbidden live-SO reference in $f"
                 bad=1

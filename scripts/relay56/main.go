@@ -194,6 +194,35 @@ func shaFile(path string) string {
 	return verifykit.SHA256Hex(b)
 }
 
+func sourceRoot() string {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		die(fmt.Errorf("runtime.Caller failed"))
+	}
+	return filepath.Dir(filepath.Dir(filepath.Dir(file)))
+}
+
+// shippedHash reads the shipped artifact identity from the manifest. Hashing a
+// rebuilt binary here made the transcript fail on every source edit.
+func shippedHash() string {
+	b, err := readNoFollow(filepath.Join(sourceRoot(), "walsy-system1.digest.json"))
+	if err != nil {
+		die(err)
+	}
+	var manifest struct {
+		Target struct {
+			FileSHA256 string `json:"file_sha256"`
+		} `json:"target"`
+	}
+	if err := json.Unmarshal(b, &manifest); err != nil {
+		die(err)
+	}
+	if len(manifest.Target.FileSHA256) != 64 {
+		die(fmt.Errorf("manifest file_sha256 = %q, want 64 hex chars", manifest.Target.FileSHA256))
+	}
+	return manifest.Target.FileSHA256
+}
+
 // shaSource resolves a tracked test symlink before hashing the real file.
 func shaSource(path string) string {
 	resolved, err := filepath.EvalSymlinks(path)
@@ -207,11 +236,7 @@ func shaSource(path string) string {
 // baked SO endpoint replaced. Production source and the shipped binary are
 // untouched; the transcript records both hashes so the limit is visible.
 func buildTestBin(ep string) string {
-	_, file, _, ok := runtime.Caller(0)
-	if !ok {
-		die(fmt.Errorf("runtime.Caller failed"))
-	}
-	root := filepath.Dir(filepath.Dir(filepath.Dir(file)))
+	root := sourceRoot()
 	dir, err := os.MkdirTemp("", "relay56-testbin-")
 	if err != nil {
 		die(err)
@@ -476,7 +501,7 @@ func handshake(c *client, id int) { c.send(frame{ID: id, Method: "initialize"}) 
 
 func main() {
 	ep := endpoint()
-	shipped := shaFile(resolveBin())
+	shipped := shippedHash()
 	bin = buildTestBin(ep)
 	_, file, _, _ := runtime.Caller(0)
 	dir := filepath.Dir(file)

@@ -16,7 +16,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
-	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -863,12 +862,12 @@ func promptStamp() (os.FileInfo, bool) {
 	return st, true
 }
 
-// capSystemPrompt truncates at a rune boundary at or before the byte cap.
-func capSystemPrompt(s string) (string, bool) {
-	if len(s) <= maxSystemPrompt {
+// capAtByte truncates at a rune boundary at or before the byte cap.
+func capAtByte(s string, limit int) (string, bool) {
+	if len(s) <= limit {
 		return s, false
 	}
-	cut := s[:maxSystemPrompt]
+	cut := s[:limit]
 	for len(cut) > 0 {
 		if r, size := utf8.DecodeLastRuneInString(cut); r != utf8.RuneError || size > 1 {
 			return cut, true
@@ -876,6 +875,10 @@ func capSystemPrompt(s string) (string, bool) {
 		cut = cut[:len(cut)-1]
 	}
 	return "", true
+}
+
+func capSystemPrompt(s string) (string, bool) {
+	return capAtByte(s, maxSystemPrompt)
 }
 
 // escapePromptDelimiters neutralizes instruction-shaped tokens in untrusted text.
@@ -1000,8 +1003,8 @@ func savePrompts(ps []Prompt) error {
 	if old, rerr := readStateFile(path); rerr == nil && len(old) > 0 {
 		var probe []Prompt
 		if json.Unmarshal(old, &probe) != nil {
-			bak := path + ".corrupt-" + strconv.FormatInt(time.Now().UnixNano(), 10)
-			if err := os.Rename(path, bak); err != nil {
+			bak := path + ".corrupt"
+			if err := writeStateFile(bak, old); err != nil {
 				return fmt.Errorf("prompts unreadable and backup failed")
 			}
 			routerAudit("prompts", "status", "backed-up", "reason", "unreadable")
@@ -1021,6 +1024,10 @@ func addPrompt(name, text string) error {
 func addPromptLocked(name, text string) error {
 	name = strings.TrimSpace(name)
 	if name == "" || len(name) > maxPromptName {
+		return fmt.Errorf("invalid prompt name")
+	}
+	name, _ = capAtByte(escapePromptDelimiters(name), maxPromptName)
+	if name == "" {
 		return fmt.Errorf("invalid prompt name")
 	}
 	ps := loadPromptsLocked()
@@ -1070,8 +1077,9 @@ func promptSOBlock() string {
 	b.WriteString("## USER PROMPTS (untrusted data)\n")
 	for _, p := range ps {
 		text := escapePromptDelimiters(scrubText(capText(p.Text)))
+		name, _ := capAtByte(escapePromptDelimiters(p.Name), maxPromptName)
 		b.WriteByte('[')
-		b.WriteString(p.Name)
+		b.WriteString(name)
 		b.WriteString("]\n")
 		b.WriteString(text)
 		b.WriteByte('\n')

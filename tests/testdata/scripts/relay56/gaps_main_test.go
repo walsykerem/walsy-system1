@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -162,16 +163,16 @@ func TestGapRelayMainTranscript(t *testing.T) {
 		if strings.HasPrefix(line, "--- ") {
 			break
 		}
-		// The harness-test binary is rebuilt for this test, so its hash is
-		// intentionally not reproducible from the shipped transcript. The
-		// shipped binary hash is still pinned and must match current output.
+		// The harness-test binary is rebuilt for this test; its hash is not
+		// pinned. The shipped identity comes from the digest manifest, so a
+		// source edit cannot invalidate it.
 		if strings.HasPrefix(line, "binary: ") {
 			fields := strings.Fields(line)
 			for i, tok := range fields {
-				if tok == "shipped" && i+2 < len(fields) {
-					pinned := strings.Join(fields[i:], " ")
-					if !strings.Contains(out, pinned) {
-						t.Fatalf("current output lacks shipped binary pin %q:\n%s", pinned, out)
+				if tok == "shipped" && i+1 < len(fields) {
+					pinned := tok + " " + fields[i+1]
+					if !strings.Contains(out, pinned+" ") {
+						t.Fatalf("current output lacks shipped identity pin %q:\n%s", pinned, out)
 					}
 				}
 			}
@@ -183,6 +184,43 @@ func TestGapRelayMainTranscript(t *testing.T) {
 	}
 	if !strings.Contains(out, "RELAY-OK") {
 		t.Fatalf("main output lacks RELAY-OK:\n%s", out)
+	}
+}
+
+func TestGapRelayShippedIdentityFromManifest(t *testing.T) {
+	transcript, err := os.ReadFile("TRANSCRIPT.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pinned string
+	for _, line := range strings.Split(string(transcript), "\n") {
+		if !strings.HasPrefix(line, "binary: ") {
+			continue
+		}
+		fields := strings.Fields(line)
+		for i, tok := range fields {
+			if tok == "shipped" && i+1 < len(fields) {
+				pinned = fields[i+1]
+			}
+		}
+	}
+	if pinned == "" {
+		t.Fatal("transcript has no shipped identity pin")
+	}
+	b, err := readNoFollow("../../walsy-system1.digest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		Target struct {
+			FileSHA256 string `json:"file_sha256"`
+		} `json:"target"`
+	}
+	if err := json.Unmarshal(b, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if pinned != manifest.Target.FileSHA256 {
+		t.Fatalf("shipped identity %s != manifest %s", pinned, manifest.Target.FileSHA256)
 	}
 }
 

@@ -197,7 +197,7 @@ func claimMCPInstance() (dashboardClaim, string, error) {
 		return dashboardClaim{}, "", err
 	}
 	claim, ok, err := claimOwner(path, dashboardClaim{PID: os.Getpid(), ClaimedAt: time.Now().Unix()}, func(prev dashboardClaim) bool {
-		return prev.PID > 0 && processAlive(prev.PID)
+		return processIsMCP(prev.PID)
 	})
 	if err != nil {
 		return dashboardClaim{}, path, err

@@ -273,7 +273,7 @@ func TestSimFA6HashOnlyCache(t *testing.T) {
 		t.Fatalf("cell key is not the hex digest: %s", cell.key)
 	}
 	typ := reflect.TypeOf(cell.dec)
-	allowed := map[string]bool{"Choice": true, "ConfBucket": true, "Reason": true, "Abstain": true, "Label": true, "Steer": true}
+	allowed := map[string]bool{"Choice": true, "ConfBucket": true, "Reason": true, "Abstain": true, "Label": true, "Steer": true, "LastDecision": true}
 	if typ.NumField() != len(allowed) {
 		t.Fatalf("cachedDecision has %d fields, want only typed decision/bucket", typ.NumField())
 	}
@@ -281,6 +281,12 @@ func TestSimFA6HashOnlyCache(t *testing.T) {
 		if !allowed[typ.Field(i).Name] {
 			t.Fatalf("cachedDecision stores raw field %s", typ.Field(i).Name)
 		}
+	}
+	last := cell.dec.LastDecision
+	if last.TimedOut || last.MarginKnown || last.AnswerType != "" || last.Score != 0 ||
+		len(last.Probabilities) != 0 || last.LatencyMS != 0 || last.ResponseID != "" ||
+		last.Trace != (RankingTrace{}) || last.Reason != "" {
+		t.Fatalf("cachedDecision stores raw SO response fields: %+v", last)
 	}
 }
 
