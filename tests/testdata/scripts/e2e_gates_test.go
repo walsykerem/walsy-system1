@@ -27,6 +27,15 @@ func gate_exec(t *testing.T, dir, bin string, args ...string) (string, string, i
 	return gate_execEnv(t, dir, nil, bin, args...)
 }
 
+func gate_headerLines(lines []string) []string {
+	for i, line := range lines {
+		if strings.HasPrefix(line, `cd "$(dirname "$0")/.."`) {
+			return lines[:i+1]
+		}
+	}
+	return nil
+}
+
 // gate_execEnv is gate_exec with extra environment entries appended.
 func gate_execEnv(t *testing.T, dir string, extraEnv []string, bin string, args ...string) (string, string, int) {
 	t.Helper()
@@ -358,6 +367,142 @@ func TestGateCheckerAuditFailsOnVanishedName(t *testing.T) {
 	}
 }
 
+func TestVerifyStage6FailsWhenGitListFilesFails(t *testing.T) {
+	root := gate_repo(t)
+	lines := strings.Split(string(gate_scriptBody(t, "verify.sh")), "\n")
+	header := gate_headerLines(lines)
+	if len(header) == 0 {
+		t.Fatal("verify.sh header missing")
+	}
+	script := append([]string{}, header...)
+	inStage := false
+	for _, line := range lines[len(header):] {
+		if strings.HasPrefix(line, `echo "== 6/10`) {
+			inStage = true
+		}
+		if inStage {
+			if strings.HasPrefix(line, `echo "== 7/10`) {
+				break
+			}
+			script = append(script, line)
+		}
+	}
+	for i, line := range script {
+		if strings.HasPrefix(line, `cd "$(dirname "$0")/.."`) {
+			script[i] = "cd " + fmt.Sprintf("%q", root)
+		}
+	}
+	script = append(script, "echo STAGE6-REACHED")
+	scriptPath := filepath.Join(t.TempDir(), "stage6.sh")
+	if err := os.WriteFile(scriptPath, []byte(strings.Join(script, "\n")+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	out, errOut, code := gate_exec(t, root, "bash", scriptPath)
+	if code != 0 || !strings.Contains(out, "STAGE6-REACHED") {
+		t.Fatalf("stage 6 with real git: code=%d stdout:\n%s\nstderr:\n%s", code, out, errOut)
+	}
+	want := 0
+	for _, pattern := range []string{"internal/app/*.go", "internal/app/web/*", "cmd/*/*.go"} {
+		matches, err := filepath.Glob(filepath.Join(root, pattern))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want += len(matches)
+	}
+	gitCmd := exec.Command("git", "ls-files", "-s", "scripts")
+	gitCmd.Dir = root
+	tracked, err := gitCmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(tracked)), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 4 && strings.HasSuffix(fields[3], ".go") {
+			want++
+		}
+	}
+	got := 0
+	for _, line := range strings.Split(out, "\n") {
+		if _, err := fmt.Sscanf(line, "ascii clean: %d files", &got); err == nil {
+			break
+		}
+	}
+	if got != want {
+		t.Fatalf("stage 6 scanned %d files, want %d: stdout:\n%s", got, want, out)
+	}
+
+	bin := filepath.Join(t.TempDir(), "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git := "#!/usr/bin/env bash\nif [ \"$1\" = ls-files ]; then echo injected-git-failure >&2; exit 1; fi\nexec /usr/bin/git \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(git), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, errOut, code = gate_execEnv(t, root, []string{"PATH=" + bin + ":" + filepath.Dir(goBin) + ":/usr/bin:/bin"}, "bash", scriptPath)
+	if code == 0 {
+		t.Fatalf("stage 6 passed with failing git: stdout:\n%s", out)
+	}
+	if !strings.Contains(errOut, "injected-git-failure") {
+		t.Fatalf("stage 6 did not surface git failure: stderr:\n%s", errOut)
+	}
+	if strings.Contains(out, "STAGE6-REACHED") {
+		t.Fatalf("stage 6 continued after git failure: stdout:\n%s", out)
+	}
+}
+
+func TestVerifyStage4FailsOnMissingTestGlob(t *testing.T) {
+	lines := strings.Split(string(gate_scriptBody(t, "verify.sh")), "\n")
+	header := gate_headerLines(lines)
+	if len(header) == 0 {
+		t.Fatal("verify.sh header missing")
+	}
+	script := append([]string{}, header...)
+	var block []string
+	for _, line := range lines[len(header):] {
+		if block == nil {
+			if strings.HasPrefix(line, "app_tests=") {
+				block = append(block, line)
+			}
+			continue
+		}
+		block = append(block, line)
+		if strings.HasPrefix(line, `echo "app test functions`) {
+			break
+		}
+	}
+	if len(block) == 0 {
+		t.Fatal("verify.sh stage 4 count block missing")
+	}
+	empty := t.TempDir()
+	for i, line := range script {
+		if strings.HasPrefix(line, `cd "$(dirname "$0")/.."`) {
+			script[i] = "cd " + fmt.Sprintf("%q", empty)
+		}
+	}
+	script = append(append(script, block...), "echo STAGE4-REACHED")
+	scriptPath := filepath.Join(t.TempDir(), "stage4.sh")
+	if err := os.WriteFile(scriptPath, []byte(strings.Join(script, "\n")+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, _, code := gate_execEnv(t, empty, []string{"PATH=" + filepath.Dir(goBin) + ":/usr/bin:/bin"}, "bash", scriptPath)
+	if code == 0 {
+		t.Fatalf("stage 4 passed with missing test glob: stdout:\n%s", out)
+	}
+	if strings.Contains(out, "STAGE4-REACHED") {
+		t.Fatalf("stage 4 continued after empty count: stdout:\n%s", out)
+	}
+}
+
 // The recondigest gate must exit 0 on a report that carries the file hash
 // and non-zero without a digest line when the report carries none. A
 // top-level digest is reported metadata, not the file hash, so it does not
@@ -482,5 +627,36 @@ func TestGateTestBundleRequiresFiles(t *testing.T) {
 	}
 	if !strings.Contains(out, "files: 1") {
 		t.Fatalf("manifest missing file count:\n%s", out)
+	}
+}
+
+// collect-tests.sh must fail when find cannot enumerate the tree, instead of
+// silently passing a --check run that never saw a stray test file.
+func TestGateCollectTestsFailsWhenFindFails(t *testing.T) {
+	root := t.TempDir()
+	scriptDir := filepath.Join(root, "scripts")
+	binDir := filepath.Join(root, "bin")
+	for _, dir := range []string{scriptDir, binDir, filepath.Join(root, "tests", "testdata")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script := filepath.Join(scriptDir, "collect-tests.sh")
+	if err := os.WriteFile(script, gate_scriptBody(t, "collect-tests.sh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "find"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "real_test.go"), []byte("package x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out, errOut, code := gate_execEnv(t, root, []string{"PATH=" + binDir + ":/usr/bin:/bin"}, "bash", script, "--check")
+	if code == 0 {
+		t.Fatalf("collect-tests --check passed after find failed:\n%s", out)
+	}
+	if !strings.Contains(errOut, "test layout: find failed") {
+		t.Fatalf("stderr = %q, want find failure", errOut)
 	}
 }

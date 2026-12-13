@@ -1,5 +1,11 @@
 # Changelog
 
+## fix14 (2026-12-13) - unreleased (M1 approval pending)
+
+- Closed the 14 findings from the fix13 audit: hermetic workflow endpoint spelling, claim-drift TODO fixture, stale model and counts in the improvement map, cache hit reversing a hysteresis admit, stale MCP claim blocking a new owner, relay transcript pin, repo count drift, wrong VERIFY line references, K7 citation, nested ASCII scan, archive-tagged E2E tests, prompt name delimiter injection, key-test HTTP status handling, and corrupt prompt backup cleanup. Report: `scripts/finalgate/evidence/FIX13-AUDIT-REPORT.md`.
+- Rebuilt the local Mach-O binary and re-pinned `walsy-system1.digest.json`, finalgate K12/K13, `docs/VERIFY.md`, `docs/RAPOR.md` and the relay transcript. Digest `4e97213f2a5930d28ccac9addf7131cae30cfd4f5b24da92c955c1023a466b01` (size `14262178`, `pclntab:11477`, gitoid `gitoid:blob:sha1:155fbd9522e111f7723f085841e85ba240280b99`). Older fix12 pins in earlier entries stay historical.
+- Full `scripts/verify.sh` with `WALSY_VERIFY_LRECON=1` is green with `app test functions: 921`, `ascii clean: 334 files`, `PASS 9/10, skipped: 9` and `EXIT=0`; the default run skips stage 5 and prints `PASS 8/10, skipped: 5 9`. Current finalgate evidence records `CLAIMTEXT bdcddbcccf5e4e9d3e031d1b031c85377cd0e7562a2a6c92be5f00fc559206cb closed 24/24`, `AGGREGATE 0.9500 mean over 24 closed claims, min 0.9500, open 0` / `VERDICT COMPLETE 24/24` using the keyless `WALSY_SO_ENDPOINT` mock override, not a provider-keyed live run. Stage 9 remains SKIP pending M1 approval.
+
 ## fix12 (2026-12-11) - unreleased (M1 approval pending)
 
 - Dashboard companion opens the live dashboard once per owner: the MCP process that wins the 0600 claim file under the user cache dir calls the platform opener, and other MCP processes leave the existing tab alone. Set `WALSY_SYSTEM1_NO_DASHBOARD_OPEN=1` to opt out. Regressions in `internal/app/dashboard_open_test.go` and `internal/app/dashboard_open_e2e_test.go`.

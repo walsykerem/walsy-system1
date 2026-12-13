@@ -103,7 +103,7 @@ func soStateFromEnvelope(e stateEnvelope) (string, error) {
 	}
 	bodies := map[string]string{}
 	for _, p := range loadPrompts() {
-		bodies[p.Name] = p.Text
+		bodies[escapePromptDelimiters(p.Name)] = p.Text
 	}
 	ref, err := buildStateSkeleton("", bodies)
 	if err != nil {

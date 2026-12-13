@@ -169,9 +169,43 @@ func TestDocsMatchDerivedFacts(t *testing.T) {
 	for _, stale := range []string{
 		"Cloudflare/clef", "evren/laya-tr-v5", "aggregate 0.8581", "minimum score 0.8011",
 		"AGGREGATE 0.8581", "min 0.8011", "main.go:63", "main.go:48-72",
+		"59297", "1056 test fonksiyonu", "921 app testi", "79 sim_*", "33 fix*",
+		"58-production-file", "1850 sat\u0131r", "2432 sat\u0131r", "1135 lines",
 	} {
 		if strings.Contains(combined, stale) {
 			t.Errorf("stale fact %q is still documented", stale)
 		}
+	}
+}
+
+func TestImprovementMapF10HelpersResolve(t *testing.T) {
+	root := docfactsRoot(t)
+	doc, err := os.ReadFile(filepath.Join(root, "docs", "IMPROVEMENT_MAP.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := os.ReadFile(filepath.Join(root, "internal", "app", "textnorm.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(src), "\n")
+	for _, want := range []struct {
+		name string
+		line int
+	}{
+		{"validKey", 16}, {"foldKeyState", 38},
+		{"stripInvisibles", 119}, {"readBoundedRegular", 257},
+	} {
+		got := strings.TrimSpace(lines[want.line-1])
+		if !strings.HasPrefix(got, "func "+want.name+"(") {
+			t.Errorf("textnorm.go:%d = %q, want func %s", want.line, got, want.name)
+		}
+		pin := fmt.Sprintf("%s at textnorm.go:%d", want.name, want.line)
+		if !strings.Contains(string(doc), pin) {
+			t.Errorf("IMPROVEMENT_MAP.md missing %q", pin)
+		}
+	}
+	if !strings.Contains(string(doc), "Four normalization helpers are centralized in internal/app/textnorm.go and callers are updated.") {
+		t.Error("IMPROVEMENT_MAP.md still presents F10 as pending")
 	}
 }

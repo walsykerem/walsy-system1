@@ -23,3 +23,17 @@ func TestCheckCurrentRejectsStalePin(t *testing.T) {
 		t.Fatalf("stale pin error = %v, want a clear current-fingerprint message", err)
 	}
 }
+
+func TestCheckCurrentRejectsOutOfRangeConfidence(t *testing.T) {
+	claims := []verifykit.Claim{{ID: "K1", Text: "current claim"}}
+	fp := verifykit.FingerprintClaims(claims)
+	path := filepath.Join(t.TempDir(), "FINALGATE-CURRENT.txt")
+	body := fmt.Sprintf("CLAIMTEXT %s closed 1/1\nK1   done    1.0001\n", fp)
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := checkCurrent(path, claims, fp)
+	if err == nil || !strings.Contains(err.Error(), "out-of-range confidence 1.0001") {
+		t.Fatalf("out-of-range error = %v, want a clear confidence message", err)
+	}
+}

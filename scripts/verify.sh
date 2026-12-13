@@ -6,8 +6,11 @@ set -euo pipefail
 trap 'echo "EXIT=$?"' EXIT
 
 # Stage 4 counts grep output; a missing tool would turn that count into an
-# error that reads as "0 test functions" while the script carries on.
-for t in go gofmt grep wc tr; do
+# error that reads as "0 test functions" while the script carries on. git and
+# awk feed stage 6's source list; their failure must not shrink the scan.
+# read in stage 6 consumes one line per call, so the tracked-file list needs a
+# loop; a single read would scan only the first tracked file.
+for t in go gofmt grep wc tr git awk dirname find; do
   command -v "$t" >/dev/null 2>&1 || { echo "verify: missing required tool: $t" >&2; exit 1; }
 done
 
@@ -42,7 +45,11 @@ CGO_ENABLED=1 go test -race -count=1 -timeout 60m ./...
 go test -tags archive ./internal/app -count=1
 # The root package test count, so the evidence file can carry the number a
 # claim quotes instead of the claim counting test functions on its own.
-echo "app test functions: $(grep -h '^func Test' internal/app/*_test.go | wc -l | tr -d ' ')"
+app_tests="$(grep -h '^func Test' internal/app/*_test.go | wc -l | tr -d ' ')"
+case "$app_tests" in
+  ''|*[!0-9]*) echo "invalid app test function count: $app_tests" >&2; exit 1 ;;
+esac
+echo "app test functions: $app_tests"
 
 echo "== 5/10 lrecon digest =="
 # Opt-in: lrecon is a local walsyrea tool, so a fresh clone has no way to run it.
@@ -95,8 +102,13 @@ else
 fi
 
 echo "== 6/10 non-ascii scan =="
+scripts_go="$(git ls-files -s scripts | awk '$4 ~ /\.go$/ {print $4}')"
+scripts_go_files=()
+while IFS= read -r line; do
+  [ -n "$line" ] && scripts_go_files+=("$line")
+done <<< "$scripts_go"
 files=()
-for f in internal/app/*.go internal/app/web/* cmd/*/*.go $(git ls-files -s scripts | awk '$4 ~ /\.go$/ {print $4}'); do
+for f in internal/app/*.go internal/app/web/* cmd/*/*.go "${scripts_go_files[@]}"; do
   [ -e "$f" ] || { echo "scan source missing: $f" >&2; exit 1; }
   files+=("$f")
 done

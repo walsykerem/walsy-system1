@@ -24,11 +24,11 @@ func TestGECurrentEvidencePin(t *testing.T) {
 	if fp != "0f387991271aa1e2b02e80ad672ee49a339e69ef7d7cc5c5155e4d20b4bd038a" {
 		t.Fatalf("claim fingerprint = %q", fp)
 	}
-	path := geWrite(t, "current.md", "CLAIMTEXT "+fp+" closed 1/1\nK1 done 95.0\n")
+	path := geWrite(t, "current.md", "CLAIMTEXT "+fp+" closed 1/1\nK1 done 0.9500\n")
 	if err := checkCurrent(path, claims, fp); err != nil {
 		t.Fatalf("valid pin = %v", err)
 	}
-	stale := geWrite(t, "stale.md", "CLAIMTEXT "+strings.Repeat("0", 64)+" closed 1/1\nK1 done 95.0\n")
+	stale := geWrite(t, "stale.md", "CLAIMTEXT "+strings.Repeat("0", 64)+" closed 1/1\nK1 done 0.9500\n")
 	if err := checkCurrent(stale, claims, fp); err == nil || !strings.Contains(err.Error(), "re-run finalgate and re-pin evidence") {
 		t.Fatalf("stale pin = %v", err)
 	}
@@ -36,7 +36,7 @@ func TestGECurrentEvidencePin(t *testing.T) {
 	if err := checkCurrent(missing, claims, fp); err == nil || !strings.Contains(err.Error(), "no done score for K1") {
 		t.Fatalf("missing score = %v", err)
 	}
-	historical := geWrite(t, "historical.md", "HISTORICAL RECORD\nCLAIMTEXT "+fp+" closed 1/1\nK1 done 95.0\n")
+	historical := geWrite(t, "historical.md", "HISTORICAL RECORD\nCLAIMTEXT "+fp+" closed 1/1\nK1 done 0.9500\n")
 	if err := checkCurrent(historical, claims, fp); err == nil || !strings.Contains(err.Error(), "must hold the current pin") {
 		t.Fatalf("historical as current = %v", err)
 	}

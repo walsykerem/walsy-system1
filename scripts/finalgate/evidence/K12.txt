@@ -1,30 +1,1118 @@
+lrecon digest: f4abba511a4000ccd9260cace56b555cf424103e641cb5070b3b0369eb834c10
 == 1/10 gofmt ==
 == 2/10 go vet ==
 == 3/10 go build ==
 == 4/10 go test -race ==
 ?   	walsy-system1/cmd/walsy-system1	[no test files]
-ok  	walsy-system1/internal/app	270.108s
-ok  	walsy-system1/scripts	81.863s
-ok  	walsy-system1/scripts/asciiscan	2.557s
-ok  	walsy-system1/scripts/finalgate	17.737s
-ok  	walsy-system1/scripts/recondigest	5.000s
-ok  	walsy-system1/scripts/relay56	9.559s
-ok  	walsy-system1/scripts/releasegate	5.367s
-ok  	walsy-system1/scripts/verifykit	3.631s
-ok  	walsy-system1/scripts/verifykit/cmd/evidencecheck	2.949s
-app test functions: 917
-== 5/10 lrecon digest ==
-lrecon digest: e0df0a027347e0be8d49038ed0f5f7a8ca56ecf46383d520957ee4bf4525b623
-lrecon kind: macho
-lrecon digest matches manifest
-== 6/10 non-ascii scan ==
-ascii clean: 328 files
-== 7/10 subpackage vet ==
-== 8/10 decision_items checksum ==
-internal/app/decision_items.json: OK
-evidence pins: OK (24 claims, fingerprint eb2a2f143c62bfffe43a873a380364797d70693b592184e2683d9d8ac0120bdf)
-== 9/10 release gate ==
-SKIP 9/10: set WALSY_VERIFY_RELEASE=1 with RELEASE_APPROVAL and a config m1_approval_owner (compiled default endpoint also needs EVREN_API_KEY; validated override is keyless; M1 approval is pending)
-== 10/10 verdict ==
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:28:13 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":18727,"decision":"passthrough","listen_addr":"127.0.0.1:54975","reason_code":"shadow","passthrough":true,"hash":"69e837c15bce","label":"passthrough"}
+dashboard: port busy, waiting: listen tcp 127.0.0.1:54975: bind: address already in use
+dashboard: port busy, waiting: listen tcp 127.0.0.1:54978: bind: address already in use
+{"seq":1,"pid":18727,"decision":"passthrough","listen_addr":"127.0.0.1:54978","reason_code":"shadow","passthrough":true,"hash":"be502976d915","label":"passthrough"}
+{"seq":1,"pid":18727,"decision":"passthrough","listen_addr":"127.0.0.1:54990","reason_code":"shadow","passthrough":true,"hash":"91ab467ae737","label":"passthrough"}
+{"seq":1,"pid":18727,"decision":"passthrough","listen_addr":"127.0.0.1:55341","reason_code":"shadow","passthrough":true,"hash":"6ebc666ca1a5","label":"passthrough"}
+{"seq":1,"pid":18727,"decision":"passthrough","listen_addr":"127.0.0.1:55350","reason_code":"shadow","passthrough":true,"hash":"d7391e4d84da","label":"passthrough"}
+{"seq":1,"pid":18727,"decision":"passthrough","listen_addr":"127.0.0.1:55358","reason_code":"shadow","passthrough":true,"hash":"9e4602f41708","label":"passthrough"}
+{"seq":1,"pid":18727,"decision":"passthrough","listen_addr":"127.0.0.1:55362","reason_code":"shadow","passthrough":true,"hash":"60c9d132914e","label":"passthrough"}
+{"seq":1,"pid":18727,"decision":"passthrough","listen_addr":"127.0.0.1:55367","reason_code":"shadow","passthrough":true,"hash":"15bc7b0bdb37","label":"passthrough"}
+{"seq":1,"pid":18727,"decision":"passthrough","listen_addr":"127.0.0.1:55376","reason_code":"shadow","passthrough":true,"hash":"2fc38a32cbfa","label":"passthrough"}
+{"seq":1,"pid":18727,"decision":"passthrough","listen_addr":"127.0.0.1:55378","reason_code":"shadow","passthrough":true,"hash":"88439c512a92","label":"passthrough"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:28:37 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"layer0-scope","source":"preflight","hash":"e2bdd8ee730e","label":"pass"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"ambiguous","source":"preflight","hash":"94bded94e1e8","label":"pass"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:28:44 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:28:44 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:28:44 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:28:44 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:28:44 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=clean runner_up=injection reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"deny","reason_code":"so-pending","covered":true,"source":"preflight","hash":"b82cff44b840","label":"deny"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.8","source":"preflight","hash":"aa6df0db1f88","label":"pin"}
+2026/12/13 20:28:44 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:28:44 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"1.0","source":"preflight","hash":"419e9d57fc4e","label":"pin"}
+2026/12/13 20:28:44 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+2026/12/13 20:28:44 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+2026/12/13 20:28:44 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+2026/12/13 20:28:44 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+2026/12/13 20:28:44 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=secret runner_up=clean reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"1.0","source":"preflight","hash":"419e9d57fc4e","label":"pin"}
+2026/12/13 20:28:44 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=clean runner_up=secret reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:28:47 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:29:08 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:29:08 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:29:08 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:29:08 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:29:08 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:29:08 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:29:08 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:29:08 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:29:08 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:29:08 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:29:08 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:29:08 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:29:08 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:29:08 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:29:08 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:29:08 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:29:08 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:29:08 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:29:08 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:29:08 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:29:08 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:29:09 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:29:09 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:29:09 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+2026/12/13 20:29:12 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=outside runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:14 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"registry-local","covered":true,"conf_bucket":"1.0","source":"preflight","hash":"31bbb9dab08e","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:14 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.8","source":"preflight","hash":"aa6df0db1f88","label":"pin"}
+2026/12/13 20:31:25 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+2026/12/13 20:31:25 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"source":"preflight","hash":"a6dc9288026b","label":"pin"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.8","source":"preflight","hash":"aa6df0db1f88","label":"pin"}
+2026/12/13 20:31:25 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=build runner_up=chat reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+2026/12/13 20:31:25 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=build runner_up=chat reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"source":"preflight","hash":"a6dc9288026b","label":"pin"}
+2026/12/13 20:31:25 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+2026/12/13 20:31:25 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+2026/12/13 20:31:25 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+2026/12/13 20:31:25 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":18727,"decision":"passthrough","listen_addr":"127.0.0.1:58172","reason_code":"shadow","passthrough":true,"hash":"8839eb68a3bf","label":"passthrough"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:27 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=build runner_up=other reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:27 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=build runner_up=other reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:27 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=build runner_up=other reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:27 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:27 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:27 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=build runner_up=other reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:27 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=build runner_up=other reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+2026/12/13 20:31:27 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=chat runner_up=other reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+2026/12/13 20:31:27 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=build runner_up=other reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:27 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=build runner_up=other reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:27 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=build runner_up=other reason=""
+2026/12/13 20:31:27 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=build runner_up=other reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:27 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=build runner_up=other reason=""
+2026/12/13 20:31:27 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=build runner_up=other reason=""
+2026/12/13 20:31:27 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=build runner_up=other reason=""
+2026/12/13 20:31:27 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=build runner_up=other reason=""
+2026/12/13 20:31:27 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=build runner_up=other reason=""
+2026/12/13 20:31:27 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=build runner_up=other reason=""
+2026/12/13 20:31:27 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=build runner_up=other reason=""
+2026/12/13 20:31:27 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=build runner_up=other reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"deny","reason_code":"so-pending","covered":true,"source":"preflight","hash":"b82cff44b840","label":"deny"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"registry-local","source":"preflight","hash":"2b0fc313d81d","label":"pass"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+2026/12/13 20:31:27 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=chat runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:29 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+audit: rows dropped, store unavailable: audit lock timeout after 500ms: resource temporarily unavailable
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:31 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:31 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:31 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+2026/12/13 20:31:31 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=no runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","conf_bucket":"0.9","source":"preflight","hash":"b803cce2fab0","label":"pass"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+2026/12/13 20:31:31 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:31 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:31 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:46 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:46 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:46 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:46 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:46 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:46 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=build runner_up=chat reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:46 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=build runner_up=chat reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:46 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:46 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:46 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:46 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:46 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:46 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:46 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:46 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"layer0-scope","source":"preflight","hash":"e2bdd8ee730e","label":"pass"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"layer0-scope","source":"preflight","hash":"e2bdd8ee730e","label":"pass"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"layer0-scope","source":"preflight","hash":"e2bdd8ee730e","label":"pass"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:47 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:47 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:47 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:47 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:47 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:47 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+2026/12/13 20:31:47 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:47 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+2026/12/13 20:31:47 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+2026/12/13 20:31:47 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+2026/12/13 20:31:47 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+2026/12/13 20:31:47 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+2026/12/13 20:31:47 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+2026/12/13 20:31:47 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+2026/12/13 20:31:47 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+2026/12/13 20:31:47 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:47 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+2026/12/13 20:31:47 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:47 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:47 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.8","source":"preflight","hash":"aa6df0db1f88","label":"pin"}
+2026/12/13 20:31:47 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+2026/12/13 20:31:47 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:47 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+2026/12/13 20:31:47 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:47 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:47 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:47 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:47 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:47 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:50 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:50 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+2026/12/13 20:31:54 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:54 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:54 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:54 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:55 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:55 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+2026/12/13 20:31:55 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+2026/12/13 20:31:55 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+2026/12/13 20:31:55 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+2026/12/13 20:31:55 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+2026/12/13 20:31:55 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+2026/12/13 20:31:55 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:55 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:56 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:56 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:56 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:57 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:57 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"layer0-scope","source":"preflight","hash":"e2bdd8ee730e","label":"pass"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:58 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:58 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+2026/12/13 20:31:58 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=no runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:31:58 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"layer0-scope","source":"preflight","hash":"e2bdd8ee730e","label":"pass"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"layer0-scope","source":"preflight","hash":"e2bdd8ee730e","label":"pass"}
+    sim_q1_q2_test.go:299: Q2: sibling digest stale: target.file_sha256=f4abba511a4000ccd9260cace56b555cf424103e641cb5070b3b0369eb834c10, sha256(binary)=3de7f8c5317ebde33698982882c4494312592d46b06f9c425cbbb9645ef178cb; fix walsy-system1.digest.json:1 by regenerating from the current binary
+{"seq":1,"pid":18727,"decision":"passthrough","listen_addr":"127.0.0.1:58830","reason_code":"shadow","passthrough":true,"hash":"7c9b7bad1f6e","label":"passthrough"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:32:01 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:32:01 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:32:01 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:32:01 INFO ranking_trace strategy=canonical tier=exact comparable=true score_kind=confidence-bucket decided_by=systemone winner=yes runner_up=no reason=""
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"layer0-scope","source":"preflight","hash":"e2bdd8ee730e","label":"pass"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+2026/12/13 20:32:01 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=no runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+2026/12/13 20:32:01 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=destructive runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pass","reason_code":"so-pending","source":"preflight","hash":"491aa7b9390a","label":"pass"}
+{"seq":1,"pid":18727,"route":"com.kerem/systemone-route","reason_code":"key_set","hash":"7f6a8d9b2d54","label":"key_set"}
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:32:01 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+{"seq":1,"pid":0,"route":"preflight","decision":"pin","reason_code":"so-pending","covered":true,"conf_bucket":"0.9","source":"preflight","hash":"a0567925e576","label":"pin"}
+2026/12/13 20:32:01 INFO ranking_trace strategy=canonical tier=exact comparable=false score_kind=confidence-bucket decided_by=systemone winner=yes runner_up="" reason=insufficient-distribution
+ok  	walsy-system1/scripts	68.391s
+ok  	walsy-system1/scripts/asciiscan	3.375s
+ok  	walsy-system1/scripts/finalgate	17.107s
+ok  	walsy-system1/scripts/recondigest	3.203s
+    gaps_main_test.go:175: current output lacks shipped identity pin "shipped 4e97213f2a5930d28ccac9addf7131cae30cfd4f5b24da92c955c1023a466b01":
+        # relay56 live transcript
+        timestamp: 2026-12-13T17:28:00Z
+        harness: scripts/relay56/main.go sha256=c4ff1cb5734675917a0ffa36139df719d2ceb250c8d3c372a9ddc511709eb6ca
+        harness test: scripts/relay56/main_test.go sha256=2a920fc41bf90628c85347032e4a1df0c86f0b0e1a6f27279fefd14a03cb05bf
+        harness unix shim: scripts/relay56/harness_unix.go sha256=5af521705fb4641b8edd8c34a27635764439fab4314caf0cb2099671b878e162
+        harness windows shim: scripts/relay56/harness_windows.go sha256=33198cd379f6c4df0a389b8b6eb5bc152064d5f8412546c5e730e2a75d05e6c6
+        binary: 8eb53ce4841f0894ec727444a8f7a0dca6c49ee6327ff5ddf8296f7dc4b672a5 relay56-test (source copy, only soEndpointDefaultBase overridden; shipped f4abba511a4000ccd9260cace56b555cf424103e641cb5070b3b0369eb834c10 walsy-system1 untouched)
+        command: go run ./scripts/relay56 (CGO_ENABLED=0, private HOME per child)
+        --- run
+        PASS unread-write   blocked: write to a path this session never touched: /tmp/relay56-a.txt: read it first, or state why it is new
+        PASS read-ok        forwarded unchanged (/tmp/relay56-b.txt)
+        PASS diff-secret    blocked: keep the secret in the environment or a key store and write a reference instead; the credential-shape
+        PASS secret-absent  on disk: absent (open /tmp/relay56-b.txt: no such file or directory)
+        PASS args-secret    blocked: keep the secret in the environment or a key store and write a reference instead; the credential-shape
+        PASS args-absent    on disk: absent (open /tmp/relay56-e.txt: no such file or directory)
+        PASS wipe-read      forwarded unchanged (/tmp/relay56-w.txt)
+        PASS diff-wipe      blocked: this write empties /tmp/relay56-w.txt: delete the file deliberately, or write the content it should h
+        PASS wipe-kept     content still on disk
+        PASS del-read       forwarded unchanged (/tmp/relay56-d.txt)
+        PASS diff-destructive blocked: this diff only removes lines from /tmp/relay56-d.txt: confirm the deletion is intended, or split it i
+        PASS del-kept       content still on disk
+        PASS args-destructive blocked: this command deletes or overwrites files wholesale: do it deliberately outside the relay, or narrow i
+        PASS args-destructive   audited reason=diff-dangerous-command
+        PASS generic-no     forwarded unchanged (/tmp/relay56-c.txt)
+        PASS budget-2       forwarded unchanged (/tmp/relay56-2.txt)
+        PASS budget-3       forwarded unchanged (/tmp/relay56-3.txt)
+        PASS budget-4       forwarded unchanged (/tmp/relay56-4.txt)
+        PASS budget-stop    blocked: router tool budget spent (3 calls for this session); reset: send initialize for a new session or rais
+        PASS budget-refill  forwarded unchanged (/tmp/relay56-7.txt)
+        PASS so-no          forwarded unchanged (/tmp/relay56-n.txt)
+        PASS so-no-audit        audited reason=so-no
+        PASS so-other       forwarded unchanged (/tmp/relay56-o.txt)
+        PASS so-other-audit     audited reason=so-other
+        PASS no-state       forwarded unchanged (antishirk.todo_ledger)
+        PASS no-state-audit     audited reason=no-state
+        PASS layer0-static  forwarded unchanged (/tmp/relay56-s.txt)
+        PASS layer0-static-audit audited reason=layer0-static
+        RELAY-OK
+    gaps_main_test.go:223: shipped identity 4e97213f2a5930d28ccac9addf7131cae30cfd4f5b24da92c955c1023a466b01 != manifest f4abba511a4000ccd9260cace56b555cf424103e641cb5070b3b0369eb834c10
+PASS absent         on disk: absent (open /var/folders/_h/qvftqp9j125dppqpdv8kyb8m0000gn/T/TestGapScriptCheckDiskAndCheck2997098975/001/never.txt: no such file or directory)
+PASS clean          on disk: present without "SECRET" (10 B)
+PASS all wanted     alpha beta
+PASS echoed         forwarded unchanged (/x)
+PASS present            audited reason=layer0-static
+        FINALGATE RUN CURRENT
+        app test functions: 924
+        lrecon digest: f4abba511a4000ccd9260cace56b555cf424103e641cb5070b3b0369eb834c10
+        K1   done    0.9500
+        K2   done    0.9500
+        K3   done    0.9500
+        K4   done    0.9500
+        K5   done    0.9500
+        K6   done    0.9500
+        K7   done    0.9500
+        K8   done    0.9500
+        K9   done    0.9500
+        K10  done    0.9500
+        K11  done    0.9500
+        K12  done    0.9500
+        K13  done    0.9500
+        K15  done    0.9500
+        K16  done    0.9500
+        K14  done    0.9500
+        K17  done    0.9500
+        K18  done    0.9500
+        K19  done    0.9500
+        K20  done    0.9500
+        K21  done    0.9500
+        K23  done    0.9500
+        K24  done    0.9500
+        K22  done    0.9500
+        CLAIMTEXT a9682276741393bf6d60ee60aef51929aaefbc3fc103efe425cca7d30022ab4f closed 24/24
+        AGGREGATE 0.9500 mean over 24 closed claims, min 0.9500, open 0
+        VERDICT COMPLETE 24/24
+ok  	walsy-system1/scripts/verifykit	1.829s
+ok  	walsy-system1/scripts/verifykit/cmd/evidencecheck	1.336s
+PASS 1/10
+PASS 2/10
+PASS 3/10
+PASS 4/10
+PASS 5/10
+PASS 6/10
+PASS 7/10
+PASS 8/10
+SKIP 9/10: set WALSY_VERIFY_RELEASE=1 with RELEASE_APPROVAL and a config m1_approval_owner
 PASS 9/10, skipped: 9
+PASS 10/10
 EXIT=0

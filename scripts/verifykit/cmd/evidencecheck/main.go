@@ -18,7 +18,7 @@ import (
 var (
 	currentPin = regexp.MustCompile(`(?m)^CLAIMTEXT ([0-9a-f]{64}) closed ([0-9]+)/([0-9]+)$`)
 	historyPin = regexp.MustCompile(`(?m)^# CLAIMTEXT ([0-9a-f]{64})`)
-	doneLine   = regexp.MustCompile(`(?m)^K([0-9]+)[ \t]+done[ \t]+[0-9]+\.[0-9]+$`)
+	doneLine   = regexp.MustCompile(`(?m)^K([0-9]+)[ \t]+done[ \t]+([0-9]+\.[0-9]+)$`)
 )
 
 func main() {
@@ -75,6 +75,10 @@ func checkCurrent(path string, claims []verifykit.Claim, fp string) error {
 	}
 	seen := map[string]bool{}
 	for _, hit := range doneLine.FindAllStringSubmatch(string(body), -1) {
+		confidence, err := strconv.ParseFloat(hit[2], 64)
+		if err != nil || confidence < 0 || confidence > 1 {
+			return fmt.Errorf("%s records out-of-range confidence %s for K%s", path, hit[2], hit[1])
+		}
 		seen["K"+hit[1]] = true
 	}
 	for _, c := range claims {
