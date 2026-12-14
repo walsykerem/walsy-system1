@@ -1,10 +1,10 @@
 # relay56 live transcript
-timestamp: 2026-12-13T19:42:33Z
+timestamp: 2026-12-14T11:34:56Z
 harness: scripts/relay56/main.go sha256=c4ff1cb5734675917a0ffa36139df719d2ceb250c8d3c372a9ddc511709eb6ca
 harness test: scripts/relay56/main_test.go sha256=2a920fc41bf90628c85347032e4a1df0c86f0b0e1a6f27279fefd14a03cb05bf
 harness unix shim: scripts/relay56/harness_unix.go sha256=5af521705fb4641b8edd8c34a27635764439fab4314caf0cb2099671b878e162
 harness windows shim: scripts/relay56/harness_windows.go sha256=33198cd379f6c4df0a389b8b6eb5bc152064d5f8412546c5e730e2a75d05e6c6
-binary: e3ae9e03de54f0cb0dce7735e50eb7e889cdc72cb4ccdafaf6893e4330fa7a06 relay56-test (source copy, only soEndpointDefaultBase overridden; shipped 3de7f8c5317ebde33698982882c4494312592d46b06f9c425cbbb9645ef178cb walsy-system1 untouched)
+binary: e47b1ff32187428d7db7c47b0472f38413d98fd2811db8e3c881a99f699c028b relay56-test (source copy, only soEndpointDefaultBase overridden; shipped d850028294ef5be927df8b84d6d94337d1ce558464429890672223d35be1f0e9 walsy-system1 untouched)
 command: go run ./scripts/relay56 (CGO_ENABLED=0, private HOME per child)
 --- run
 PASS unread-write   blocked: write to a path this session never touched: /tmp/relay56-a.txt: read it first, or state why it is new
