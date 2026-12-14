@@ -171,20 +171,35 @@ func w03_frame(id int, state string) []byte {
 }
 
 func w03_postMCP(client *http.Client, url string, frame []byte) (int, time.Duration, []byte, error) {
-	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(frame))
-	if err != nil {
-		return 0, 0, nil, err
+	send := func() (*http.Response, error) {
+		req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(frame))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("MCP-Protocol-Version", "2025-06-18")
+		return client.Do(req)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("MCP-Protocol-Version", "2025-06-18")
 	start := time.Now()
-	resp, err := client.Do(req)
+	resp, err := w03_dialRetry(send)
 	if err != nil {
 		return 0, time.Since(start), nil, err
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	return resp.StatusCode, time.Since(start), body, err
+}
+
+// A long -race run exhausts the ephemeral port range, and macOS then refuses a
+// fresh loopback dial with "can't assign requested address" before any byte is
+// sent. The dial carries no state, so retry it instead of failing the run.
+func w03_dialRetry(send func() (*http.Response, error)) (*http.Response, error) {
+	resp, err := send()
+	for i := 0; i < 40 && err != nil && strings.Contains(err.Error(), "can't assign requested address"); i++ {
+		time.Sleep(50 * time.Millisecond)
+		resp, err = send()
+	}
+	return resp, err
 }
 
 func w03_get(client *http.Client, url string) (int, []byte, error) {
