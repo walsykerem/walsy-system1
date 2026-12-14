@@ -1100,14 +1100,17 @@ func w28_env(t *testing.T, answer string, blockOn int) (*decisionBridge, *w28_st
 }
 
 func w28_answer(conf float64) string {
+	answer := map[string]any{
+		"type":       "choice",
+		"choice":     "yes",
+		"confidence": conf,
+	}
+	if conf > 0 {
+		answer["probabilities"] = map[string]float64{"yes": conf, "no": 1 - conf}
+	}
 	b, _ := json.Marshal(map[string]any{
-		"model": "clef",
-		"answers": map[string]any{"gate": map[string]any{
-			"type":          "choice",
-			"choice":        "yes",
-			"confidence":    conf,
-			"probabilities": map[string]float64{"yes": conf, "no": 1 - conf},
-		}},
+		"model":   "clef",
+		"answers": map[string]any{"gate": answer},
 	})
 	return string(b)
 }

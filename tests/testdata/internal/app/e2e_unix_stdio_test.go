@@ -1946,12 +1946,14 @@ func TestSimYC5WholeAnswerNoReArgmax(t *testing.T) {
 		body string
 		want string
 	}{
-		{"declared-winner", `{"answers":{"gate":{"type":"choice","choice":"yes","confidence":0.9,"probabilities":{"no":0.99,"yes":0.01}}}}`, "yes"},
+		{"contradictory-winner", `{"answers":{"gate":{"type":"choice","choice":"yes","confidence":0.9,"probabilities":{"no":0.99,"yes":0.01}}}}`, ""},
 		{"score-type", `{"answers":{"gate":{"type":"score","choice":"yes","confidence":0.9,"score":0.9,"probabilities":{"yes":0.9,"no":0.1}}}}`, ""},
 		{"missing-type", `{"answers":{"gate":{"choice":"yes","confidence":0.9}}}`, ""},
 		{"bad-label", `{"answers":{"gate":{"type":"choice","choice":"maybe","confidence":0.9}}}`, ""},
 		{"confidence-above-one", `{"answers":{"gate":{"type":"choice","choice":"yes","confidence":1.2}}}`, ""},
 		{"duplicate-key", `{"answers":{"gate":{"type":"choice","choice":"yes","choice":"no","confidence":0.9}}}`, ""},
+		{"unicode-fold-duplicate", `{"answers":{"gate":{"type":"choice","choice":"yes","confidence":0.9}},"\u017fcore":true,"score":true}`, ""},
+		{"extra-probability-label", `{"answers":{"gate":{"type":"choice","choice":"yes","confidence":0.9,"probabilities":{"yes":0.9,"evil":0.1}}}}`, ""},
 		{"unknown-top-level", `{"answers":{"gate":{"type":"choice","choice":"yes","confidence":0.9}},"debug":true}`, ""},
 	}
 	for _, tc := range cases {
@@ -1964,9 +1966,9 @@ func TestSimYC5WholeAnswerNoReArgmax(t *testing.T) {
 			if d.Choice != tc.want {
 				t.Fatalf("choice = %q, want %q", d.Choice, tc.want)
 			}
-			if tc.name == "declared-winner" {
-				if d.Trace.Winner != "yes" || d.Trace.RunnerUp != "no" || !d.Trace.Comparable || d.Trace.Reason != "" {
-					t.Fatalf("ranking trace = %+v, want declared winner yes, runner-up no", d.Trace)
+			if tc.name == "contradictory-winner" {
+				if d.Reason != "invalid_probabilities" {
+					t.Fatalf("reason = %q, want invalid_probabilities", d.Reason)
 				}
 			}
 		})
@@ -1980,15 +1982,28 @@ func TestSimYC5WholeAnswerNoReArgmax(t *testing.T) {
 		w33_Attach(t, srv)
 		routerReset()
 		r := route(w33_Envelope("classify yc5 decide", true), &pin{})
-		if r.Decision != decPin || r.Reason != "so-admit" {
-			t.Fatalf("route = %+v, want pin/so-admit", r)
+		if r.Decision == decPin || r.Reason != "invalid_probabilities" {
+			t.Fatalf("route = %+v, want non-pin invalid_probabilities", r)
 		}
-		if r.LastDecision.Choice != "yes" || r.LastDecision.Trace.Winner != "yes" {
-			t.Fatalf("route answer re-argmaxed: %+v", r.LastDecision)
+		if r.LastDecision.Reason != "invalid_probabilities" {
+			t.Fatalf("route reason = %+v, want invalid_probabilities", r.LastDecision)
 		}
 		audit := w33_Read(t, filepath.Join(home, routerDir, routerAuditName))
 		if strings.Contains(audit, `"confidence"`) || strings.Contains(audit, "0.95") {
 			t.Fatal("audit leaked raw confidence")
+		}
+	})
+
+	t.Run("route-rejects-low-margin-high-confidence", func(t *testing.T) {
+		w33_Home(t)
+		srv, _ := w33_SO(t, func([]byte) string {
+			return `{"answers":{"gate":{"type":"choice","choice":"yes","confidence":0.95,"probabilities":{"yes":0.52,"no":0.48}}}}`
+		})
+		w33_Attach(t, srv)
+		routerReset()
+		r := route(w33_Envelope("classify yc5 low margin", true), &pin{})
+		if r.Decision == decPin || r.Reason != "invalid_probabilities" {
+			t.Fatalf("route = %+v, want non-pin invalid_probabilities", r)
 		}
 	})
 }

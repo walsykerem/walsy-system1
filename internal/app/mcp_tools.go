@@ -357,8 +357,11 @@ func toolsStatus() (string, error) {
 	}
 	target := ""
 	if path, err := buildTargetPath(); err == nil {
-		if b, err := os.ReadFile(path); err == nil {
-			target = strings.TrimSpace(string(b))
+		if b, err := readStateFile(path); err == nil {
+			id := strings.ToLower(strings.TrimSpace(string(b)))
+			if _, _, err := resolveBuildTarget(id); err == nil {
+				target = id
+			}
 		}
 	}
 	outMap := map[string]any{

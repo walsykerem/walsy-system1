@@ -13,7 +13,7 @@ ok  	walsy-system1/scripts/releasegate	7.464s
 ok  	walsy-system1/scripts/verifykit	4.475s
 ok  	walsy-system1/scripts/verifykit/cmd/evidencecheck	3.595s
 ok  	walsy-system1/internal/app	115.785s
-app test functions: 767
+app test functions: 769
 == 5/10 lrecon digest ==
 lrecon digest: fe1d6d2d955e7ee0695b8a327b1b75a1140f86fda7eceec1ce53c0663e1f59fd
 lrecon kind: macho

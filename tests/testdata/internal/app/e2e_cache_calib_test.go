@@ -814,9 +814,13 @@ func TestLoopSimModeFlipFailOpenVsFailClosed(t *testing.T) {
 }
 
 func loopChoiceReply(choice string, conf, top float64) string {
+	other := "chat"
+	if choice == "chat" {
+		other = "build"
+	}
 	b, _ := json.Marshal(map[string]any{"model": "clef", "answers": map[string]any{"gate": map[string]any{
 		"type": "choice", "choice": choice, "confidence": conf,
-		"probabilities": map[string]float64{choice: top, "other": 1 - top},
+		"probabilities": map[string]float64{choice: top, other: 1 - top},
 	}}})
 	return string(b)
 }

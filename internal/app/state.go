@@ -325,7 +325,34 @@ func loadModels() (map[string][]string, error) {
 	return out, nil
 }
 
+func withStateFileNamedLock(name string, fn func() error) error {
+	dir, err := stateDir()
+	if err != nil {
+		return err
+	}
+	return withStateFileLock(filepath.Join(dir, name), 2*time.Second, fn)
+}
+
 func saveModels(models map[string][]string) error {
+	return withStateFileNamedLock("models.txt", func() error { return writeModelsLocked(models) })
+}
+
+var errStateLoad = errors.New("state load")
+
+func updateModels(fn func(map[string][]string) error) error {
+	return withStateFileNamedLock("models.txt", func() error {
+		models, err := loadModels()
+		if err != nil {
+			return fmt.Errorf("%w: %v", errStateLoad, err)
+		}
+		if err := fn(models); err != nil {
+			return err
+		}
+		return writeModelsLocked(models)
+	})
+}
+
+func writeModelsLocked(models map[string][]string) error {
 	dir, err := stateDir()
 	if err != nil {
 		return err
@@ -392,24 +419,46 @@ func loadCombo() ([]stateStep, error) {
 // pruneCombo drops combo steps for one model, or every step of a provider when
 // model is empty. A removed provider/model must never linger in the combo run.
 func pruneCombo(provider, model string) error {
-	steps, err := loadCombo()
-	if err != nil {
-		return err
-	}
-	kept := make([]stateStep, 0, len(steps))
-	for _, s := range steps {
-		if s.Provider == provider && (model == "" || s.Model == model) {
-			continue
+	return updateCombo(func(steps []stateStep) ([]stateStep, error) {
+		kept := make([]stateStep, 0, len(steps))
+		for _, s := range steps {
+			if s.Provider == provider && (model == "" || s.Model == model) {
+				continue
+			}
+			kept = append(kept, s)
 		}
-		kept = append(kept, s)
-	}
-	if len(kept) == len(steps) {
+		if len(kept) == len(steps) {
+			return steps, errNoComboChange
+		}
+		return kept, nil
+	})
+}
+
+var errNoComboChange = errors.New("no combo change")
+
+func updateCombo(fn func([]stateStep) ([]stateStep, error)) error {
+	err := withStateFileNamedLock("combo.txt", func() error {
+		steps, err := loadCombo()
+		if err != nil {
+			return fmt.Errorf("%w: %v", errStateLoad, err)
+		}
+		next, err := fn(steps)
+		if err != nil {
+			return err
+		}
+		return writeComboLocked(next)
+	})
+	if errors.Is(err, errNoComboChange) {
 		return nil
 	}
-	return saveCombo(kept)
+	return err
 }
 
 func saveCombo(steps []stateStep) error {
+	return withStateFileNamedLock("combo.txt", func() error { return writeComboLocked(steps) })
+}
+
+func writeComboLocked(steps []stateStep) error {
 	dir, err := stateDir()
 	if err != nil {
 		return err

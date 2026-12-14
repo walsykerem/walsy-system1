@@ -123,7 +123,19 @@ func probeComboStep(s ComboStep, timeout time.Duration) ComboResult {
 		r.LatencyMS = time.Since(start).Milliseconds()
 		return r
 	}
-	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, maxProbeBody+1))
+	bodyBytes, rerr := io.ReadAll(io.LimitReader(resp.Body, maxProbeBody+1))
+	if rerr != nil {
+		resp.Body.Close()
+		timeout := errors.Is(rerr, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded)
+		cancel()
+		routerRecord(s.Name, false)
+		r.Status, r.Detail = "error", "response read failed"
+		if timeout {
+			r.Status, r.Detail = "timeout", "timeout"
+		}
+		r.LatencyMS = time.Since(start).Milliseconds()
+		return r
+	}
 	tooLarge := len(bodyBytes) > maxProbeBody
 	if tooLarge {
 		bodyBytes = bodyBytes[:maxProbeBody]

@@ -196,6 +196,31 @@ func receiptHeadPath() (string, error) {
 	return filepath.Join(home, routerDir, "receipt.chain.head"), nil
 }
 
+// readReceiptHead reads the sidecar without following a planted symlink or
+// blocking on a FIFO, and refuses any non-regular inode.
+func readReceiptHead(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|noFollowFlag|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, errReceiptUnsafeFile
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, 4097))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > 4096 {
+		return nil, errReceiptUnsafeFile
+	}
+	return raw, nil
+}
+
 // chainWasPopulated reports whether a prior append ever completed. A missing
 // head sidecar is not proof of a fresh chain: nonempty stores, archives and an
 // in-flight rotation marker all attest to earlier appends.
@@ -533,7 +558,7 @@ func verifyReceiptSidecar(digests [][]byte, total int, hasHeader bool) bool {
 		return false
 	}
 	prev := digests[len(digests)-1]
-	recorded, err := os.ReadFile(hp)
+	recorded, err := readReceiptHead(hp)
 	if err != nil {
 		if !os.IsNotExist(err) || total > 1 || hasHeader {
 			return false
@@ -954,7 +979,7 @@ func recoverRotatedReceiptStore(path string) *receiptChain {
 	if err != nil {
 		return nil
 	}
-	recorded, err := os.ReadFile(hp)
+	recorded, err := readReceiptHead(hp)
 	if err != nil {
 		if !os.IsNotExist(err) {
 			return nil

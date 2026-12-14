@@ -1,5 +1,5 @@
 FINALGATE RUN CURRENT
-app test functions: 767
+app test functions: 769
 lrecon digest: fe1d6d2d955e7ee0695b8a327b1b75a1140f86fda7eceec1ce53c0663e1f59fd
 K1   done    0.9500
 K2   done    0.9500
@@ -25,6 +25,6 @@ K21  done    0.9500
 K23  done    0.9500
 K24  done    0.9500
 K22  done    0.9500
-CLAIMTEXT c932afdb6f10ecaf5d2fbcae63581f246643720b58e6df79aae9146393359fca closed 24/24
+CLAIMTEXT d08cbe2de9f294c1a54f45f5d47fc464926d2e5c3674b262c88bd305daaa93d6 closed 24/24
 AGGREGATE 0.9500 mean over 24 closed claims, min 0.9500, open 0
 VERDICT COMPLETE 24/24

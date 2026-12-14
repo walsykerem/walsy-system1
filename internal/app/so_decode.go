@@ -32,7 +32,7 @@ func strictFields(raw []byte, allowlist map[string]bool) (map[string]json.RawMes
 		return nil, errors.New("not an object")
 	}
 	out := make(map[string]json.RawMessage)
-	seen := make(map[string]bool)
+	var seen []string
 	for dec.More() {
 		kt, err := dec.Token()
 		if err != nil {
@@ -42,11 +42,12 @@ func strictFields(raw []byte, allowlist map[string]bool) (map[string]json.RawMes
 		if !ok {
 			return nil, errors.New("bad key")
 		}
-		fold := strings.ToLower(key)
-		if seen[fold] {
-			return nil, errors.New("duplicate key")
+		for _, prev := range seen {
+			if strings.EqualFold(prev, key) {
+				return nil, errors.New("duplicate key")
+			}
 		}
-		seen[fold] = true
+		seen = append(seen, key)
 		if allowlist != nil && !allowlist[key] {
 			return nil, errors.New("unknown key")
 		}

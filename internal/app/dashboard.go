@@ -448,13 +448,16 @@ func applyProviderSheet(req sheetProviderRequest, preserveModels bool) error {
 		}
 	}
 	if !preserveModels {
-		all, err := loadModels()
-		if err != nil {
+		var previous []string
+		err := updateModels(func(all map[string][]string) error {
+			previous = all[req.Name]
+			all[req.Name] = models
+			return nil
+		})
+		if errors.Is(err, errStateLoad) {
 			return errStateUnavailable
 		}
-		previous := all[req.Name]
-		all[req.Name] = models
-		if err := saveModels(all); err != nil {
+		if err != nil {
 			return errStateWriteFailed
 		}
 		// A model the sheet dropped must leave the combo too, exactly as the

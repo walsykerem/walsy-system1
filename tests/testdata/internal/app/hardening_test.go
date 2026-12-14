@@ -105,3 +105,39 @@ func TestRouterLatencyMedianAveragesMiddlePair(t *testing.T) {
 		t.Fatalf("median of two samples = %v, want %v", got, want)
 	}
 }
+
+func TestAuditReceiptHeadSymlinkRejected(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	c := &receiptChain{}
+	if _, err := c.appendReceipt(receipt{Event: "decision"}); err != nil {
+		t.Fatal(err)
+	}
+	hp, err := receiptHeadPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(t.TempDir(), "other")
+	if err := os.WriteFile(other, []byte("0000000000000000000000000000000000000000000000000000000000000000\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(hp); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, hp); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadReceiptChain(); got != nil {
+		t.Fatalf("symlink sidecar accepted as seq %d", got.seq)
+	}
+}
+
+func TestAuditRMRFDirectoryFlagged(t *testing.T) {
+	targets, ok := commandWriteTargets("rm -rf /tmp/guard-dir")
+	if !ok || len(targets) != 1 || targets[0] != directoryWritePrefix+"/tmp/guard-dir" {
+		t.Fatalf("rm -rf targets = %v,%v want directory prefix", targets, ok)
+	}
+	targets, ok = commandWriteTargets("rm /tmp/guard-file")
+	if !ok || len(targets) != 1 || targets[0] != "/tmp/guard-file" {
+		t.Fatalf("rm targets = %v,%v want plain file", targets, ok)
+	}
+}

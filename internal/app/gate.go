@@ -739,6 +739,13 @@ func soAskCandidate(ctx context.Context, cand soCandidate, state string, q soQue
 	// from a valid-looking prefix.
 	raw, rerr := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
 	respB = len(raw)
+	if rerr != nil {
+		if errors.Is(cctx.Err(), context.DeadlineExceeded) || errors.Is(rerr, context.DeadlineExceeded) {
+			outcome = "timeout"
+			return soDecision{TimedOut: true}, false
+		}
+		return soDecision{}, false
+	}
 	if len(raw) > 1<<20 {
 		outcome = "malformed_response"
 		routerAudit("gate", "reason", "malformed_response", "status", "oversized")
@@ -752,9 +759,6 @@ func soAskCandidate(ctx context.Context, cand soCandidate, state string, q soQue
 	// x-flide-server-time-ms never reaches disk, a decision or a log.
 	if id := resp.Header.Get("x-typesafe-request-id"); id != "" {
 		routerAudit("gate", "response_id", id)
-	}
-	if rerr != nil {
-		return soDecision{}, false
 	}
 
 	// Strict SO boundary: <=1 MiB (matching the read cap), exactly one JSON
@@ -931,11 +935,27 @@ func validSOAnswer(a soAnswer, q soQuestion) (soAnswer, string, bool) {
 			return a, "invalid_probabilities", false
 		}
 		sum := 0.0
+		best := -1.0
+		choiceProb, choiceSeen := 0.0, false
 		for label, v := range a.Probabilities {
 			if strings.TrimSpace(label) == "" || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
 				return a, "invalid_probabilities", false
 			}
+			if len(q.Criteria) > 0 {
+				if _, ok := q.Criteria[label]; !ok {
+					return a, "invalid_probabilities", false
+				}
+			}
+			if label == a.Choice {
+				choiceProb, choiceSeen = v, true
+			}
+			if v > best {
+				best = v
+			}
 			sum += v
+		}
+		if !choiceSeen || choiceProb < best {
+			return a, "invalid_probabilities", false
 		}
 		// 1% tolerance plus float rounding slack: a decimal distribution
 		// summing to 1.01 must not be rejected on binary representation noise.

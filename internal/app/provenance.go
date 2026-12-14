@@ -103,7 +103,6 @@ func healthFingerprintWithEndpoint(endpoint string) map[string]any {
 		"so_mode":          soMode(),
 		"so_endpoint_host": host,
 		"decisions":        admit.N,
-		"fail_open":        admit.Blocked,
 		"admit_counts": map[string]any{
 			"n": admit.N, "admits": admit.Admits, "blocked": admit.Blocked, "reasons": admit.Reasons,
 		},
@@ -113,7 +112,7 @@ func healthFingerprintWithEndpoint(endpoint string) map[string]any {
 			"total": totalDenials, "reasons": denials,
 		},
 		"so_health": map[string]any{
-			"breaker_open": routerBreakerOpen("systemone"),
+			"breaker_open": routerBreakerOpenReadOnly("systemone"),
 			"state":        healthState,
 		},
 		"degraded": healthState == "degraded",

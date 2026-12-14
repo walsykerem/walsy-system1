@@ -361,6 +361,28 @@ func routerBreakerOpen(tool string) bool {
 	return false
 }
 
+// routerBreakerOpenReadOnly reports breaker state without leasing a half-open
+// probe, for health reads that must not consume the next real call's lease.
+func routerBreakerOpenReadOnly(tool string) bool {
+	routerMu.Lock()
+	defer routerMu.Unlock()
+	routerInitLocked()
+	name, ok := routerSafeField(tool)
+	if !ok {
+		return false
+	}
+	b := routerState.breakers[name]
+	if b.failures < routerState.threshold {
+		if b.latencyCount < 2 || b.latencyMedian() <= routerState.latencyThreshold {
+			return false
+		}
+	}
+	if time.Since(b.last) < routerState.cooldown {
+		return true
+	}
+	return b.halfOpen
+}
+
 // routerRouteOrder ranks candidate names without probing or consuming a
 // half-open lease. Healthy candidates come first by descending score; ties keep
 // caller order. A timed-out or slow candidate has an open breaker and is

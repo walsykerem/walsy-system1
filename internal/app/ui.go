@@ -15,6 +15,10 @@ import (
 // No external assets and no client-side state; two small inline helpers only
 // (Escape closes a sheet, the combo search filters the rendered list).
 
+type uiChoice string
+
+func (e uiChoice) Error() string { return string(e) }
+
 type uiStep struct {
 	Index  int
 	Number int
@@ -495,9 +499,16 @@ func uiProviderRemove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, has := all[name]; has {
-		delete(all, name)
-		if err := saveModels(all); err != nil {
-			uiGo(w, r, "/", "STATE WRITE FAILED")
+		err := updateModels(func(all map[string][]string) error {
+			delete(all, name)
+			return nil
+		})
+		if err != nil {
+			if errors.Is(err, errStateLoad) {
+				uiGo(w, r, "/", "STATE UNAVAILABLE")
+			} else {
+				uiGo(w, r, "/", "STATE WRITE FAILED")
+			}
 			return
 		}
 	}
@@ -535,48 +546,46 @@ func uiProviderModel(w http.ResponseWriter, r *http.Request) {
 		uiGo(w, r, target, "INVALID ACTION")
 		return
 	}
-	all, err := loadModels()
-	if err != nil {
+	msg := "MODEL ADDED"
+	err := updateModels(func(all map[string][]string) error {
+		list := all[name]
+		index := -1
+		for i, m := range list {
+			if m == model {
+				index = i
+				break
+			}
+		}
+		switch {
+		case action == "remove" && index < 0:
+			return uiChoice("MODEL NOT FOUND")
+		case action == "add" && index >= 0:
+			return uiChoice("MODEL EXISTS")
+		case action == "add" && len(list) >= maxModelsPerProvider:
+			return uiChoice("MODELS FULL")
+		}
+		if action == "remove" {
+			if err := pruneCombo(name, model); err != nil {
+				return uiChoice("STATE WRITE FAILED")
+			}
+			list = append(list[:index], list[index+1:]...)
+			msg = "MODEL REMOVED"
+		} else {
+			list = append(list, model)
+		}
+		all[name] = list
+		return nil
+	})
+	var choice uiChoice
+	if errors.As(err, &choice) {
+		uiGo(w, r, target, string(choice))
+		return
+	}
+	if errors.Is(err, errStateLoad) {
 		uiGo(w, r, target, "STATE UNAVAILABLE")
 		return
 	}
-	list := all[name]
-	index := -1
-	for i, m := range list {
-		if m == model {
-			index = i
-			break
-		}
-	}
-	switch {
-	case action == "remove" && index < 0:
-		uiGo(w, r, target, "MODEL NOT FOUND")
-		return
-	case action == "add" && index >= 0:
-		uiGo(w, r, target, "MODEL EXISTS")
-		return
-	case action == "add" && len(list) >= maxModelsPerProvider:
-		uiGo(w, r, target, "MODELS FULL")
-		return
-	}
-	msg := "MODEL ADDED"
-	if action == "remove" {
-		list = append(list[:index], list[index+1:]...)
-		msg = "MODEL REMOVED"
-	} else {
-		list = append(list, model)
-	}
-	all[name] = list
-	// Drop the combo entry first: a half-applied removal that leaves a step
-	// pointing at a model the provider no longer serves breaks every later run,
-	// while a dropped step for a model that survives is merely harmless.
-	if action == "remove" {
-		if err := pruneCombo(name, model); err != nil {
-			uiGo(w, r, target, "STATE WRITE FAILED")
-			return
-		}
-	}
-	if err := saveModels(all); err != nil {
+	if err != nil {
 		uiGo(w, r, target, "STATE WRITE FAILED")
 		return
 	}
@@ -676,25 +685,30 @@ func uiComboAdd(w http.ResponseWriter, r *http.Request) {
 		uiGo(w, r, target, "INVALID FIELD")
 		return
 	}
-	steps, err := loadCombo()
-	if err != nil {
+	step := stateStep{Provider: provider, Model: model}
+	err = updateCombo(func(steps []stateStep) ([]stateStep, error) {
+		// Identity is the provider/model pair; Weight is only a priority hint, so
+		// a weighted stored step must still block a duplicate add.
+		for _, s := range steps {
+			if s.Provider == step.Provider && s.Model == step.Model {
+				return nil, uiChoice("MODEL ALREADY IN COMBO")
+			}
+		}
+		if len(steps) >= maxComboSteps {
+			return nil, uiChoice("COMBO FULL")
+		}
+		return append(steps, step), nil
+	})
+	var choice uiChoice
+	if errors.As(err, &choice) {
+		uiGo(w, r, target, string(choice))
+		return
+	}
+	if errors.Is(err, errStateLoad) {
 		uiGo(w, r, target, "STATE UNAVAILABLE")
 		return
 	}
-	// Identity is the provider/model pair; Weight is only a priority hint, so a
-	// weighted stored step must still block a duplicate add.
-	step := stateStep{Provider: provider, Model: model}
-	for _, s := range steps {
-		if s.Provider == step.Provider && s.Model == step.Model {
-			uiGo(w, r, target, "MODEL ALREADY IN COMBO")
-			return
-		}
-	}
-	if len(steps) >= maxComboSteps {
-		uiGo(w, r, target, "COMBO FULL")
-		return
-	}
-	if err := saveCombo(append(steps, step)); err != nil {
+	if err != nil {
 		uiGo(w, r, target, "STATE WRITE FAILED")
 		return
 	}
@@ -712,39 +726,47 @@ func uiComboMove(w http.ResponseWriter, r *http.Request) {
 		uiGo(w, r, "/", "INVALID FIELD")
 		return
 	}
-	steps, err := loadCombo()
-	if err != nil || i >= len(steps) {
+	action := form.Get("action")
+	err = updateCombo(func(steps []stateStep) ([]stateStep, error) {
+		if i >= len(steps) {
+			return nil, uiChoice("INVALID FIELD")
+		}
+		switch action {
+		case "up":
+			if i == 0 {
+				return steps, errNoComboChange
+			}
+			steps[i-1], steps[i] = steps[i], steps[i-1]
+		case "down":
+			if i == len(steps)-1 {
+				return steps, errNoComboChange
+			}
+			steps[i+1], steps[i] = steps[i], steps[i+1]
+		case "remove":
+			steps = append(steps[:i], steps[i+1:]...)
+		default:
+			return nil, uiChoice("INVALID FIELD")
+		}
+		// The combo panel promises "Order is persisted exactly as shown", and a
+		// manual move is the strongest signal of that order. comboOrder sorts by
+		// descending Weight first, so a weight set earlier through /api/combo would
+		// silently resurrect the old order after a drag: drop the hints and let the
+		// persisted line order decide.
+		for j := range steps {
+			steps[j].Weight = 0
+		}
+		return steps, nil
+	})
+	var choice uiChoice
+	if errors.As(err, &choice) {
+		uiGo(w, r, "/", string(choice))
+		return
+	}
+	if errors.Is(err, errStateLoad) {
 		uiGo(w, r, "/", "INVALID FIELD")
 		return
 	}
-	switch form.Get("action") {
-	case "up":
-		if i == 0 {
-			uiGo(w, r, "/", "")
-			return
-		}
-		steps[i-1], steps[i] = steps[i], steps[i-1]
-	case "down":
-		if i == len(steps)-1 {
-			uiGo(w, r, "/", "")
-			return
-		}
-		steps[i+1], steps[i] = steps[i], steps[i+1]
-	case "remove":
-		steps = append(steps[:i], steps[i+1:]...)
-	default:
-		uiGo(w, r, "/", "INVALID FIELD")
-		return
-	}
-	// The combo panel promises "Order is persisted exactly as shown", and a
-	// manual move is the strongest signal of that order. comboOrder sorts by
-	// descending Weight first, so a weight set earlier through /api/combo would
-	// silently resurrect the old order after a drag: drop the hints and let the
-	// persisted line order decide.
-	for j := range steps {
-		steps[j].Weight = 0
-	}
-	if err := saveCombo(steps); err != nil {
+	if err != nil {
 		uiGo(w, r, "/", "STATE WRITE FAILED")
 		return
 	}
