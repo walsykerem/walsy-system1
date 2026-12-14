@@ -1,6 +1,8 @@
 package app
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +26,7 @@ type dashboardClaim struct {
 	PID       int    `json:"pid"`
 	Addr      string `json:"addr"`
 	ClaimedAt int64  `json:"claimedAt"`
+	Nonce     string `json:"nonce,omitempty"`
 }
 
 func dashboardURL(addr string) (string, error) {
@@ -74,7 +77,7 @@ func maybeOpenDashboard(addr string) {
 	}
 	if err := openDashboardURL(u); err != nil {
 		fmt.Fprintln(os.Stderr, "dashboard: auto-open failed:", err)
-		_ = os.Remove(path)
+		releaseDashboardClaim(path, addr)
 		return
 	}
 	go watchDashboardClaim(path, addr)
@@ -122,10 +125,15 @@ func dashboardClaimMatches(path, addr string) bool {
 }
 
 func releaseDashboardClaim(path, addr string) {
-	if !dashboardClaimMatches(path, addr) {
-		return
-	}
-	_ = os.Remove(path)
+	_ = withStateFileLock(path, 2*time.Second, func() error {
+		if !dashboardClaimMatches(path, addr) {
+			return nil
+		}
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	})
 }
 
 func claimDashboard(path, addr string) bool {
@@ -139,46 +147,77 @@ func claimDashboard(path, addr string) bool {
 	return ok
 }
 
+func newClaimNonce() string {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return strconv.FormatInt(time.Now().UnixNano(), 16)
+	}
+	return hex.EncodeToString(b)
+}
+
+func writeClaimAtomic(path string, claim dashboardClaim) error {
+	b, err := json.Marshal(claim)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".claim-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if err := tmp.Chmod(0600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(b); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	_ = syncDir(dir)
+	return nil
+}
+
 // claimOwner writes a claim only when no live owner holds path. The live test
 // belongs to the caller: a dashboard claim needs a reachable tab, an instance
 // claim only needs a live PID.
 func claimOwner(path string, claim dashboardClaim, live func(dashboardClaim) bool) (dashboardClaim, bool, error) {
-	for attempt := 0; attempt < 3; attempt++ {
+	if claim.Nonce == "" {
+		claim.Nonce = newClaimNonce()
+	}
+	var out dashboardClaim
+	var ok bool
+	err := withStateFileLock(path, 2*time.Second, func() error {
 		if b, err := os.ReadFile(path); err == nil {
 			var prev dashboardClaim
 			if json.Unmarshal(b, &prev) == nil && live(prev) {
-				return prev, false, nil
-			}
-			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-				return dashboardClaim{}, false, err
+				out, ok = prev, false
+				return nil
 			}
 		} else if !os.IsNotExist(err) {
-			return dashboardClaim{}, false, err
+			return err
 		}
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if os.IsExist(err) {
-			continue
+		if err := writeClaimAtomic(path, claim); err != nil {
+			return err
 		}
-		if err != nil {
-			return dashboardClaim{}, false, err
-		}
-		b, err := json.Marshal(claim)
-		if err == nil {
-			_, err = f.Write(b)
-		}
-		if syncErr := f.Sync(); err == nil {
-			err = syncErr
-		}
-		if closeErr := f.Close(); err == nil {
-			err = closeErr
-		}
-		if err != nil {
-			_ = os.Remove(path)
-			return dashboardClaim{}, false, err
-		}
-		return claim, true, nil
+		out, ok = claim, true
+		return nil
+	})
+	if err != nil {
+		return dashboardClaim{}, false, err
 	}
-	return dashboardClaim{}, false, nil
+	return out, ok, nil
 }
 
 var errMCPInstanceLive = errors.New("another walsy-system1 MCP process is running")
@@ -209,15 +248,23 @@ func claimMCPInstance() (dashboardClaim, string, error) {
 }
 
 func releaseMCPInstance(path string, claim dashboardClaim) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return
-	}
-	var cur dashboardClaim
-	if json.Unmarshal(b, &cur) != nil || cur.PID != claim.PID {
-		return
-	}
-	_ = os.Remove(path)
+	_ = withStateFileLock(path, 2*time.Second, func() error {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return nil
+		}
+		var cur dashboardClaim
+		if json.Unmarshal(b, &cur) != nil || cur.PID != claim.PID {
+			return nil
+		}
+		if claim.Nonce != "" && cur.Nonce != claim.Nonce {
+			return nil
+		}
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	})
 }
 
 func dashboardReachable(addr string) bool {

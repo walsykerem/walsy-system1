@@ -27,6 +27,7 @@ type dashboardProvider struct {
 	Base        string   `json:"base"`
 	KeyEnv      string   `json:"key_env"`
 	Baked       bool     `json:"baked"`
+	Cost        int      `json:"cost"`
 	Models      []string `json:"models"`
 	KeySet      bool     `json:"keySet"`
 	KeyCount    int      `json:"-"`
@@ -102,7 +103,7 @@ func providerView() (providersResponse, error) {
 			slots = append(slots, i)
 		}
 		out.Providers = append(out.Providers, dashboardProvider{
-			Name: p.Name, Base: p.Base, KeyEnv: p.KeyEnv, Baked: baked,
+			Name: p.Name, Base: p.Base, KeyEnv: p.KeyEnv, Baked: baked, Cost: p.Cost,
 			Models: list, KeySet: count > 0, KeyCount: count, KeySlots: slots,
 			DefaultBase: bakedBase(p.Name), CanReset: overrides[p.Name] && bakedBase(p.Name) != "",
 		})
@@ -129,6 +130,15 @@ func providerBase(view providersResponse, name string) string {
 		}
 	}
 	return ""
+}
+
+func providerCost(view providersResponse, name string) int {
+	for _, p := range view.Providers {
+		if p.Name == name {
+			return p.Cost
+		}
+	}
+	return 0
 }
 
 // saveCustomProvider upserts one registry line without touching the others.
@@ -169,21 +179,30 @@ func saveCustomProvider(name, base, keyEnv string) error {
 		// operator from believing a baked provider was replaced.
 		return fmt.Errorf("baked provider override denied in enforcing mode")
 	}
-	found := false
-	for i := range lines {
-		if lines[i].Name == name {
+	for _, p := range lines {
+		if p.Name == name {
 			// The form has no cost field; replacing a line must not silently
-			// drop an explicit loopback slot marker.
-			next.Cost = lines[i].Cost
-			lines[i] = next
-			found = true
-			break
+			// drop an explicit loopback slot marker. Later duplicate lines win
+			// on load, so the last cost is the effective one.
+			next.Cost = p.Cost
 		}
 	}
-	if !found {
-		lines = append(lines, next)
+	found := false
+	out := make([]provider, 0, len(lines))
+	for _, p := range lines {
+		if p.Name == name {
+			if !found {
+				out = append(out, next)
+				found = true
+			}
+			continue
+		}
+		out = append(out, p)
 	}
-	return writeRegistryLines(lines)
+	if !found {
+		out = append(out, next)
+	}
+	return writeRegistryLines(out)
 }
 
 func existingKeyEnv(name string) string {
@@ -572,7 +591,7 @@ func toComboSteps(view providersResponse, steps []stateStep) []ComboStep {
 		if s.Model != "" {
 			name += "/" + s.Model
 		}
-		step := ComboStep{Name: name, Base: providerBase(view, s.Provider), Weight: s.Weight, Model: s.Model}
+		step := ComboStep{Name: name, Base: providerBase(view, s.Provider), Weight: s.Weight, Cost: providerCost(view, s.Provider), Model: s.Model}
 		// First stored key of the provider; a rejected key then fails over to the
 		// next step instead of being reported as a reachable winner.
 		if keys, err := loadKeys(s.Provider); err == nil && len(keys) > 0 {

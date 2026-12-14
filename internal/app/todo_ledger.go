@@ -27,10 +27,11 @@ func ledgerKey(s string) string {
 	return strings.ToLower(strings.Join(strings.Fields(s), " "))
 }
 
-// todoLedgerFrom reads the optional "todo" and "done" string arrays from a
-// JSON object state. No todo means no opinion: Verdict.Choice stays empty.
+// todoLedgerFrom reads the optional "todo", "risk*" and "done" string arrays
+// from a JSON object state using the same extraction and risk coverage as
+// finalAudit, so both verdicts agree. No work items means no opinion.
 func todoLedgerFrom(state string) todoLedger {
-	var s todoLedgerState
+	var s auditState
 	if json.Unmarshal([]byte(state), &s) != nil {
 		return todoLedger{}
 	}
@@ -40,28 +41,63 @@ func todoLedgerFrom(state string) todoLedger {
 			done[k] = true
 		}
 	}
-	var uncovered []string
-	seen := make(map[string]bool, len(s.Todo))
+	var todos, risks []string
 	for _, t := range s.Todo {
+		k := ledgerKey(t)
+		if k == "" {
+			continue
+		}
+		if rest, ok := strings.CutPrefix(k, "risk:"); ok {
+			risks = append(risks, strings.TrimSpace(rest))
+			continue
+		}
+		todos = append(todos, strings.TrimSpace(t))
+	}
+	for _, list := range [][]string{s.Risk, s.Risks, s.UnverifiedRisk, s.UnverifiedRisks} {
+		for _, r := range list {
+			if k := ledgerKey(r); k != "" {
+				risks = append(risks, strings.TrimSpace(r))
+			}
+		}
+	}
+	var uncovered []string
+	seen := make(map[string]bool, len(todos)+len(risks))
+	total, covered := 0, 0
+	for _, t := range todos {
 		k := ledgerKey(t)
 		if k == "" || seen[k] {
 			continue
 		}
 		seen[k] = true
-		if !done[k] {
-			uncovered = append(uncovered, strings.TrimSpace(t))
+		total++
+		if done[k] {
+			covered++
+		} else {
+			uncovered = append(uncovered, t)
 		}
 	}
-	if len(seen) == 0 {
+	for _, r := range risks {
+		k := ledgerKey(r)
+		if k == "" || seen["risk:"+k] {
+			continue
+		}
+		seen["risk:"+k] = true
+		total++
+		if riskCovered(k, done) {
+			covered++
+		} else {
+			uncovered = append(uncovered, "risk: "+r)
+		}
+	}
+	if total == 0 {
 		return todoLedger{}
 	}
 	choice := "complete"
 	if len(uncovered) > 0 {
 		choice = "do_more"
 	}
-	covered := len(seen) - len(uncovered)
 	return todoLedger{
 		Uncovered: uncovered,
-		Verdict:   soDecision{Choice: choice, Conf: float64(covered) / float64(len(seen))},
+		Verdict:   soDecision{Choice: choice, Conf: float64(covered) / float64(total)},
 	}
 }

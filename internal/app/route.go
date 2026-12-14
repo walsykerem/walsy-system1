@@ -110,6 +110,12 @@ func soStateFromEnvelope(e stateEnvelope) (string, error) {
 		return "", err
 	}
 	skel.Prompts = ref.Prompts
+	if len(ref.Prompts) > 0 {
+		if b, err := json.Marshal(ref.Prompts); err != nil || utf8.RuneCountInString(string(b)) > maxSOStatePromptChars {
+			skel.PromptSet = promptSetDigest(ref.Prompts)
+			skel.Prompts = nil
+		}
+	}
 	if utf8.RuneCountInString(state) > maxSOStateChars {
 		if d, ok := distillSOState(skel); ok {
 			skel = d

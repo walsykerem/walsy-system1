@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -190,6 +191,39 @@ func removeStateFile(path string) error {
 		return err
 	}
 	return syncDir(filepath.Dir(path))
+}
+
+// withStateFileLock serializes a read-modify-write across processes with a
+// bounded exclusive lock on target+".lock". The lock file is left in place:
+// unlinking it would let two processes lock separate inodes.
+func withStateFileLock(target string, timeout time.Duration, fn func() error) error {
+	lockPath := target + ".lock"
+	lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|noFollowFlag|syscall.O_NONBLOCK, 0600)
+	if err != nil {
+		return err
+	}
+	defer lf.Close()
+	if st, err := lf.Stat(); err != nil {
+		return err
+	} else if !st.Mode().IsRegular() {
+		return fmt.Errorf("lock path is not a regular file")
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		err := tryLockFileExclusive(lf)
+		if err == nil {
+			break
+		}
+		if !lockWouldBlock(err) {
+			return err
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("lock timeout after %s", timeout)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	defer unlockFile(lf)
+	return fn()
 }
 
 // writeStateFile promotes a 0600 temp file, never following an existing symlink.
@@ -914,25 +948,50 @@ func loadSystemPrompt() string {
 
 // saveSystemPrompt keeps the legacy single-prompt API working and mirrors the
 // text into prompts.json under "default", so named prompts carry it to SO too.
+// prompts.json is authoritative: it is written first, and legacy is rolled
+// back on failure so the two files never diverge.
 func saveSystemPrompt(s string) error {
 	promptsMu.Lock()
 	defer promptsMu.Unlock()
 	s, _ = capSystemPrompt(s)
-	path, err := systemPromptPath()
+	if strings.TrimSpace(s) == "" {
+		return fmt.Errorf("empty prompt")
+	}
+	ppath, err := promptsPath()
 	if err != nil {
 		return err
 	}
-	if err := writeStateFile(path, []byte(s)); err != nil {
+	spath, err := systemPromptPath()
+	if err != nil {
 		return err
 	}
-	ps := loadPromptsLocked()
-	for i := range ps {
-		if ps[i].Name == "default" {
-			ps[i].Text = s
-			return savePrompts(ps)
+	_ = loadPromptsLocked() // run one-time legacy migration outside the file lock
+	return withStateFileLock(ppath, 2*time.Second, func() error {
+		ps := loadPromptsNoMigrateLocked()
+		old := append([]Prompt(nil), ps...)
+		found := false
+		for i := range ps {
+			if ps[i].Name == "default" {
+				ps[i].Text = s
+				found = true
+				break
+			}
 		}
-	}
-	return addPromptLocked("default", s)
+		if !found {
+			if len(ps) >= maxPrompts {
+				return fmt.Errorf("prompt limit reached")
+			}
+			ps = append(ps, Prompt{Name: "default", Text: s})
+		}
+		if err := savePromptsFileLocked(ps); err != nil {
+			return err
+		}
+		if err := writeStateFile(spath, []byte(s)); err != nil {
+			_ = savePromptsFileLocked(old)
+			return err
+		}
+		return nil
+	})
 }
 
 // loadPrompts reads named prompts. With no prompts.json it migrates a legacy
@@ -946,6 +1005,14 @@ func loadPrompts() []Prompt {
 // loadPromptsLocked is loadPrompts with promptsMu held, so the one-time legacy
 // migration write is serialized with every other prompt read-modify-write.
 func loadPromptsLocked() []Prompt {
+	return loadPromptsLockedMode(true)
+}
+
+func loadPromptsNoMigrateLocked() []Prompt {
+	return loadPromptsLockedMode(false)
+}
+
+func loadPromptsLockedMode(migrate bool) []Prompt {
 	path, err := promptsPath()
 	if err != nil {
 		return nil
@@ -967,6 +1034,9 @@ func loadPromptsLocked() []Prompt {
 		return nil
 	}
 	if len(data) == 0 {
+		if !migrate {
+			return nil
+		}
 		legacy, lerr := systemPromptPath()
 		if lerr != nil {
 			return nil
@@ -1007,6 +1077,18 @@ func savePrompts(ps []Prompt) error {
 	if err != nil {
 		return err
 	}
+	return withStateFileLock(path, 2*time.Second, func() error {
+		return savePromptsFileLocked(ps)
+	})
+}
+
+// savePromptsFileLocked writes prompts.json while the caller holds the
+// inter-process prompts.json lock.
+func savePromptsFileLocked(ps []Prompt) error {
+	path, err := promptsPath()
+	if err != nil {
+		return err
+	}
 	b, err := json.Marshal(ps)
 	if err != nil {
 		return err
@@ -1036,24 +1118,27 @@ func addPrompt(name, text string) error {
 
 func addPromptLocked(name, text string) error {
 	name = strings.TrimSpace(name)
-	if name == "" || len(name) > maxPromptName {
+	if name == "" || len(name) > maxPromptName || hasControl(name) {
 		return fmt.Errorf("invalid prompt name")
 	}
-	name, _ = capAtByte(escapePromptDelimiters(name), maxPromptName)
-	if name == "" {
-		return fmt.Errorf("invalid prompt name")
+	path, err := promptsPath()
+	if err != nil {
+		return err
 	}
-	ps := loadPromptsLocked()
-	if len(ps) >= maxPrompts {
-		return fmt.Errorf("prompt limit reached")
-	}
-	for _, p := range ps {
-		if p.Name == name {
-			return fmt.Errorf("prompt name exists")
+	_ = loadPromptsLocked() // run one-time legacy migration outside the file lock
+	return withStateFileLock(path, 2*time.Second, func() error {
+		ps := loadPromptsNoMigrateLocked()
+		if len(ps) >= maxPrompts {
+			return fmt.Errorf("prompt limit reached")
 		}
-	}
-	ps = append(ps, Prompt{Name: name, Text: capText(text)})
-	return savePrompts(ps)
+		for _, p := range ps {
+			if p.Name == name {
+				return fmt.Errorf("prompt name exists")
+			}
+		}
+		ps = append(ps, Prompt{Name: name, Text: capText(text)})
+		return savePromptsFileLocked(ps)
+	})
 }
 
 func removePrompt(name string) error {
@@ -1063,20 +1148,27 @@ func removePrompt(name string) error {
 }
 
 func removePromptLocked(name string) error {
-	ps := loadPromptsLocked()
-	out := ps[:0]
-	found := false
-	for _, p := range ps {
-		if p.Name == name {
-			found = true
-			continue
+	path, err := promptsPath()
+	if err != nil {
+		return err
+	}
+	_ = loadPromptsLocked() // run one-time legacy migration outside the file lock
+	return withStateFileLock(path, 2*time.Second, func() error {
+		ps := loadPromptsNoMigrateLocked()
+		out := ps[:0]
+		found := false
+		for _, p := range ps {
+			if p.Name == name {
+				found = true
+				continue
+			}
+			out = append(out, p)
 		}
-		out = append(out, p)
-	}
-	if !found {
-		return fmt.Errorf("prompt not found")
-	}
-	return savePrompts(out)
+		if !found {
+			return fmt.Errorf("prompt not found")
+		}
+		return savePromptsFileLocked(out)
+	})
 }
 
 // promptSOBlock renders all named prompts as untrusted data for SO. It returns

@@ -217,7 +217,7 @@ func proxyHTTP(ctx context.Context, upstream string, body []byte, r *http.Reques
 	// Accept carries the client's response-format preference and Mcp-Session-Id
 	// carries its session; dropping either turns a Streamable HTTP conversation
 	// into a stream of unrelated one-shot requests.
-	for _, h := range []string{mcpProtocolVersionHeader, mcpMethodHeader, mcpNameHeader, mcpSessionHeader, "Accept"} {
+	for _, h := range []string{mcpProtocolVersionHeader, mcpMethodHeader, mcpNameHeader, mcpSessionHeader, "Accept", "Authorization"} {
 		if v := r.Header.Get(h); v != "" {
 			req.Header.Set(h, v)
 		}
@@ -392,7 +392,7 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 		// 202 with no body; echoing the frame - or a fabricated {"id":null,...}
 		// error - would be an unparseable reply to nobody.
 		notification := f.ID == nil
-		if notification && out.status == http.StatusOK {
+		if notification && !out.failed && out.status >= 200 && out.status < 300 {
 			out = proxyResult{status: http.StatusAccepted}
 		}
 
@@ -408,8 +408,21 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		setMCPProtocolVersion(w, r)
 		mirrorSEP2243(w, r)
-		for _, h := range []string{mcpProtocolVersionHeader, mcpMethodHeader, mcpNameHeader, mcpSessionHeader, "Accept"} {
-			if v := out.headers.Get(h); v != "" {
+		if v := out.headers.Get(mcpSessionHeader); v != "" {
+			w.Header().Set(mcpSessionHeader, v)
+		}
+		for _, h := range []string{mcpMethodHeader, mcpNameHeader} {
+			if r.Header.Get(h) != "" {
+				continue
+			}
+			v := out.headers.Get(h)
+			if h == mcpMethodHeader && v != f.Method {
+				continue
+			}
+			if h == mcpNameHeader && v != toolName(f.Params) {
+				continue
+			}
+			if v != "" {
 				w.Header().Set(h, v)
 			}
 		}

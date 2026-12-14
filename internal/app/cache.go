@@ -399,7 +399,10 @@ func (c *shardedCache) lookupForDecision(k [32]byte) (cachedDecision, bool) {
 	if hit {
 		c.warmMu.Lock()
 		c.warmDec[k] = d
-		c.warmExpires[k] = expiresAt.Add(warmStaleGrace)
+		deadline := expiresAt.Add(warmStaleGrace)
+		if cur, ok := c.warmExpires[k]; !ok || deadline.Before(cur) {
+			c.warmExpires[k] = deadline
+		}
 		c.warmMu.Unlock()
 		s.mu.Unlock()
 		if hot {

@@ -181,19 +181,32 @@ func isSOEndpoint(base string) bool {
 	return err == nil && strings.HasSuffix(strings.TrimSuffix(u.Path, "/"), "/systemone")
 }
 
-// validSOProbeBody requires a JSON object with at least one answers object,
-// matching the strict SO decode used by the decision hub.
+// validSOProbeBody requires the probe answer in the strict SO shape used by
+// the decision hub, so a malformed 200 cannot mark a dead step healthy.
 func validSOProbeBody(body []byte) bool {
-	var v map[string]json.RawMessage
-	if err := json.Unmarshal(bytes.TrimSpace(body), &v); err != nil {
+	fields, err := strictObject(bytes.TrimSpace(body), maxProbeBody, map[string]bool{
+		"model": true, "answers": true, "usage": true, "id": true,
+		"session_id": true, "prompt_cache_key": true, "provider": true,
+		"routed_model": true, "trace": true,
+	})
+	if err != nil {
 		return false
 	}
-	raw, ok := v["answers"]
+	raw, ok := fields["answers"]
 	if !ok || len(raw) == 0 {
 		return false
 	}
 	var answers map[string]json.RawMessage
-	return json.Unmarshal(raw, &answers) == nil && len(answers) > 0
+	if err := json.Unmarshal(raw, &answers); err != nil {
+		return false
+	}
+	for _, rawAnswer := range answers {
+		var obj map[string]json.RawMessage
+		if json.Unmarshal(rawAnswer, &obj) == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // comboModel returns the model id a step probes: the step's own model, else

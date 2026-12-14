@@ -25,16 +25,18 @@ const soProbeModel = "clef"
 // a questions record. Every SO endpoint rejects a chat-shaped body (400/422),
 // so a chat probe blames a key for a request that was never valid. The body
 // carries no secret: the credential travels only in the headers.
+func soProbeQuestion() soQuestion {
+	return soQuestion{Type: "choice", Instructions: "Answer only to confirm the endpoint answered.",
+		Criteria: map[string]string{
+			"yes": "the endpoint answered", "no": "the endpoint did not answer",
+		}}
+}
+
 func soProbeBody(model string) string {
 	body, err := json.Marshal(map[string]any{
-		"model": model,
-		"state": "credential probe",
-		"questions": map[string]soQuestion{
-			"probe": {Type: "choice", Instructions: "Answer only to confirm the endpoint answered.",
-				Criteria: map[string]string{
-					"yes": "the endpoint answered", "no": "the endpoint did not answer",
-				}},
-		},
+		"model":     model,
+		"state":     "credential probe",
+		"questions": map[string]soQuestion{"probe": soProbeQuestion()},
 	})
 	if err != nil {
 		return ""

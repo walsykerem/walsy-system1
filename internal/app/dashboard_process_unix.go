@@ -16,6 +16,29 @@ func processAlive(pid int) bool {
 	return pid > 0 && syscall.Kill(pid, 0) == nil
 }
 
+func sameExecutable(self, target string) bool {
+	target = strings.TrimSpace(target)
+	target = strings.TrimSuffix(target, " (deleted)")
+	if target == "" || !filepath.IsAbs(target) {
+		return false
+	}
+	if resolved, err := filepath.EvalSymlinks(self); err == nil {
+		self = resolved
+	}
+	if resolved, err := filepath.EvalSymlinks(target); err == nil {
+		target = resolved
+	}
+	if filepath.Clean(self) == filepath.Clean(target) {
+		return true
+	}
+	si, err := os.Stat(self)
+	if err != nil {
+		return false
+	}
+	ti, err := os.Stat(target)
+	return err == nil && os.SameFile(si, ti)
+}
+
 // A reused PID is not an MCP owner. Compare the executable before believing a claim.
 func processIsMCP(pid int) bool {
 	if !processAlive(pid) {
@@ -25,20 +48,18 @@ func processIsMCP(pid int) bool {
 	if err != nil {
 		return true
 	}
-	selfName := filepath.Base(self)
-	var name string
+	var target string
 	if runtime.GOOS == "linux" {
-		target, err := os.Readlink("/proc/" + strconv.Itoa(pid) + "/exe")
+		target, err = os.Readlink("/proc/" + strconv.Itoa(pid) + "/exe")
 		if err != nil {
 			return false
 		}
-		name = filepath.Base(target)
 	} else {
 		out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "comm=").Output()
 		if err != nil {
 			return false
 		}
-		name = filepath.Base(strings.TrimSpace(string(out)))
+		target = strings.TrimSpace(string(out))
 	}
-	return name == selfName
+	return sameExecutable(self, target)
 }
