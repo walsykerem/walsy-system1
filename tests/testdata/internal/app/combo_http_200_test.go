@@ -10,7 +10,7 @@ func TestComboSOEndpoint200WithAnswersIsOK(t *testing.T) {
 	resetRouterForTest(t)
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"answers":{"probe":{"choice":"yes","confidence":0.9}}}`))
+		_, _ = w.Write([]byte(`{"answers":{"probe":{"type":"choice","choice":"yes","confidence":0.9}}}`))
 	}))
 	defer s.Close()
 	got := RunCombo([]ComboStep{{Name: "Evren System One/clef", Base: s.URL + "/v1/systemone", Key: "sk-test"}}, 0)
@@ -26,6 +26,13 @@ func TestComboSOEndpoint200MalformedBodyNotOK(t *testing.T) {
 	}{
 		{"bad_json", `{"not_json":`},
 		{"empty", ""},
+		{"empty_answer_object", `{"answers":{"probe":{}}}`},
+		{"null_answer", `{"answers":{"probe":null}}`},
+		{"empty_answers", `{"answers":{}}`},
+		{"wrong_key", `{"answers":{"other":{"type":"choice","choice":"yes","confidence":0.9}}}`},
+		{"disallowed_trace", `{"answers":{"probe":{"type":"choice","choice":"yes","confidence":0.9}},"trace":{}}`},
+		{"bad_confidence", `{"answers":{"probe":{"type":"choice","choice":"yes","confidence":2}}}`},
+		{"missing_type", `{"answers":{"probe":{"choice":"yes","confidence":0.9}}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resetRouterForTest(t)

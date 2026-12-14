@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"math"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -103,7 +104,14 @@ func soStateFromEnvelope(e stateEnvelope) (string, error) {
 	}
 	bodies := map[string]string{}
 	for _, p := range loadPrompts() {
-		bodies[escapePromptDelimiters(p.Name)] = p.Text
+		id := escapePromptDelimiters(p.Name)
+		for n := 2; ; n++ {
+			if _, exists := bodies[id]; !exists {
+				break
+			}
+			id = escapePromptDelimiters(p.Name) + "#" + strconv.Itoa(n)
+		}
+		bodies[id] = p.Text
 	}
 	ref, err := buildStateSkeleton("", bodies)
 	if err != nil {

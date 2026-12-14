@@ -187,7 +187,7 @@ func validSOProbeBody(body []byte) bool {
 	fields, err := strictObject(bytes.TrimSpace(body), maxProbeBody, map[string]bool{
 		"model": true, "answers": true, "usage": true, "id": true,
 		"session_id": true, "prompt_cache_key": true, "provider": true,
-		"routed_model": true, "trace": true,
+		"routed_model": true,
 	})
 	if err != nil {
 		return false
@@ -196,17 +196,16 @@ func validSOProbeBody(body []byte) bool {
 	if !ok || len(raw) == 0 {
 		return false
 	}
-	var answers map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &answers); err != nil {
+	var answers map[string]soAnswer
+	if err := json.Unmarshal(raw, &answers); err != nil || answers == nil {
 		return false
 	}
-	for _, rawAnswer := range answers {
-		var obj map[string]json.RawMessage
-		if json.Unmarshal(rawAnswer, &obj) == nil {
-			return true
-		}
+	a, ok := answers["probe"]
+	if !ok {
+		return false
 	}
-	return false
+	_, _, valid := validSOAnswer(a, soProbeQuestion())
+	return valid
 }
 
 // comboModel returns the model id a step probes: the step's own model, else

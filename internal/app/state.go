@@ -1095,7 +1095,11 @@ func savePromptsFileLocked(ps []Prompt) error {
 	}
 	// loadPrompts reads a corrupt prompts.json as "no prompts", so writing here
 	// would destroy the operator's text without a word. Keep the bytes first.
-	if old, rerr := readStateFile(path); rerr == nil && len(old) > 0 {
+	old, rerr := readStateFile(path)
+	if rerr != nil && !os.IsNotExist(rerr) {
+		return fmt.Errorf("prompts unreadable; refusing overwrite")
+	}
+	if len(old) > 0 {
 		var probe []Prompt
 		if json.Unmarshal(old, &probe) != nil {
 			bak := path + ".corrupt"
@@ -1118,7 +1122,7 @@ func addPrompt(name, text string) error {
 
 func addPromptLocked(name, text string) error {
 	name = strings.TrimSpace(name)
-	if name == "" || len(name) > maxPromptName || hasControl(name) {
+	if name == "" || len(name) > maxPromptName || hasControl(name) || escapePromptDelimiters(name) != name {
 		return fmt.Errorf("invalid prompt name")
 	}
 	path, err := promptsPath()

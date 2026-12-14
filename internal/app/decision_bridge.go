@@ -949,11 +949,13 @@ func jsonStringField(raw json.RawMessage, key string) string {
 
 func receiptFrameID(f frame) string {
 	if len(f.ID) > 0 {
+		dec := json.NewDecoder(bytes.NewReader(f.ID))
+		dec.UseNumber()
 		var v any
-		if json.Unmarshal(f.ID, &v) == nil {
+		if dec.Decode(&v) == nil {
 			switch x := v.(type) {
-			case float64:
-				return strconv.FormatInt(int64(x), 10)
+			case json.Number:
+				return x.String()
 			case string:
 				return x
 			}

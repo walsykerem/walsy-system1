@@ -391,8 +391,7 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 		// A notification has no id and expects no reply. Streamable HTTP answers
 		// 202 with no body; echoing the frame - or a fabricated {"id":null,...}
 		// error - would be an unparseable reply to nobody.
-		notification := f.ID == nil
-		if notification && !out.failed && out.status >= 200 && out.status < 300 {
+		if f.ID == nil {
 			out = proxyResult{status: http.StatusAccepted}
 		}
 

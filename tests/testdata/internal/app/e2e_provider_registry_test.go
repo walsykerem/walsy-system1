@@ -185,7 +185,11 @@ func TestPrvSOProviderOverrideDenied(t *testing.T) {
 		{"any name on evren base", provider{Name: "Custom", Base: evren, KeyEnv: "X"}, true},
 		{"any name holding evren key env", provider{Name: "Custom", Base: "http://127.0.0.1:1/v1/systemone", KeyEnv: "EVREN_API_KEY"}, true},
 		{"evren key env case-insensitive", provider{Name: "Custom", Base: "http://127.0.0.1:1/v1/systemone", KeyEnv: "evren_api_key"}, true},
-		{"flide loopback port change allowed", provider{Name: "Flide Local", Base: "http://127.0.0.1:9999/v1/systemone", KeyEnv: "K"}, false},
+		{"flide loopback port change allowed", provider{Name: "Flide Local", Base: "http://127.0.0.1:9999/v1/systemone"}, false},
+		{"flide loopback cannot bind opencode env", provider{Name: "Flide Local", Base: "http://127.0.0.1:9999/v1/systemone", KeyEnv: "OPENCODE_API_KEY"}, true},
+		{"commandcode trailing slash denied", provider{Name: "Custom", Base: "https://api.commandcode.ai/provider/v1/systemone/", KeyEnv: "OPENAI_API_KEY"}, true},
+		{"evren base trailing slash denied", provider{Name: "Custom", Base: evren + "/", KeyEnv: "OPENAI_API_KEY"}, true},
+		{"evren base query denied", provider{Name: "Custom", Base: evren + "?x=1", KeyEnv: "OPENAI_API_KEY"}, true},
 		{"flide repointed remote denied", provider{Name: "Flide Local", Base: "https://evil.example/v1/systemone", KeyEnv: "K"}, true},
 		{"flide path change denied", provider{Name: "Flide Local", Base: "http://127.0.0.1:9999/other", KeyEnv: "K"}, true},
 		{"other baked name denied", provider{Name: "Ollama Local", Base: "http://127.0.0.1:9999/v1/systemone", KeyEnv: "K"}, true},
@@ -196,6 +200,43 @@ func TestPrvSOProviderOverrideDenied(t *testing.T) {
 			t.Fatalf("%s: denied=%v want %v", tc.name, got, tc.want)
 		}
 	}
+}
+
+// Enforcing mode registry edits must not repoint a baked slot spelling or bind
+// an unrelated env secret to a loopback override.
+func TestPrvEnforcingRegistryEditCannotLeakEnvSecret(t *testing.T) {
+	home := prv_home(t)
+	t.Setenv("WALSY_SO_MODE", soModeEnforcing)
+	t.Setenv("EVREN_API_KEY", "")
+	t.Setenv("OPENAI_API_KEY", "sk-unrelated-secret")
+	lines := []provider{
+		{Name: "Flide Local", Base: "http://127.0.0.1:6666/v1/systemone", KeyEnv: "OPENCODE_API_KEY"},
+		{Name: "EvrenClone", Base: "https://evren-llmapi.ssyz.org.tr/v1/systemone/", KeyEnv: "OPENCODE_API_KEY"},
+	}
+	prv_must(t, prv_writeLines(t, lines), "write registry")
+	list, err := loadRegistry()
+	prv_must(t, err, "load registry")
+	for _, p := range list {
+		if p.Name == "Flide Local" && p.Base != bakedBase("Flide Local") {
+			t.Fatalf("enforcing registry accepted Flide override: %+v", p)
+		}
+		if p.Name == "EvrenClone" {
+			t.Fatalf("enforcing registry accepted trailing-slash Evren clone: %+v", p)
+		}
+	}
+	if key := soAPIKeyFor(bakedBase("Evren System One")); key != "" {
+		t.Fatalf("trailing-slash clone leaked env secret %q", key)
+	}
+	dir, err := stateDir()
+	prv_must(t, err, "state dir")
+	prv_must(t, os.MkdirAll(dir, 0700), "mkdir state dir")
+	prv_must(t, os.WriteFile(filepath.Join(dir, "combo.txt"), []byte("Flide Local\tmodel-flide\n"), 0600), "write combo")
+	for _, c := range soPool() {
+		if c.Key == "sk-unrelated-secret" {
+			t.Fatalf("enforcing pool carried unrelated env secret for %+v", c)
+		}
+	}
+	_ = home
 }
 
 // isLoopback must say no to every look-alike and yes to real loopback only.

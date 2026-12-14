@@ -418,6 +418,10 @@ func rotateReceiptStore(path string, baseSeq int, baseHead []byte) error {
 	if err != nil {
 		return err
 	}
+	if st, err := af.Stat(); err != nil || !st.Mode().IsRegular() {
+		af.Close()
+		return errReceiptUnsafeFile
+	}
 	if _, err := af.Write(raw); err != nil {
 		af.Close()
 		return err
@@ -466,6 +470,9 @@ func (v *receiptVerifier) addLine(line []byte) bool {
 		if err := json.Unmarshal(line, &seg); err != nil || seg.BaseSeq <= 0 || !validReceiptDigest(seg.BaseHead) {
 			return false
 		}
+		if body, err := canonicalJSON(seg); err != nil || !bytes.Equal(line, body) {
+			return false
+		}
 		hb, err := hex.DecodeString(seg.BaseHead)
 		if err != nil {
 			return false
@@ -488,7 +495,7 @@ func (v *receiptVerifier) addLine(line []byte) bool {
 		v.frames[r.FrameID] = true
 	}
 	body, err := canonicalJSON(r)
-	if err != nil {
+	if err != nil || !bytes.Equal(line, body) {
 		return false
 	}
 	sum := chainHash(v.prev, body)
@@ -506,7 +513,7 @@ func (v *receiptVerifier) finish(populated bool) *receiptChain {
 	if v.lines == 0 && !v.hasHeader {
 		return nil
 	}
-	if populated && !verifyReceiptSidecar(v.digests, v.total) {
+	if populated && !verifyReceiptSidecar(v.digests, v.total, v.hasHeader) {
 		return nil
 	}
 	return &receiptChain{head: v.prev, seq: v.baseSeq + v.lines, frames: v.frames}
@@ -515,8 +522,9 @@ func (v *receiptVerifier) finish(populated bool) *receiptChain {
 // verifyReceiptSidecar checks the durable head. A torn sidecar is a crash
 // artifact and is repaired; a different complete digest is a rollback unless
 // it is exactly one verified record behind. A missing sidecar is repaired only
-// for a one-record chain, the only window where no sidecar write was due.
-func verifyReceiptSidecar(digests [][]byte, total int) bool {
+// for a one-record chain without a segment header, the only window where no
+// sidecar write was due.
+func verifyReceiptSidecar(digests [][]byte, total int, hasHeader bool) bool {
 	if len(digests) == 0 {
 		return false
 	}
@@ -527,7 +535,7 @@ func verifyReceiptSidecar(digests [][]byte, total int) bool {
 	prev := digests[len(digests)-1]
 	recorded, err := os.ReadFile(hp)
 	if err != nil {
-		if !os.IsNotExist(err) || total > 2 {
+		if !os.IsNotExist(err) || total > 1 || hasHeader {
 			return false
 		}
 		return writeReceiptHead(hp, receiptHeadSum(prev)) == nil

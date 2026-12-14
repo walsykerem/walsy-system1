@@ -207,7 +207,7 @@ func checkDstComboFailover(t *testing.T) {
 	defer badBody.Close()
 	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"answers":{"gate":{}}}`))
+		_, _ = w.Write([]byte(`{"answers":{"probe":{"type":"choice","choice":"yes","confidence":0.9}}}`))
 	}))
 	defer good.Close()
 

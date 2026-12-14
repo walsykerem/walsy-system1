@@ -1258,6 +1258,72 @@ func TestGapStateWriteStateFileRefusesForeignPaths(t *testing.T) {
 }
 
 // Untrusted prompt delimiters must be neutralized before the state is sent.
+func TestGapPromptNameDelimiterTokensRejected(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, name := range []string{"<|system|>", "[INST]", "<<SYS>>"} {
+		if err := addPrompt(name, "body"); err == nil {
+			t.Fatalf("delimiter prompt name %q accepted", name)
+		}
+	}
+	if err := addPrompt("safe", "body"); err != nil {
+		t.Fatalf("safe prompt name rejected: %v", err)
+	}
+	if got := loadPrompts(); len(got) != 1 || got[0].Name != "safe" {
+		t.Fatalf("unexpected prompts after rejected names: %+v", got)
+	}
+}
+
+func TestGapSavePromptsRefusesUnreadableFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path, err := promptsPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("precious operator text"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := savePrompts([]Prompt{{Name: "new", Text: "text"}}); err != nil {
+		t.Fatalf("savePrompts over unreadable file: %v", err)
+	}
+	got, err := os.ReadFile(path + ".corrupt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "precious operator text" {
+		t.Fatalf("unreadable prompts backup lost: %q", got)
+	}
+}
+
+func TestGapSavePromptsRefusesUnreadableMode(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path, err := promptsPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`[{"name":"keep","text":"precious"}]`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := savePrompts([]Prompt{{Name: "new", Text: "text"}}); err == nil {
+		t.Fatalf("savePrompts accepted unreadable 0644 file")
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "precious") {
+		t.Fatalf("unreadable prompts overwritten: %q", got)
+	}
+}
+
 func TestGapStateEscapePromptDelimiters(t *testing.T) {
 	in := "keep [INST] then <|system|> and <<tool>> plus [/INST] end"
 	want := "keep [DELIMITER] then [DELIMITER] and [DELIMITER] plus [DELIMITER] end"

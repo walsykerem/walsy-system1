@@ -225,7 +225,11 @@ func (b *routerBreaker) latencyMedian() time.Duration {
 		return 0
 	}
 	sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
-	return samples[len(samples)/2]
+	mid := len(samples) / 2
+	if len(samples)%2 == 1 {
+		return samples[mid]
+	}
+	return samples[mid-1] + (samples[mid]-samples[mid-1])/2
 }
 
 // routerEvictLocked drops the oldest breaker not holding a probe lease.

@@ -896,6 +896,10 @@ func (s *d1Stub) handler(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(s.status)
 		return
 	}
+	if strings.Contains(string(b), `"probe"`) {
+		_, _ = fmt.Fprintf(w, `{"answers":{"probe":{"type":"choice","choice":"yes","confidence":%v}}}`, s.conf)
+		return
+	}
 	_, _ = fmt.Fprintf(w, `{"answers":{"gate":{"type":"choice","choice":%q,"confidence":%v}}}`, s.choice, s.conf)
 }
 

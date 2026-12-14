@@ -394,7 +394,7 @@ func TestCmbSOBodyValidation(t *testing.T) {
 		body string
 		live bool
 	}{
-		{"answers", `{"answers":{"gate":{"choice":"go","confidence":0.9}}}`, true},
+		{"answers", `{"answers":{"probe":{"type":"choice","choice":"yes","confidence":0.9}}}`, true},
 		{"no-answers", `{"ok":true}`, false},
 		{"empty-answers", `{"answers":{}}`, false},
 		{"empty-body", ``, false},
@@ -584,7 +584,7 @@ func TestCmbPruneVanishedModels(t *testing.T) {
 // past the cap is refused for its size, not reported as a malformed response.
 func TestCmbSOBodySizeCap(t *testing.T) {
 	soBody := func(pad int) string {
-		return `{"answers":{"gate":{"choice":"go","confidence":0.9}},"trace":"` + strings.Repeat("a", pad) + `"}`
+		return `{"answers":{"probe":{"type":"choice","choice":"yes","confidence":0.9}},"session_id":"` + strings.Repeat("a", pad) + `"}`
 	}
 	cases := []struct {
 		name   string
