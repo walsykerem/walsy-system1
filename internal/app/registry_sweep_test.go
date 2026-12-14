@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/registry_sweep_test.go

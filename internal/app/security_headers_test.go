@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/security_headers_test.go

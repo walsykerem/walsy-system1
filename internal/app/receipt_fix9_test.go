@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/receipt_fix9_test.go

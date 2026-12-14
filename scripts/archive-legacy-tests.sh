@@ -7,16 +7,6 @@ tag='//go:build archive'
 
 # These files define helpers used by untagged tests. Keep them in the default build.
 keep_default=(
-  sim_f1_f2_test.go
-  sim_f5_f6_test.go
-  sim_fa1_fa2_test.go
-  sim_fa7_fa8_test.go
-  sim_fa9_fa10_test.go
-  sim_ff1_yc5_test.go
-  sim_gap_pool_test.go
-  sim_m2_m3_test.go
-  sim_q1_q2_test.go
-  sim_receipt_rotation_test.go
   sim_write_failed_teardown_test.go
 )
 

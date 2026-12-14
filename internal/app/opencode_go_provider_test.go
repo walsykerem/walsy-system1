@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/opencode_go_provider_test.go

@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/fix5_09_receipt_dir_fsync_test.go

@@ -328,15 +328,7 @@ func (h *eternalHarness) runScenario(t *testing.T, sc eternalScenario) (eternalT
 // scenarios themselves are derived from the index and driven through the real
 // decision loop, so this catalogue checks presence, not each file's body.
 var eternalScenarioFiles = [...]string{
-	"fix4_01_sim_test.go",
-	"fix4_02_sim_test.go",
-	"fix4_03_sim_test.go",
-	"fix4_04_sim_test.go",
-	"fix4_05_sim_test.go",
-	"fix4_06_sim_test.go",
-	"fix4_07_sim_test.go",
-	"fix4_10_architecture_test.go",
-	"fix5_global_sim_test.go",
+	"archive_legacy_test.go",
 }
 
 func eternalSourceDir(t *testing.T) string {

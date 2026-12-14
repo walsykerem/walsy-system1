@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/fix5_05_test.go

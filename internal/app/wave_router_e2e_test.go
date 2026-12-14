@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/wave_router_e2e_test.go

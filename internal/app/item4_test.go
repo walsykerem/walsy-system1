@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/item4_test.go

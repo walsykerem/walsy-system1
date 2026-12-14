@@ -5,9 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -487,5 +491,493 @@ func TestPrvRemoveRegistryEntryUnsticks(t *testing.T) {
 	prv_must(t, err, "read after remove")
 	if strings.Contains(string(data), "Drop") || !strings.Contains(string(data), "Keep") {
 		t.Fatalf("remove left wrong lines: %q", data)
+	}
+}
+
+// c2StubSO is a real loopback System One endpoint. It records every POST so the
+// "exactly one POST per decision" claim is checked on the wire, not inferred.
+type c2StubSO struct {
+	url string
+	mu  sync.Mutex
+	n   int
+	got []string
+}
+
+func (s *c2StubSO) handler(w http.ResponseWriter, r *http.Request) {
+	b, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	s.mu.Lock()
+	s.n++
+	s.got = append(s.got, string(b))
+	s.mu.Unlock()
+	_, _ = fmt.Fprint(w, `{"answers":{"gate":{"type":"choice","choice":"inside","confidence":0.95}}}`)
+}
+
+func (s *c2StubSO) posts() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.n
+}
+
+func (s *c2StubSO) bodies() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return strings.Join(s.got, "\n")
+}
+
+// c2ServeSO starts the stub. It is not pinned as soEndpoint: the dashboard-added
+// provider must be the pool entry the decision reaches, with the default
+// soEndpoint kept intact so soPool reads the combo.
+func c2ServeSO(t *testing.T) *c2StubSO {
+	t.Helper()
+	s := &c2StubSO{}
+	srv := httptest.NewServer(http.HandlerFunc(s.handler))
+	s.url = srv.URL
+	t.Cleanup(srv.Close)
+	return s
+}
+
+// c2Hermetic pins HOME and every SO/router knob before any router state is read.
+func c2Hermetic(t *testing.T) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("WALSY_SO_MODE", soModeAdvisory)
+	t.Setenv("EVREN_API_KEY", "c2pr-proof-key")
+	t.Setenv("WALSY_SO_ENDPOINT", "")
+	t.Setenv("WALSY_ROUTER_RETRY_BUDGET", "20")
+	routerReset()
+}
+
+// c2RealClient refuses redirects so the dashboard's 303 is inspected, not
+// followed.
+func c2RealClient() *http.Client {
+	return &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+}
+
+// c2PostForm submits a real same-origin form POST, the way the rendered page
+// does.
+func c2PostForm(t *testing.T, client *http.Client, target, origin string, form url.Values) (*http.Response, string) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, target, strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", origin)
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp, string(b)
+}
+
+// c2Get reads one dashboard page over real HTTP.
+func c2Get(t *testing.T, client *http.Client, target string) (int, string) {
+	t.Helper()
+	resp, err := client.Get(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+func c2RegistryRow(t *testing.T, name string) (provider, bool) {
+	t.Helper()
+	reg, err := loadRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range reg {
+		if p.Name == name {
+			return p, true
+		}
+	}
+	return provider{}, false
+}
+
+// TestC2PRAddProviderButtonRoutesDecision drives the rendered + ADD PROVIDER
+// control over real HTTP, proves the row persisted and is listed, then proves
+// the same row is the base the next decision actually POSTs to exactly once.
+func TestC2PRAddProviderButtonRoutesDecision(t *testing.T) {
+	c2Hermetic(t)
+	stub := c2ServeSO(t)
+	oldEndpoint := soEndpoint
+	t.Cleanup(func() { soEndpoint = oldEndpoint })
+
+	srv, host := dashboardTestServer(t)
+	client := c2RealClient()
+	origin := "http://" + host
+
+	// The home document must render the control this test drives.
+	status, home := c2Get(t, client, srv.URL+"/")
+	if status != http.StatusOK {
+		t.Fatalf("GET / = %d, want 200", status)
+	}
+	for _, want := range []string{`action="/ui/providers"`, "ADD PROVIDER", `name="keyEnv"`} {
+		if !strings.Contains(home, want) {
+			t.Fatalf("home document missing add-provider control %q", want)
+		}
+	}
+
+	const name = "C2PR Local Judge"
+	base := stub.url + "/v1/systemone"
+	resp, _ := c2PostForm(t, client, srv.URL+"/ui/providers", origin, url.Values{
+		"name":   {name},
+		"base":   {base},
+		"keyEnv": {"C2PR_KEY"},
+	})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("real POST /ui/providers = %d, want 303", resp.StatusCode)
+	}
+	if loc := resp.Header.Get("Location"); loc != "/?msg=PROVIDER+SAVED" {
+		t.Fatalf("add-provider redirect = %q, want saved toast", loc)
+	}
+
+	row, ok := c2RegistryRow(t, name)
+	if !ok {
+		t.Fatal("added provider missing from the reloaded registry")
+	}
+	if row.Base != base || row.KeyEnv != "C2PR_KEY" {
+		t.Fatalf("persisted row = %+v, want base %q keyEnv C2PR_KEY", row, base)
+	}
+
+	// The row is listed and its sheet link resolves through the dashboard mux.
+	status, home = c2Get(t, client, srv.URL+"/")
+	if status != http.StatusOK || !strings.Contains(home, name) {
+		t.Fatalf("home after save: status %d, lists provider %v", status, strings.Contains(home, name))
+	}
+	status, sheet := c2Get(t, client, srv.URL+"/ui/providers/sheet?name="+url.QueryEscape(name))
+	if status != http.StatusOK || !strings.Contains(sheet, base) {
+		t.Fatalf("provider sheet: status %d, shows base %v", status, strings.Contains(sheet, base))
+	}
+
+	// A model and a combo step are what link a registry row into the SO pool.
+	if resp, _ := c2PostForm(t, client, srv.URL+"/ui/providers/models", origin, url.Values{
+		"name": {name}, "action": {"add"}, "model": {"c2/clef"},
+	}); resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("add model = %d, want 303", resp.StatusCode)
+	}
+	if resp, _ := c2PostForm(t, client, srv.URL+"/ui/combo/add", origin, url.Values{
+		"provider": {name}, "model": {"c2/clef"},
+	}); resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("add combo step = %d, want 303", resp.StatusCode)
+	}
+
+	// Only the default endpoint grows soPool from the combo.
+	soEndpoint = soEndpointDefaultBase
+	pooled := false
+	for _, c := range soPool() {
+		if c.Name == name {
+			pooled = true
+			if c.Base != base {
+				t.Fatalf("pool candidate base = %q, want the dashboard row %q", c.Base, base)
+			}
+		}
+	}
+	if !pooled {
+		t.Fatalf("dashboard-added provider is not in the decision pool: %+v", soPool())
+	}
+
+	// One decision, through the real hub; the pool's first candidate is this row.
+	out := toolsDecide("intake.scope", "c2pr dashboard added provider must judge this state", "before-model", false)
+	if !strings.Contains(out, `"label":"inside"`) || !strings.Contains(out, `"admitted":true`) {
+		t.Fatalf("toolsDecide reply = %s, want admitted inside", out)
+	}
+	if got := stub.posts(); got != 1 {
+		t.Fatalf("decision made %d SO POSTs, want exactly 1", got)
+	}
+	if !strings.Contains(stub.bodies(), "dashboard added provider must judge") {
+		t.Fatalf("SO wire body missing the decision state: %q", stub.bodies())
+	}
+}
+
+// TestC2PRFullRegistryLinksRenderSheets walks every provider the dashboard
+// serves, proves its base passes the outbound boundary, its /systemone rows are
+// the wire path the decision hub uses, and both its home entry and sheet link
+// resolve. A base or link that drifts away from the rest is caught here.
+func TestC2PRFullRegistryLinksRenderSheets(t *testing.T) {
+	c2Hermetic(t)
+	h := NewDashboardHandler()
+
+	view, err := providerView()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Providers) != len(bakedProviders) {
+		t.Fatalf("fresh HOME lists %d providers, want the %d baked ones", len(view.Providers), len(bakedProviders))
+	}
+
+	home := httptest.NewRecorder()
+	h.ServeHTTP(home, dashRequest(http.MethodGet, "/", nil))
+	if home.Code != http.StatusOK {
+		t.Fatalf("GET / = %d, want 200", home.Code)
+	}
+	homeBody := home.Body.String()
+
+	seen := make(map[string]bool, len(view.Providers))
+	for _, p := range view.Providers {
+		if p.Name == "" {
+			t.Fatal("registry row with an empty name")
+		}
+		if seen[p.Name] {
+			t.Fatalf("registry name %q listed twice", p.Name)
+		}
+		seen[p.Name] = true
+
+		if reason := SOEndpointRejectReason(p.Base); reason != "" {
+			t.Fatalf("%s base %q rejected: %s", p.Name, p.Base, reason)
+		}
+		if strings.HasSuffix(p.Base, "/v1/systemone") && !isSOEndpoint(p.Base) {
+			t.Fatalf("%s base %q is not the SO decision wire path", p.Name, p.Base)
+		}
+		if !strings.Contains(homeBody, p.Name) {
+			t.Fatalf("%s missing from the home provider list", p.Name)
+		}
+
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, dashRequest(http.MethodGet, "/ui/providers/sheet?name="+url.QueryEscape(p.Name), nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s sheet link = %d, want 200", p.Name, rec.Code)
+		}
+		body := rec.Body.String()
+		if !strings.Contains(body, p.Name) || !strings.Contains(body, `action="/ui/providers/endpoint"`) {
+			t.Fatalf("%s sheet did not render its own config form", p.Name)
+		}
+	}
+}
+
+// F2: Flide onboarding stays loopback-only and needs no secret or new client.
+func TestFlideLocalLoopbackOnboarding(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("WALSY_SO_MODE", "advisory")
+
+	var flide provider
+	for _, p := range bakedProviders {
+		if p.Name == "Flide Local" {
+			flide = p
+			break
+		}
+	}
+	if flide.Name == "" {
+		t.Fatal("Flide Local baked slot missing")
+	}
+	if !isLoopbackBase(flide.Base) {
+		t.Fatalf("Flide baked base is not loopback: %q", flide.Base)
+	}
+	if flide.KeyEnv != "" {
+		t.Fatalf("Flide baked slot requires a key env: %q", flide.KeyEnv)
+	}
+
+	reg, err := loadRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, p := range reg {
+		if p.Name == flide.Name {
+			found = true
+			if p.Base != flide.Base {
+				t.Fatalf("loaded Flide base = %q, want %q", p.Base, flide.Base)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("Flide Local absent from registry loaded from temp HOME")
+	}
+
+	dir, err := stateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "combo.txt"), []byte("Flide Local\tjev-latest\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	steps, err := loadCombo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(steps) != 1 || steps[0].Provider != "Flide Local" || steps[0].Model != "jev-latest" {
+		t.Fatalf("combo steps = %+v, want Flide Local/jev-latest", steps)
+	}
+	if !bakedProviderBase(flide.Base) {
+		t.Fatalf("Flide base is not baked-equivalent for enforcing: %q", flide.Base)
+	}
+
+	t.Setenv("WALSY_SO_MODE", "enforcing")
+	customPort := provider{Name: flide.Name, Base: "http://127.0.0.1:9123/v1/systemone", KeyEnv: "API_KEY"}
+	if soProviderOverrideDeniedLine(customPort) {
+		t.Fatal("loopback Flide port change denied in enforcing")
+	}
+	remote := provider{Name: flide.Name, Base: "https://flide.example/v1/systemone", KeyEnv: "API_KEY"}
+	if !soProviderOverrideDeniedLine(remote) {
+		t.Fatal("remote Flide override allowed in enforcing")
+	}
+	if baseRejectReason("http://flide.example/v1/systemone") == "" {
+		t.Fatal("non-loopback plaintext Flide base accepted")
+	}
+	for _, p := range bakedProviders {
+		if p.Name == flide.Name && !isLoopbackBase(p.Base) {
+			t.Fatalf("non-loopback Flide baked: %q", p.Base)
+		}
+	}
+}
+
+// F2: a local Flide port change must still be usable when SO mode is enforcing.
+func TestSOPoolEnforcingAcceptsLoopbackPortChange(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("WALSY_SO_MODE", "enforcing")
+	orig := soEndpoint
+	soEndpoint = soEndpointDefaultBase
+	t.Cleanup(func() { soEndpoint = orig })
+
+	custom := "http://127.0.0.1:9123/v1/systemone"
+	if err := writeRegistryLines([]provider{{
+		Name: "Flide Local", Base: custom, KeyEnv: "FLIDE_API_KEY",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := stateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "combo.txt"),
+		[]byte("Flide Local\tjev-latest\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	found := false
+	for _, c := range soPool() {
+		if c.Name != "Flide Local" {
+			continue
+		}
+		found = true
+		if c.Base != custom || c.Key != "" {
+			t.Fatalf("enforcing Flide candidate = %+v, want keyless %s", c, custom)
+		}
+	}
+	if !found {
+		t.Fatal("enforcing mode dropped the loopback Flide port change")
+	}
+}
+
+// OpenCode Go is a first-class baked slot: documented Go System One endpoint,
+// standard OpenCode key env name, no key claimed until the operator adds one.
+func TestOpenCodeGoProviderBakedAndKeyless(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	view, err := providerView()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found *dashboardProvider
+	for i := range view.Providers {
+		if view.Providers[i].Name == "OpenCode Go" {
+			found = &view.Providers[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatal("OpenCode Go missing from provider list")
+	}
+	if found.Base != "https://opencode.ai/inference/go/systemone/v1/systemone" {
+		t.Fatalf("base = %q", found.Base)
+	}
+	if found.KeyEnv != "OPENCODE_API_KEY" {
+		t.Fatalf("key_env = %q", found.KeyEnv)
+	}
+	if !found.Baked {
+		t.Fatal("OpenCode Go must be a built-in provider")
+	}
+	if found.KeySet {
+		t.Fatal("OpenCode Go must not report a key before one is saved")
+	}
+	if !validProviderBase(found.Base) {
+		t.Fatal("documented Go endpoint rejected by base validation")
+	}
+	// The Go decision model id is bare; opencode-go/ is the OpenCode client
+	// prefix, not the model id sent in the System One body.
+	if !validModel("jev-1.14") {
+		t.Fatal("Go decision model id rejected")
+	}
+	if err := saveModels(map[string][]string{"OpenCode Go": {"jev-1.14"}}); err != nil {
+		t.Fatal(err)
+	}
+	view, err = providerView()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range view.Providers {
+		if p.Name == "OpenCode Go" {
+			if len(p.Models) != 1 || p.Models[0] != "jev-1.14" {
+				t.Fatalf("models = %v, want [jev-1.14]", p.Models)
+			}
+			return
+		}
+	}
+	t.Fatal("OpenCode Go disappeared after saving its model")
+}
+
+// UI and JSON add-provider paths must land in the same backend registry and
+// show up in the provider list with keyless status; a bad base is refused.
+func TestAddProviderFlowUIToAPI(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	h := NewDashboardHandler()
+
+	bad := postFormTest(t, h, "/ui/providers", addProviderForm(
+		"E2E ADD", "http://remote.example.com/v1", "E2E_KEY"))
+	if bad.Code != http.StatusOK || !strings.Contains(bad.Body.String(), "PROVIDER SAVE FAILED: BASE REJECTED") {
+		t.Fatalf("invalid base: status = %d body = %q", bad.Code, bad.Body.String())
+	}
+
+	good := postFormTest(t, h, "/ui/providers", addProviderForm(
+		"E2E ADD", "https://api.example.com/v1", "E2E_KEY"))
+	if good.Code != http.StatusSeeOther || !strings.Contains(good.Header().Get("Location"), "msg=PROVIDER+SAVED") {
+		t.Fatalf("valid save: status = %d location = %q", good.Code, good.Header().Get("Location"))
+	}
+
+	body, err := json.Marshal(saveProviderRequest{Name: "E2E JSON", Base: "https://api.example.com/v2", KeyEnv: "E2E_JSON_KEY"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := dashRequest(http.MethodPost, "/api/providers", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	jsonRec := httptest.NewRecorder()
+	h.ServeHTTP(jsonRec, req)
+	if jsonRec.Code != http.StatusOK || !strings.Contains(jsonRec.Body.String(), `"ok":true`) {
+		t.Fatalf("json save: status = %d body = %q", jsonRec.Code, jsonRec.Body.String())
+	}
+
+	list := httptest.NewRecorder()
+	h.ServeHTTP(list, dashRequest(http.MethodGet, "/api/providers", nil))
+	if list.Code != http.StatusOK {
+		t.Fatalf("provider list: status = %d", list.Code)
+	}
+	var out providersResponse
+	if err := json.Unmarshal(list.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]struct{ base, keyEnv string }{
+		"E2E ADD":  {"https://api.example.com/v1", "E2E_KEY"},
+		"E2E JSON": {"https://api.example.com/v2", "E2E_JSON_KEY"},
+	}
+	for name, fields := range want {
+		found := false
+		for _, p := range out.Providers {
+			if p.Name != name {
+				continue
+			}
+			found = true
+			if p.Base != fields.base || p.KeyEnv != fields.keyEnv || p.KeySet || p.Baked {
+				t.Fatalf("%s = %+v", name, p)
+			}
+		}
+		if !found {
+			t.Fatalf("provider list missing %s", name)
+		}
 	}
 }

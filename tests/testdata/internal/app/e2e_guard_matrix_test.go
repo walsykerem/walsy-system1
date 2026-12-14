@@ -11,6 +11,7 @@ package app
 // printed anywhere, and each refusal's steer text is asserted free of them.
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -874,5 +875,231 @@ func TestGrdRefusedDecisionDoesNotPrimeGuard(t *testing.T) {
 	wire, blocked = d.enforcingGate(capped(2, "write_file", `{"path":`+grdJSON(p)+`,"content":"ok"}`))
 	if !blocked || !strings.Contains(string(wire), "never touched") {
 		t.Fatalf("refused decision primed the write guard: blocked=%v wire=%s", blocked, wire)
+	}
+}
+
+func TestAmbiguousWriteArgs(t *testing.T) {
+	cases := []struct {
+		name string
+		args string
+		want bool
+	}{
+		{"single-body-single-path", `{"path":"a.txt","content":"x"}`, false},
+		{"duplicate-body", `{"path":"a.txt","content":"x","newContent":"y"}`, true},
+		{"multiple-paths", `{"path":"a.txt","target":"b.txt","content":"x"}`, true},
+		{"duplicate-path-spelling", `{"path":"a.txt","file_path":"a.txt","content":"x"}`, false},
+		{"no-body", `{"path":"a.txt","target":"b.txt"}`, false},
+		{"known-body-aliases", `{"path":"a.txt","new_string":"x"}`, false},
+		{"known-body-alias-contents", `{"path":"a.txt","contents":"x"}`, false},
+		{"unknown-string-metadata", `{"path":"a.txt","content":"x","label":"note"}`, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ambiguousWriteArgs(json.RawMessage(tc.args)); got != tc.want {
+				t.Fatalf("ambiguousWriteArgs(%s) = %v, want %v", tc.args, got, tc.want)
+			}
+		})
+	}
+}
+
+// Every credential assignment on an added line is scanned: an env ref or
+// placeholder in the first assignment must not mask a literal in a later one.
+func TestDiffSecretKindAllAssignments(t *testing.T) {
+	refuse := []string{
+		`cookie='literal123456'; password='literal654321'`,
+		`cookie=${SESSION}; password='literal123456'`,
+		`password='literal123456'; api_key=${KEY}`,
+		`Cookie: ${SESSION}; Set-Cookie: token=literal123456`,
+	}
+	for _, line := range refuse {
+		if kind := diffSecretKind(line); kind == "" {
+			t.Errorf("line with a literal assignment: no refusal")
+		}
+	}
+
+	pass := []string{
+		`cookie=${SESSION}; password=${DB_PASSWORD}`,
+		`password="placeholder"; api_key="your"`,
+	}
+	for _, line := range pass {
+		if kind := diffSecretKind(line); kind != "" {
+			t.Errorf("all-reference line: got refusal %q", kind)
+		}
+	}
+}
+
+func TestR16CommandWriteTargets(t *testing.T) {
+	root := t.TempDir()
+	readPath := filepath.Join(root, "read.txt")
+	unreadPath := filepath.Join(root, "unread.txt")
+	if err := os.WriteFile(readPath, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	guard := newWriteGuard()
+	if reason, writes := guard.check("read_file", r16Args(t, map[string]any{"path": readPath})); writes || reason != "" {
+		t.Fatalf("read priming: reason=%q writes=%v", reason, writes)
+	}
+	cases := []struct {
+		name    string
+		tool    string
+		args    map[string]any
+		blocked bool
+	}{
+		{
+			name:    "array_redirect",
+			tool:    "run_command",
+			args:    map[string]any{"command": []any{"python3", "-c", "print('x')", ">", unreadPath}},
+			blocked: true,
+		},
+		{
+			name:    "python_inline_write",
+			tool:    "run_command",
+			args:    map[string]any{"command": "printf ok > " + readPath + "; python3 -c 'open(\"" + unreadPath + "\",\"w\").write(\"PWNED\")'"},
+			blocked: true,
+		},
+		{
+			name:    "python_inline_array_write",
+			tool:    "run_command",
+			args:    map[string]any{"command": []any{"sh", "-c", "printf ok > " + readPath + "; python3 -c 'open(\"" + unreadPath + "\",\"w\").write(\"PWNED\")'"}},
+			blocked: true,
+		},
+		{
+			name:    "nested_shell_redirect",
+			tool:    "run_command",
+			args:    map[string]any{"command": "sh -c 'printf x > \"" + unreadPath + "\"'"},
+			blocked: true,
+		},
+		{
+			name:    "target_flag",
+			tool:    "run_command",
+			args:    map[string]any{"command": `cp -t ` + unreadPath + ` ` + readPath},
+			blocked: true,
+		},
+		{
+			name: "readonly_tool_metadata",
+			tool: "git_status",
+			args: map[string]any{"path": unreadPath, "label": "x"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reason, writes := guard.check(tc.tool, r16Args(t, tc.args))
+			if tc.blocked && (!writes || reason == "") {
+				t.Fatalf("expected blocked write, got reason=%q writes=%v", reason, writes)
+			}
+			if !tc.blocked && (writes || reason != "") {
+				t.Fatalf("expected no write, got reason=%q writes=%v", reason, writes)
+			}
+		})
+	}
+}
+
+func r16Args(t *testing.T, v map[string]any) json.RawMessage {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// a2wg_cmdArgs is the argument object a shell tool carries.
+func a2wg_cmdArgs(cmd string) json.RawMessage {
+	b, _ := json.Marshal(map[string]any{"command": cmd})
+	return b
+}
+
+// TestA2WGCompressionTargets drives compressionTargets through shellWriteTargets
+// and writeGuard.check, the real command path the guard uses. A compressor
+// operand is a write; a read-only mode writes no file.
+func TestA2WGCompressionTargets(t *testing.T) {
+	for _, tc := range []struct {
+		cmd, want string
+	}{
+		{"gzip /tmp/a2wg.txt", "/tmp/a2wg.txt"},
+		{"gunzip /tmp/a2wg.gz", "/tmp/a2wg.gz"},
+		{"xz -k /tmp/a2wg.tar", "/tmp/a2wg.tar"},
+		{"gzip -c /tmp/a2wg.txt", ""},
+		{"gzip --list /tmp/a2wg.txt", ""},
+		{"gzip -t /tmp/a2wg.gz", ""},
+		// A mode outside the read-only set reaches the operand loop, where a
+		// leading-dash word is skipped instead of named as a write.
+		{"gzip --best /tmp/a2wg.txt", "/tmp/a2wg.txt"},
+	} {
+		targets, ok := shellWriteTargets(tc.cmd)
+		if !ok {
+			t.Fatalf("shellWriteTargets(%q) ok=false, want true", tc.cmd)
+		}
+		if got := strings.Join(targets, "|"); got != tc.want {
+			t.Fatalf("shellWriteTargets(%q)=%q, want %q", tc.cmd, got, tc.want)
+		}
+	}
+
+	g := newWriteGuard()
+	if reason, blocked := g.check("run_command", a2wg_cmdArgs("gzip /tmp/a2wg.txt")); !blocked ||
+		!strings.Contains(reason, "never touched") {
+		t.Fatalf("gzip write blocked=%v reason=%q, want unread-write refusal", blocked, reason)
+	}
+	gl := newWriteGuard()
+	if _, blocked := gl.check("read_file", json.RawMessage(`{"path":"/tmp/a2wg.txt"}`)); blocked {
+		t.Fatal("read_file must license the path, not block")
+	}
+	if reason, blocked := gl.check("run_command", a2wg_cmdArgs("gzip /tmp/a2wg.txt")); blocked {
+		t.Fatalf("gzip after read blocked=%v reason=%q, want admit", blocked, reason)
+	}
+	if reason, blocked := gl.check("run_command", a2wg_cmdArgs("gzip -c /tmp/a2wg.txt")); blocked {
+		t.Fatalf("gzip -c (stdout) blocked=%v reason=%q, want admit", blocked, reason)
+	}
+}
+
+// TestA2WGFailClosedXargs drives failClosed through commandWriteTargets and
+// writeGuard.check: a command whose destination cannot be named statically is a
+// write with no readable path, so it is refused.
+func TestA2WGFailClosedXargs(t *testing.T) {
+	if targets, ok := shellWriteTargets("xargs -0 rm -f"); ok || targets != nil {
+		t.Fatalf("shellWriteTargets(xargs)=(%q,%v), want fail-closed (nil,false)", targets, ok)
+	}
+	const want = "write with no readable path: name the target path, or state why the path cannot be read"
+	g := newWriteGuard()
+	if reason, blocked := g.check("run_command", a2wg_cmdArgs("xargs -0 rm -f")); !blocked || reason != want {
+		t.Fatalf("xargs guard blocked=%v reason=%q, want true/%q", blocked, reason, want)
+	}
+	// Negative control: a command outside the registry that writes nothing is
+	// not a write, so it stays admitted.
+	c := newWriteGuard()
+	if reason, blocked := c.check("run_command", a2wg_cmdArgs("echo hello")); blocked {
+		t.Fatalf("echo guard blocked=%v reason=%q, want admit", blocked, reason)
+	}
+}
+
+// TestA2WGRouterBudgetCap drives routerBudgetCap through its only caller,
+// enforcingGate. The first gated tools/call spends the session's single token;
+// the next, with a different state so the decision cache misses, is refused and
+// the refusal names the configured max, not zero.
+func TestA2WGRouterBudgetCap(t *testing.T) {
+	d, _ := w28_env(t, w28_answer(0.95), 0)
+	t.Cleanup(routerReset) // runs after t.Setenv restores the env, so no budget leaks into the next test
+	t.Setenv("WALSY_SO_MODE", soModeEnforcing)
+	t.Setenv("WALSY_ROUTER_RETRY_BUDGET", "1")
+	routerReset()
+
+	frame := func(id int, state string) []byte {
+		s, _ := json.Marshal(state)
+		return []byte(`{"jsonrpc":"2.0","id":` + strconv.Itoa(id) +
+			`,"method":"tools/call","params":{"state":` + string(s) +
+			`,"name":"read_file","arguments":{"path":"/tmp/a2wg.txt"},` + w28_caps + `}}`)
+	}
+	if out, blocked := d.enforcingGate(frame(1, "a2wg budget first")); blocked {
+		t.Fatalf("first gated call blocked=%v out=%s, want admit", blocked, out)
+	}
+	if left := routerBudgetLeft(); left != 0 {
+		t.Fatalf("budget after first call=%d, want 0", left)
+	}
+	out, blocked := d.enforcingGate(frame(2, "a2wg budget second"))
+	if !blocked {
+		t.Fatal("second gated call blocked=false, want a budget refusal")
+	}
+	if !strings.Contains(string(out), "router tool budget spent (1 calls for this session)") {
+		t.Fatalf("refusal=%s, want the configured max 1", out)
 	}
 }

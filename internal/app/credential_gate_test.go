@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/credential_gate_test.go

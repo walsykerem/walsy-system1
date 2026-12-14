@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/fix5_01_injection_wire_test.go

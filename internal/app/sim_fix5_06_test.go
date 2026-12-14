@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/sim_fix5_06_test.go

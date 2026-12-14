@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/item_select_test.go

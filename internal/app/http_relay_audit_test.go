@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/http_relay_audit_test.go

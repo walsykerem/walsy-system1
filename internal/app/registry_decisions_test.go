@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/registry_decisions_test.go

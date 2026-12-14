@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/pe1_soendpoint_reject_test.go

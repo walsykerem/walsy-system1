@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/sim_receipt_rotation_test.go

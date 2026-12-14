@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/decision_bridge_fix_test.go

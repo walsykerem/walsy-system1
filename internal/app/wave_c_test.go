@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/wave_c_test.go

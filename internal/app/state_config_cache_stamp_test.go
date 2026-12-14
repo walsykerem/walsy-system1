@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/state_config_cache_stamp_test.go
