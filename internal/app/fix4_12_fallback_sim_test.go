@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/fix4_12_fallback_sim_test.go

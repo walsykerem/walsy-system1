@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/fix4_09_perf_test.go

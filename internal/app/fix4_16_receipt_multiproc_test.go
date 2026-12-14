@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/fix4_16_receipt_multiproc_test.go

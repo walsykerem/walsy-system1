@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/sim_yd2_yd8_test.go

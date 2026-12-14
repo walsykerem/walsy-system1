@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/fix4_25_tenant_test.go

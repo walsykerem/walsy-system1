@@ -24,9 +24,9 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 | Durum ve güvenlik | 7 dosya | 0700/0600 state, anahtar redaction, receipt zinciri, upgrade | 5/5 |
 | Dashboard ve UI | 5 dosya | Web UI, süreç başlatma, tek sahiplik claim dosyası | 4/5 |
 | Doğrulama araçları | 5 CLI, 14 CI workflow, 24 finalgate claim | Digest pinleme, transcript, sürüm kapıları | 5/5 disiplin, 3/5 maliyet |
-| Testler | 268 dosya, 59.703 satır | 1064 test fonksiyonu, 924 app testi | 4/5 kapsam, 2/5 bakım |
+| Testler | 190 dosya, 44.841 satır | 902 test fonksiyonu, 757 app testi | 4/5 kapsam, 2/5 bakım |
 
-Üretim kodu 20.511 satır. Test kodu 59.703 satır. Oran 2.9 test satırı karşılığı 1 üretim satırı.
+Üretim kodu 20.511 satır. Test kodu 44.841 satır. Oran 2.2 test satırı karşılığı 1 üretim satırı.
 
 ## Güçlü yönler
 
@@ -40,7 +40,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 
 | # | Başlık | Sınıf | Sınıf onayı | Rerank | Öncelik | Öncelik onayı | Efor | Efor onayı | Eylem |
 |---:|---|---|---:|---:|---|---:|---|---:|---|
-| F01 | Test accretion dominates the tree | overengineering | 0.8440 | 0.7526 | P1 | 0.8266 | medium | 0.9556 | Move 160 sim_* and 82 fix* files to an archive while keeping coverage; no behavior change. |
+| F01 | Test accretion dominates the tree | overengineering | 0.8440 | 0.7526 | P1 | 0.8266 | medium | 0.9556 | Move 30 sim_* and 40 fix* files to an archive while keeping coverage; no behavior change. |
 | F02 | write_guard is a hand-written shell parser | overengineering | 0.8151 | 0.8093 | P1 | 0.8755 | high | 0.9473 | Simplifying 2332 lines and 74 dedicated parsers is a large refactor with behavior risk. |
 | F03 | decision_bridge has near-duplicate decision paths | overengineering | 0.9048 | 0.7927 | P1 | 0.8125 | high | 0.9650 | Collapsing 86 symbols and multiple decision variants into one path is a large refactor. |
 | F04 | receipt tail carries rotation and migration machinery | overengineering | 0.8173 | 0.7286 | P1 | 0.8763 | medium | 0.9690 | Reduce 1125 lines and 40 symbols while preserving hash-chain verification. |
@@ -60,11 +60,11 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 
 ### F01 Test accretion dominates the tree
 
-- Kanıt: 268 Go test files and 59703 test LOC versus 66 production Go files and 20511 LOC. 160 sim_* files are 38864 LOC and 82 fix* files are 11908 LOC.
+- Kanıt: 190 Go test files and 44841 test LOC versus 66 production Go files and 20511 LOC. 30 sim_* files are 11774 LOC and 40 fix* files are 5258 LOC.
 - Sınıf: overengineering (`answer_confidence=0.8440`, `confidence=0.3754`, `p=0.8440`)
 - Öncelik: P1 (`answer_confidence=0.8266`, `confidence=0.3345`, `p=0.8266`)
 - Efor: medium (`answer_confidence=0.9556`, `confidence=0.7380`, `p=0.9556`)
-- Eylem: Move 160 sim_* and 82 fix* files to an archive while keeping coverage; no behavior change.
+- Eylem: Move 30 sim_* and 40 fix* files to an archive while keeping coverage; no behavior change.
 
 ### F02 write_guard is a hand-written shell parser
 

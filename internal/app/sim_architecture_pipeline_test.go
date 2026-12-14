@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/sim_architecture_pipeline_test.go

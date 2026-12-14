@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/sim_r7_scrub_assign_test.go

@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/sim_redirect_refusal_test.go

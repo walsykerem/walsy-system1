@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/sim_state_prompt_concurrency_test.go

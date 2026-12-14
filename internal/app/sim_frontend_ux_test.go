@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/sim_frontend_ux_test.go

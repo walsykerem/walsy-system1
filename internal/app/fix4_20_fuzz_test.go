@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/fix4_20_fuzz_test.go

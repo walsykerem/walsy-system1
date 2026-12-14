@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/sim_so_endpoint_path_test.go

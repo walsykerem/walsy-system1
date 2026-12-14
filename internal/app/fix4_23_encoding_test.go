@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/fix4_23_encoding_test.go

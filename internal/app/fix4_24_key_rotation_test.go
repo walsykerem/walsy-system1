@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/fix4_24_key_rotation_test.go

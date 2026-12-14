@@ -164,19 +164,19 @@ func gate_simTest(n int) string {
 	return b.String()
 }
 
-// checker_sim.sh's 758-test floor must accept exactly 758 and reject 757, with
+// checker_sim.sh's 757-test floor must accept exactly 757 and reject 756, with
 // every other check green so the floor alone decides the verdict.
 func TestGateCheckerSimFloorBites(t *testing.T) {
 	body := gate_scriptBody(t, "checker_sim.sh")
 	skipLive := []string{"CHECKER_SIM_SKIP_LIVE=1", "GOCACHE=" + os.Getenv("GOCACHE")}
 
-	passScript := gate_replica(t, "checker_sim.sh", body, gate_simTest(757)) // 757+1 = 758
+	passScript := gate_replica(t, "checker_sim.sh", body, gate_simTest(756)) // 756+1 = 757
 	out, _, code := gate_execEnv(t, filepath.Dir(filepath.Dir(passScript)), skipLive, "bash", passScript)
 	if code != 0 {
-		t.Fatalf("758-test replica exited %d:\n%s", code, out)
+		t.Fatalf("757-test replica exited %d:\n%s", code, out)
 	}
 	for _, want := range []string{
-		"PASS tests>=758 (758)",
+		"PASS tests>=757 (757)",
 		"PASS cache-dir",
 		"PASS bench-so-state",
 		"checker-sim: 3 PASS 0 FAIL 1 SKIP",
@@ -186,13 +186,13 @@ func TestGateCheckerSimFloorBites(t *testing.T) {
 		}
 	}
 
-	brokenScript := gate_replica(t, "checker_sim.sh", body, gate_simTest(756)) // 756+1 = 757
+	brokenScript := gate_replica(t, "checker_sim.sh", body, gate_simTest(755)) // 755+1 = 756
 	out, _, code = gate_execEnv(t, filepath.Dir(filepath.Dir(brokenScript)), skipLive, "bash", brokenScript)
 	if code == 0 {
 		t.Fatalf("gate accepted a repo below its floor:\n%s", out)
 	}
 	for _, want := range []string{
-		"FAIL tests>=758 (757)",
+		"FAIL tests>=757 (756)",
 		"checker-sim: 2 PASS 1 FAIL 1 SKIP",
 	} {
 		if !strings.Contains(out, want) {

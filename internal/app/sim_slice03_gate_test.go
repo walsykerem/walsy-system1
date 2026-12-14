@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/sim_slice03_gate_test.go

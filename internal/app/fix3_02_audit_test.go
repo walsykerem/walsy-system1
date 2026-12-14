@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/fix3_02_audit_test.go

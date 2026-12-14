@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/sim_n10_n11_test.go

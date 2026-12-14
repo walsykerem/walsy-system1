@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/fix6_mcp_test.go

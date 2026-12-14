@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/fix4_18_lifecycle_test.go

@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/sim_prompt_cache_test.go

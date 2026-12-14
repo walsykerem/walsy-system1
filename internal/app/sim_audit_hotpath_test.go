@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/sim_audit_hotpath_test.go

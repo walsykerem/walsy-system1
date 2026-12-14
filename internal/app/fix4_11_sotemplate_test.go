@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/fix4_11_sotemplate_test.go

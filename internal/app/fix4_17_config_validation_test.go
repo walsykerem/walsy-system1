@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/fix4_17_config_validation_test.go
