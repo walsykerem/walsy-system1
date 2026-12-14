@@ -622,12 +622,17 @@ func TestSimF6(t *testing.T) {
 	if lines := w03_receiptLines(t, home); len(lines) == 0 {
 		t.Errorf("audit chain disabled: tools frame wrote no receipt line")
 	}
-	before := len(w03_receiptLines(t, home))
 	if _, err := tools.roundTrip([]byte(`{"jsonrpc":"2.0","id":2,"method":"ping"}`)); err != nil {
 		t.Fatalf("ping frame: %v", err)
 	}
-	if after := len(w03_receiptLines(t, home)); after != before {
-		t.Errorf("layer0 frame wrote %d receipt line(s)", after-before)
+	// The tools reply waits for its own receipt, but the HTTP child from the
+	// nonblocking check above chains its frames from another process, so a
+	// count delta between two reads can catch that line instead. Check the
+	// ping's own frame id: a layer0 frame must never be chained at all.
+	for _, line := range w03_receiptLines(t, home) {
+		if strings.Contains(line, `"frame_id":"2"`) {
+			t.Errorf("layer0 frame was receipted: %s", line)
+		}
 	}
 
 	for i := 0; i < 100; i++ {

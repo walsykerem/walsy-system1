@@ -42,15 +42,15 @@ func TestConfigCacheModeRaceRecovers(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	orig := soConfigRead
-	soConfigRead = func(p string) ([]byte, os.FileInfo, error) {
-		soConfigRead = orig
+	orig := soConfigReader()
+	setSOConfigReader(func(p string) ([]byte, os.FileInfo, error) {
+		setSOConfigReader(orig)
 		if err := os.Chmod(p, 0644); err != nil {
 			t.Fatal(err)
 		}
 		return orig(p)
-	}
-	defer func() { soConfigRead = orig }()
+	})
+	defer setSOConfigReader(orig)
 
 	if _, err := loadSOConfigSnapshot(); err == nil {
 		t.Fatal("want mode rejection")
@@ -76,15 +76,15 @@ func TestConfigCacheMissingPathRecovers(t *testing.T) {
 	}
 	aside := path + ".aside"
 
-	orig := soConfigRead
-	soConfigRead = func(p string) ([]byte, os.FileInfo, error) {
-		soConfigRead = orig
+	orig := soConfigReader()
+	setSOConfigReader(func(p string) ([]byte, os.FileInfo, error) {
+		setSOConfigReader(orig)
 		if err := os.Rename(p, aside); err != nil {
 			t.Fatal(err)
 		}
 		return orig(p)
-	}
-	defer func() { soConfigRead = orig }()
+	})
+	defer setSOConfigReader(orig)
 
 	got, err := loadSOConfigSnapshot()
 	if err != nil || len(got) != 0 {
@@ -109,15 +109,15 @@ func TestConfigCacheEditedInPlaceNotPublished(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	orig := soConfigRead
-	soConfigRead = func(p string) ([]byte, os.FileInfo, error) {
-		soConfigRead = orig
+	orig := soConfigReader()
+	setSOConfigReader(func(p string) ([]byte, os.FileInfo, error) {
+		setSOConfigReader(orig)
 		if err := os.WriteFile(p, []byte("new-and-longer\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
 		return orig(p)
-	}
-	defer func() { soConfigRead = orig }()
+	})
+	defer setSOConfigReader(orig)
 
 	if _, err := loadSOConfigSnapshot(); err != nil {
 		t.Fatal(err)
@@ -152,9 +152,9 @@ func TestConfigCacheReplacedHandleNotPublished(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	orig := soConfigRead
-	soConfigRead = func(p string) ([]byte, os.FileInfo, error) {
-		soConfigRead = orig
+	orig := soConfigReader()
+	setSOConfigReader(func(p string) ([]byte, os.FileInfo, error) {
+		setSOConfigReader(orig)
 		if err := os.Rename(p, p+".old"); err != nil {
 			t.Fatal(err)
 		}
@@ -162,8 +162,8 @@ func TestConfigCacheReplacedHandleNotPublished(t *testing.T) {
 			t.Fatal(err)
 		}
 		return orig(p)
-	}
-	defer func() { soConfigRead = orig }()
+	})
+	defer setSOConfigReader(orig)
 
 	if _, err := loadSOConfigSnapshot(); err != nil {
 		t.Fatal(err)

@@ -585,9 +585,22 @@ var (
 	soConfigSnapMu sync.Mutex
 	soConfigSnap   soConfigSnapshot
 	// soConfigRead is the test seam for the Lstat-to-open window; production
-	// always uses the stamped reader.
+	// always uses the stamped reader. It shares soConfigSnapMu because the
+	// dashboard reads it from its own goroutine while a test may swap it.
 	soConfigRead = readStateFileStamped
 )
+
+func soConfigReader() func(string) ([]byte, os.FileInfo, error) {
+	soConfigSnapMu.Lock()
+	defer soConfigSnapMu.Unlock()
+	return soConfigRead
+}
+
+func setSOConfigReader(f func(string) ([]byte, os.FileInfo, error)) {
+	soConfigSnapMu.Lock()
+	defer soConfigSnapMu.Unlock()
+	soConfigRead = f
+}
 
 func loadSOConfigSnapshot() ([]byte, error) {
 	path, err := soConfigPath()
@@ -610,7 +623,7 @@ func loadSOConfigSnapshot() ([]byte, error) {
 		cached.info.Size() == st.Size() && cached.info.ModTime().Equal(st.ModTime()) {
 		return cached.data, nil
 	}
-	data, opened, readErr := soConfigRead(path)
+	data, opened, readErr := soConfigReader()(path)
 	soConfigSnapMu.Lock()
 	if readErr == nil && opened != nil && os.SameFile(st, opened) &&
 		opened.Size() == st.Size() && opened.ModTime().Equal(st.ModTime()) {
