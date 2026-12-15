@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -165,10 +166,14 @@ func receiptStorePath() (string, error) {
 // linkReceiptEvidence exposes the stored chain at the evidence path without
 // copying or fabricating a second ledger. A foreign file there fails closed.
 func linkReceiptEvidence(store, evidence string) error {
-	if err := os.MkdirAll(filepath.Dir(evidence), 0700); err != nil {
+	dir := filepath.Dir(evidence)
+	if st, err := os.Lstat(filepath.Dir(dir)); err == nil && !st.IsDir() {
+		return fmt.Errorf("state dir unsafe: %s", filepath.Dir(dir))
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	if _, err := stateRootIfSafe(filepath.Dir(evidence)); err != nil {
+	if _, err := stateRootIfSafe(dir); err != nil {
 		return err
 	}
 	st, err := os.Lstat(evidence)
@@ -341,6 +346,17 @@ func loadReceiptChainLocked() *receiptChain {
 		state.raw = raw
 	}
 	verified := state.verified()
+	trimmed := bytes.TrimSpace(state.raw)
+	if verified != nil && bytes.HasPrefix(trimmed, []byte(`{"base_seq":`)) {
+		first := trimmed
+		if end := bytes.IndexByte(first, '\n'); end >= 0 {
+			first = first[:end]
+		}
+		var seg receiptSegment
+		if json.Unmarshal(first, &seg) != nil || !receiptArchiveProves(filepath.Dir(path), seg) {
+			return nil
+		}
+	}
 	if verified == nil && isReceiptHeaderOnly(state.raw) {
 		if recovered := recoverRotatedReceiptStore(path); recovered != nil {
 			return recovered
@@ -567,11 +583,69 @@ func verifyReceiptSidecar(digests [][]byte, total int) bool {
 		return true
 	case len(digests) >= 2 && rec == hex.EncodeToString(digests[len(digests)-2]):
 		return true
-	case !validReceiptDigest(rec):
-		return writeReceiptHead(hp, receiptHeadSum(prev)) == nil
 	default:
 		return false
 	}
+}
+
+// receiptArchiveProves checks that a rotated segment base names a real archived
+// predecessor with receipt lines, not a forged header pointing at the sidecar.
+func receiptArchiveProves(dir string, seg receiptSegment) bool {
+	base := "receipt.chain." + strconv.Itoa(seg.BaseSeq)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	want, err := hex.DecodeString(seg.BaseHead)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if name != base+".archive" {
+			mid := strings.TrimSuffix(strings.TrimPrefix(name, base+"."), ".archive")
+			if !strings.HasPrefix(name, base+".") || !strings.HasSuffix(name, ".archive") || mid == strings.TrimPrefix(name, base+".") {
+				continue
+			}
+			if _, err := strconv.Atoi(mid); err != nil {
+				continue
+			}
+		}
+		archive := filepath.Join(dir, name)
+		if !archiveHasReceiptLines(archive) {
+			continue
+		}
+		archived := verifyArchivedReceiptSegment(archive)
+		if archived != nil && archived.seq == seg.BaseSeq && bytes.Equal(archived.head, want) {
+			return true
+		}
+	}
+	return false
+}
+
+func archiveHasReceiptLines(archive string) bool {
+	f, err := os.OpenFile(archive, os.O_RDONLY|noFollowFlag|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		return false
+	}
+	br := bufio.NewReaderSize(f, 4096)
+	first, err := br.ReadBytes('\n')
+	if len(first) == 0 || (err != nil && err != io.EOF) {
+		return false
+	}
+	if !bytes.HasPrefix(bytes.TrimSpace(first), []byte(`{"base_seq":`)) {
+		return true
+	}
+	if err == io.EOF {
+		return false
+	}
+	second, _ := br.ReadBytes('\n')
+	return len(bytes.TrimSpace(second)) > 0
 }
 
 // verifyReceiptChain parses and hash-chains raw under the caller's lock. raw may

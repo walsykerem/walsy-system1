@@ -95,10 +95,15 @@ fi
 
 echo "== 6/10 non-ascii scan =="
 files=()
-for f in internal/app/*.go internal/app/web/* cmd/*/*.go scripts/*.go scripts/*/*.go; do
-  [ -e "$f" ] || { echo "scan source missing: $f" >&2; exit 1; }
+while IFS= read -r f; do
   files+=("$f")
-done
+done < <({
+  find internal/app -maxdepth 1 -name '*.go' -print
+  find internal/app/web -type f -print
+  find cmd -mindepth 2 -name '*.go' -print
+  find scripts -name '*.go' -print
+} | sort)
+[ "${#files[@]}" -gt 0 ] || { echo "scan source missing" >&2; exit 1; }
 go run ./scripts/asciiscan "${files[@]}"
 
 echo "== 7/10 subpackage vet =="

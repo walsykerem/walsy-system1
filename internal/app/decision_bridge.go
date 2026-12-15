@@ -986,7 +986,7 @@ func receiptFrameID(f frame) string {
 			case json.Number:
 				return x.String()
 			case string:
-				if isJSONNumberText(x) {
+				if isJSONNumberText(x) || strings.HasPrefix(x, "s:") {
 					return "s:" + x
 				}
 				return x
@@ -1047,19 +1047,20 @@ func (d *decisionBridge) emitReceiptDetailed(r routeResult, method, tool string,
 		Choice: det.Choice, AdmitDeny: admit, Outcome: outcome,
 		LatencyMS: det.LatencyMS, FrameID: det.FrameID, TS: det.TS,
 	}
+	pin, endpoint := d.pinIdentity()
 	// N8.2: advisory degraded exceptions are signed and time-bounded. The
 	// keyed identity is RAM-only; no endpoint or key text reaches the ledger.
 	if r.Reason == "so-degraded" && soMode() != soModeEnforcing {
 		rec.ExpiresAt = time.Now().Add(30 * time.Minute).Unix()
-		rec.Signature = d.receiptSignature(rec)
+		rec.Signature = receiptSignatureWithPin(rec, pin)
 		// H2: never chain a signed record whose accountability fields disagree
 		// with its own signature (a field order or split-brain bug).
-		if !d.receiptSignatureValid(rec) {
+		if !receiptSignatureValidWithPin(rec, pin) {
 			routerAudit("receipt", "status", "dropped", "reason", "signature-mismatch")
 			return
 		}
 	}
-	if fp := healthFingerprintWithEndpoint(d.identityEndpoint()); fp != nil {
+	if fp := healthFingerprintWithEndpoint(endpoint); fp != nil {
 		rec.ItemsSHA256, _ = fp["items_sha256"].(string)
 		rec.ReceiptSHA256, _ = fp["receipt_sha256"].(string)
 		rec.BuildSHA, _ = fp["build_sha"].(string)
@@ -1072,7 +1073,11 @@ func (d *decisionBridge) emitReceiptDetailed(r routeResult, method, tool string,
 }
 
 func (d *decisionBridge) receiptSignature(rec receipt) string {
-	m := hmac.New(sha256.New, d.identityPin())
+	return receiptSignatureWithPin(rec, d.identityPin())
+}
+
+func receiptSignatureWithPin(rec receipt, pin []byte) string {
+	m := hmac.New(sha256.New, pin)
 	for _, part := range []string{rec.Event, rec.Decision, rec.Reason, rec.Method, rec.Tool,
 		rec.Bucket, rec.FrameID, rec.TS, rec.AdmitDeny, rec.Outcome, rec.Item, rec.GateKey,
 		strconv.FormatInt(rec.LatencyMS, 10), strconv.FormatInt(rec.ExpiresAt, 10)} {
@@ -1086,10 +1091,14 @@ func (d *decisionBridge) receiptSignature(rec receipt) string {
 // a receipt whose AdmitDeny, Outcome, Item, GateKey or LatencyMS was altered
 // after signing is rejected rather than trusted.
 func (d *decisionBridge) receiptSignatureValid(rec receipt) bool {
+	return receiptSignatureValidWithPin(rec, d.identityPin())
+}
+
+func receiptSignatureValidWithPin(rec receipt, pin []byte) bool {
 	if rec.Signature == "" {
 		return false
 	}
-	want := d.receiptSignature(rec)
+	want := receiptSignatureWithPin(rec, pin)
 	return hmac.Equal([]byte(rec.Signature), []byte(want))
 }
 
@@ -1152,6 +1161,12 @@ func rpcError(id json.RawMessage, code int, msg string) []byte {
 // sessionIdentity pins the calling Streamable HTTP session instead of the
 // bridge-wide shared fields.
 func (d *decisionBridge) enforcingGate(request []byte, identities ...sessionIdentity) ([]byte, bool) {
+	soConfigMu.RLock()
+	defer soConfigMu.RUnlock()
+	return d.enforcingGateLocked(request, identities...)
+}
+
+func (d *decisionBridge) enforcingGateLocked(request []byte, identities ...sessionIdentity) ([]byte, bool) {
 	f, err := decodeFrame(request)
 	if err != nil {
 		// A frame the relay cannot decode cannot be gated. decodeFrame rejects
@@ -1190,9 +1205,7 @@ func (d *decisionBridge) enforcingGate(request []byte, identities ...sessionIden
 	// in enforcing mode. Advisory mode never consults the pin.
 	ident := d.decisionCall(request, identities).ident
 	if soMode() == soModeEnforcing {
-		soConfigMu.RLock()
 		liveKeySet, livePin, liveEndpoint := soAPIKey() != "", soOracleIdentity(), soEndpoint
-		soConfigMu.RUnlock()
 		if !ident.valid || ident.keySet != liveKeySet || string(ident.pin) != string(livePin) || ident.endpoint != liveEndpoint {
 			routerAudit("gate", "reason", "so-unpinned-oracle", "method", f.Method)
 			return block("blocked: decision unavailable (so-unpinned-oracle)")
@@ -1420,7 +1433,7 @@ func mirrorCanary(mirrorURL string, request []byte) {
 			return
 		}
 		req.Header.Set("Content-Type", "application/json")
-		resp, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
+		resp, err := (&http.Client{Timeout: 2 * time.Second, CheckRedirect: transportRefuseRedirect}).Do(req)
 		if err != nil {
 			return
 		}
@@ -1641,9 +1654,7 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 				relayLog("client", frame)
 				enforcing := soMode() == "enforcing"
 				if enforcing {
-					soConfigMu.RLock()
 					resp, blocked := d.enforcingGate(frame)
-					soConfigMu.RUnlock()
 					if blocked {
 						select {
 						case clientReplies <- resp:

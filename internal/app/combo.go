@@ -184,7 +184,7 @@ func isSOEndpoint(base string) bool {
 // validSOProbeBody requires a JSON object with at least one answers object,
 // matching the strict SO decode used by the decision hub.
 func validSOProbeBody(body []byte) bool {
-	v, err := strictFields(bytes.TrimSpace(body), nil)
+	v, err := strictObject(bytes.TrimSpace(body), 0, nil)
 	if err != nil {
 		return false
 	}

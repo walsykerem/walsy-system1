@@ -4,7 +4,7 @@ harness: scripts/relay56/main.go sha256=6ca859c681e26fbe36c335c0a9edfd3994f2c3fa
 harness test: scripts/relay56/main_test.go sha256=2a920fc41bf90628c85347032e4a1df0c86f0b0e1a6f27279fefd14a03cb05bf
 harness unix shim: scripts/relay56/harness_unix.go sha256=5af521705fb4641b8edd8c34a27635764439fab4314caf0cb2099671b878e162
 harness windows shim: scripts/relay56/harness_windows.go sha256=33198cd379f6c4df0a389b8b6eb5bc152064d5f8412546c5e730e2a75d05e6c6
-binary: 7e78ac016415356aa2cb3a2ea85186aea9da4cd547a8b2aaaa5c4303271d73da relay56-test (source copy, only soEndpointDefaultBase overridden; shipped 5d3e0af9ab82c2cce03b8ba81a2987dc5b1c076651960113413b74b518f153ce walsy-system1 untouched)
+binary: 7e78ac016415356aa2cb3a2ea85186aea9da4cd547a8b2aaaa5c4303271d73da relay56-test (source copy, only soEndpointDefaultBase overridden; shipped 50cd07a07b5afb3162978bac8c35d10e965e5f90cf0ed2aeefe8fbde4c3070fc walsy-system1 untouched)
 command: go run ./scripts/relay56 (CGO_ENABLED=0, private HOME per child)
 --- run
 PASS unread-write   blocked: write to a path this session never touched: /tmp/relay56-a.txt: read it first, or state why it is new

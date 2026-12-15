@@ -601,7 +601,7 @@ func shellWriteTargetsChecked(body string, checkScripts bool) ([]string, bool) {
 // operand ($VAR, `cmd`, $(cmd), <(cmd), >(cmd)). The path the guard sees is
 // then not the path that gets written, so the caller must fail closed.
 func shellExpansion(body string) bool {
-	single, escaped := false, false
+	single, double, escaped := false, false, false
 	for i := 0; i < len(body); i++ {
 		c := body[i]
 		if escaped {
@@ -619,14 +619,69 @@ func shellExpansion(body string) bool {
 		if single {
 			continue
 		}
+		if c == '"' {
+			double = !double
+			continue
+		}
 		if c == '`' || c == '$' {
 			return true
+		}
+		if double {
+			continue
 		}
 		if (c == '>' || c == '<') && i+1 < len(body) && body[i+1] == '(' {
 			return true
 		}
-		if c == '{' && i+1 < len(body) && body[i+1] != ' ' && body[i+1] != '\t' && body[i+1] != '\n' {
-			if j := strings.IndexAny(body[i+1:], "} \t\n"); j >= 0 && body[i+1+j] == '}' {
+		if c == '{' && i+1 < len(body) && body[i+1] != ' ' && body[i+1] != '\t' && body[i+1] != '\n' && braceExpansionAt(body, i) {
+			return true
+		}
+	}
+	return false
+}
+
+func braceExpansionAt(body string, open int) bool {
+	depth := 0
+	for i := open; i < len(body); i++ {
+		switch body[i] {
+		case '\\':
+			i++
+		case '\'':
+			j := strings.IndexByte(body[i+1:], '\'')
+			if j < 0 {
+				return false
+			}
+			i += j + 1
+		case '"':
+			j := i + 1
+			for ; j < len(body); j++ {
+				if body[j] == '\\' {
+					j++
+					continue
+				}
+				if body[j] == '"' {
+					break
+				}
+			}
+			if j >= len(body) {
+				return false
+			}
+			i = j
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return false
+			}
+		case ',', ' ':
+			if depth > 0 && body[i] == ',' {
+				return true
+			}
+			if body[i] == ' ' {
+				return false
+			}
+		case '.':
+			if depth > 0 && i+1 < len(body) && body[i+1] == '.' {
 				return true
 			}
 		}

@@ -1,6 +1,6 @@
 FINALGATE RUN CURRENT
-app test functions: 963
-lrecon digest: 5d3e0af9ab82c2cce03b8ba81a2987dc5b1c076651960113413b74b518f153ce
+app test functions: 969
+lrecon digest: 50cd07a07b5afb3162978bac8c35d10e965e5f90cf0ed2aeefe8fbde4c3070fc
 K1   done    0.8780
 K2   done    0.8483
 K3   done    0.8707
@@ -26,6 +26,6 @@ K23  done    0.8298
 K24  done    0.8850
 K22  done    0.8472
 NOTE offline metadata refresh: live SO rescoring was unreachable (authoritative DNS timeout for evren-llmapi.ssyz.org.tr); K scores carried forward from the prior COMPLETE run, only test count, binary digest and claim-text pin updated.
-CLAIMTEXT 58f6270e82640c29f06bdba44d194e805c243157627257ebae767cd4f7593840 closed 24/24
+CLAIMTEXT 2f140a796fcc301cb2ea75a129f76e0f3ce746e0cdf486415c23874ce786a0dc closed 24/24
 AGGREGATE 0.8571 mean over 24 closed claims, min 0.8079, open 0
 VERDICT COMPLETE 24/24
