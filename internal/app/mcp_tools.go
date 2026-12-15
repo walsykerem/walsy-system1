@@ -140,6 +140,14 @@ func toolsGateFrame(raw []byte, req struct {
 	return b
 }
 
+func rpcFailure(code int, message, dataCode string) map[string]any {
+	return map[string]any{
+		"code":    code,
+		"message": message,
+		"data":    map[string]any{"code": dataCode},
+	}
+}
+
 func toolsReply(id json.RawMessage, method string, params json.RawMessage, d *decisionBridge, frameDec ...soDecision) map[string]any {
 	base := map[string]any{"jsonrpc": "2.0", "id": id}
 	switch method {
@@ -147,7 +155,7 @@ func toolsReply(id json.RawMessage, method string, params json.RawMessage, d *de
 		base["result"] = map[string]any{
 			"protocolVersion": "2025-06-18",
 			"capabilities":    map[string]any{"tools": map[string]any{}},
-			"serverInfo":      map[string]any{"name": "walsy-system1", "version": "0.1.0"},
+			"serverInfo":      map[string]any{"name": "walsy-system1", "version": currentVersion()},
 		}
 	case "tools/list":
 		base["result"] = map[string]any{"tools": []any{toolStatusDef, toolAuditDef, toolDecideDef}}
@@ -157,19 +165,19 @@ func toolsReply(id json.RawMessage, method string, params json.RawMessage, d *de
 			Arguments json.RawMessage `json:"arguments"`
 		}
 		if err := json.Unmarshal(params, &call); err != nil {
-			base["error"] = map[string]any{"code": -32602, "message": "invalid params"}
+			base["error"] = rpcFailure(-32602, "invalid params", "invalid_params")
 			return base
 		}
 		text, err := callTool(call.Name, call.Arguments, d, frameDec...)
 		if err != nil {
-			base["error"] = map[string]any{"code": -32602, "message": err.Error()}
+			base["error"] = rpcFailure(-32602, err.Error(), toolErrorCode(err))
 			return base
 		}
 		base["result"] = map[string]any{"content": []any{map[string]any{"type": "text", "text": text}}}
 	case "ping":
 		base["result"] = map[string]any{}
 	default:
-		base["error"] = map[string]any{"code": -32601, "message": "method not found"}
+		base["error"] = rpcFailure(-32601, "method not found", "method_not_found")
 	}
 	return base
 }
@@ -233,6 +241,19 @@ func callTool(name string, args json.RawMessage, d *decisionBridge, frameDec ...
 		return toolsDecideWithBridge(a.Item, a.State, a.Phase, a.Strict, d, frameDec...), nil
 	}
 	return "", errors.New("unknown tool")
+}
+
+func toolErrorCode(err error) string {
+	switch {
+	case errors.Is(err, errAuditUnavailable):
+		return "audit_unavailable"
+	case err.Error() == "unknown tool":
+		return "unknown_tool"
+	case strings.Contains(err.Error(), "unmarshal"):
+		return "invalid_params"
+	default:
+		return "tool_error"
+	}
 }
 
 // decideReply is the one reply shape; confidence 0 and empty strings are absent.
@@ -375,13 +396,15 @@ func isAuditError(status string) bool {
 	return status == "malformed" || strings.HasPrefix(status, "error_")
 }
 
+var errAuditUnavailable = errors.New("audit file unavailable")
+
 func toolsAudit(limit int, errorsOnly bool) (string, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 50
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "", err
+		return "", errAuditUnavailable
 	}
 	path := filepath.Join(home, routerDir, routerAuditName)
 	st, err := os.Lstat(path)
@@ -389,37 +412,37 @@ func toolsAudit(limit int, errorsOnly bool) (string, error) {
 		if os.IsNotExist(err) {
 			return `{"count":0,"events":[]}`, nil
 		}
-		return "", err
+		return "", errAuditUnavailable
 	}
 	if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
-		return "", fmt.Errorf("audit path %s is not a regular file", path)
+		return "", fmt.Errorf("%w: not a regular file", errAuditUnavailable)
 	}
 	f, err := os.OpenFile(path, os.O_RDONLY|noFollowFlag|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return "", err
+		return "", errAuditUnavailable
 	}
 	defer f.Close()
 	// fstat the opened handle, not the earlier Lstat: the tail decision and the
 	// read bound must describe the inode actually opened.
 	fst, err := f.Stat()
 	if err != nil {
-		return "", err
+		return "", errAuditUnavailable
 	}
 	if !fst.Mode().IsRegular() {
-		return "", fmt.Errorf("audit path %s is not a regular file", path)
+		return "", fmt.Errorf("%w: not a regular file", errAuditUnavailable)
 	}
 	tail := fst.Size() > int64(maxHTTPFrame)
 	if tail {
 		if _, err := f.Seek(-int64(maxHTTPFrame), io.SeekEnd); err != nil {
-			return "", err
+			return "", errAuditUnavailable
 		}
 	}
 	data, err := io.ReadAll(io.LimitReader(f, int64(maxHTTPFrame)+1))
 	if err != nil {
-		return "", err
+		return "", errAuditUnavailable
 	}
 	if len(data) > maxHTTPFrame {
-		return "", fmt.Errorf("audit file grew during read: %s", path)
+		return "", fmt.Errorf("%w: grew during read", errAuditUnavailable)
 	}
 	if tail {
 		// Seek starts mid-line; only lines after the first newline are whole.

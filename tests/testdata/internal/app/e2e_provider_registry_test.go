@@ -371,7 +371,7 @@ func TestPrvMCPToolsShapeAndNoKeyLeak(t *testing.T) {
 		t.Fatalf("protocolVersion=%v", initRes["protocolVersion"])
 	}
 	si := initRes["serverInfo"].(map[string]any)
-	if si["name"] != "walsy-system1" || si["version"] != "0.1.0" {
+	if si["name"] != "walsy-system1" || si["version"] != currentVersion() {
 		t.Fatalf("serverInfo=%v", si)
 	}
 

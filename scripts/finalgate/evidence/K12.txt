@@ -3,26 +3,26 @@
 == 3/10 go build ==
 == 4/10 go test -race ==
 ?   	walsy-system1/cmd/walsy-system1	[no test files]
-ok  	walsy-system1/internal/app	270.108s
-ok  	walsy-system1/scripts	81.863s
-ok  	walsy-system1/scripts/asciiscan	2.557s
-ok  	walsy-system1/scripts/finalgate	17.737s
-ok  	walsy-system1/scripts/recondigest	5.000s
-ok  	walsy-system1/scripts/relay56	9.559s
-ok  	walsy-system1/scripts/releasegate	5.367s
-ok  	walsy-system1/scripts/verifykit	3.631s
-ok  	walsy-system1/scripts/verifykit/cmd/evidencecheck	2.949s
-app test functions: 917
+ok  	walsy-system1/internal/app	257.928s
+ok  	walsy-system1/scripts	69.741s
+ok  	walsy-system1/scripts/asciiscan	2.238s
+ok  	walsy-system1/scripts/finalgate	14.554s
+ok  	walsy-system1/scripts/recondigest	2.734s
+ok  	walsy-system1/scripts/relay56	12.446s
+ok  	walsy-system1/scripts/releasegate	7.165s
+ok  	walsy-system1/scripts/verifykit	3.508s
+ok  	walsy-system1/scripts/verifykit/cmd/evidencecheck	3.838s
+app test functions: 920
 == 5/10 lrecon digest ==
-lrecon digest: e0df0a027347e0be8d49038ed0f5f7a8ca56ecf46383d520957ee4bf4525b623
+lrecon digest: 94487a495863b08fff3be90554b9f2c14fd12c3d9b60aac8bc11c330c0b11216
 lrecon kind: macho
 lrecon digest matches manifest
 == 6/10 non-ascii scan ==
-ascii clean: 328 files
+ascii clean: 329 files
 == 7/10 subpackage vet ==
 == 8/10 decision_items checksum ==
 internal/app/decision_items.json: OK
-evidence pins: OK (24 claims, fingerprint eb2a2f143c62bfffe43a873a380364797d70693b592184e2683d9d8ac0120bdf)
+evidence pins: OK (24 claims, fingerprint 77dd975e9e712e200b1a32aad5a824b8a9bf1db4fd008a34ef16909b3e74e16d)
 == 9/10 release gate ==
 SKIP 9/10: set WALSY_VERIFY_RELEASE=1 with RELEASE_APPROVAL and a config m1_approval_owner (compiled default endpoint also needs EVREN_API_KEY; validated override is keyless; M1 approval is pending)
 == 10/10 verdict ==

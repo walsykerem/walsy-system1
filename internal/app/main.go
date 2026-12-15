@@ -25,6 +25,7 @@ var (
 	flagListen      = flag.String("listen", "", "unix socket path or http listen addr")
 	flagUpstream    = flag.String("upstream", "", "upstream unix socket path (unix) or http(s) URL (http)")
 	flagPrintConfig = flag.Bool("print-client-config", false, "print OpenCode MCP client config and exit")
+	flagVersion     = flag.Bool("version", false, "print the release version and exit")
 	flagDashboard   = flag.Bool("dashboard", false, "run loopback combo dashboard")
 	flagDashboardIn = flag.String("dashboard-listen", "", "also serve the loopback dashboard on this port, so it comes up with the MCP server")
 )
@@ -32,6 +33,10 @@ var (
 // Main is the process entry point; cmd/walsy-system1 only calls this.
 func Main() {
 	flag.Parse()
+	if *flagVersion {
+		fmt.Println(currentVersion())
+		return
+	}
 	if *flagPrintConfig {
 		fmt.Println(opencodeMCPSnippet("walsy-system1", *flagTransport, *flagListen, *flagUpstream, *flagDashboardIn, flag.Args()))
 		return
@@ -95,6 +100,15 @@ func Main() {
 		fmt.Fprintln(os.Stderr, "transport must be stdio, unix, http, dashboard or tools")
 		os.Exit(2)
 	}
+}
+
+// currentVersion prefers the repo tag next to the running source tree and
+// falls back to the pinned release when the binary is installed elsewhere.
+func currentVersion() string {
+	if v := releaseVersion(findSourceDir()); v != "" {
+		return v
+	}
+	return "0.1.0-fix-9"
 }
 
 func runStdio(args []string) {

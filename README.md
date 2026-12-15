@@ -11,6 +11,7 @@ go run ./cmd/walsy-system1 -transport dashboard -listen 8787   # http://127.0.0.
 
 Default transport is `stdio`; existing clients are unchanged. The full transport
 list is what `-help` prints. `-dashboard` is an alias for `-transport dashboard`.
+`-version` prints the `release.tag` value (for example `0.1.0-fix-9`).
 
 With `-transport http` and an empty `-listen`, the port comes from the
 `MCP_PROXY_PORT` env var when set, otherwise the OS picks a free loopback port
