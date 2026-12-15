@@ -16,9 +16,10 @@ import (
 )
 
 var (
-	currentPin = regexp.MustCompile(`(?m)^CLAIMTEXT ([0-9a-f]{64}) closed ([0-9]+)/([0-9]+)$`)
-	historyPin = regexp.MustCompile(`(?m)^# CLAIMTEXT ([0-9a-f]{64})`)
-	doneLine   = regexp.MustCompile(`(?m)^K([0-9]+)[ \t]+done[ \t]+([0-9]+\.[0-9]+)$`)
+	currentPin   = regexp.MustCompile(`(?m)^CLAIMTEXT ([0-9a-f]{64}) closed ([0-9]+)/([0-9]+)$`)
+	historyPin   = regexp.MustCompile(`(?m)^# CLAIMTEXT ([0-9a-f]{64})`)
+	doneLine     = regexp.MustCompile(`(?m)^K([0-9]+)[ \t]+done[ \t]+([0-9]+\.[0-9]+)$`)
+	doneLineLike = regexp.MustCompile(`^K[0-9]+[ \t]`)
 )
 
 func main() {
@@ -65,7 +66,20 @@ func checkCurrent(path string, claims []verifykit.Claim, fp string) error {
 	if strings.Contains(string(body), "HISTORICAL RECORD") {
 		return fmt.Errorf("%s is marked historical but must hold the current pin", path)
 	}
-	pin := currentPin.FindStringSubmatch(string(body))
+	var pin []string
+	for _, line := range strings.Split(string(body), "\n") {
+		if !strings.HasPrefix(line, "CLAIMTEXT") {
+			continue
+		}
+		m := currentPin.FindStringSubmatch(line)
+		if m == nil {
+			return fmt.Errorf("%s has a malformed CLAIMTEXT line", path)
+		}
+		if pin != nil {
+			return fmt.Errorf("%s has more than one CLAIMTEXT pin line", path)
+		}
+		pin = m
+	}
 	if pin == nil {
 		return fmt.Errorf("%s has no CLAIMTEXT <hash> closed <n>/<n> line", path)
 	}
@@ -76,6 +90,13 @@ func checkCurrent(path string, claims []verifykit.Claim, fp string) error {
 	total, err2 := strconv.Atoi(pin[3])
 	if err1 != nil || err2 != nil || closed != len(claims) || total != len(claims) {
 		return fmt.Errorf("%s records %s/%s closed, current claim list has %d claims", path, pin[2], pin[3], len(claims))
+	}
+	var malformedDone error
+	for _, line := range strings.Split(string(body), "\n") {
+		if doneLineLike.MatchString(line) && doneLine.FindStringSubmatch(line) == nil {
+			malformedDone = fmt.Errorf("%s has a malformed done line", path)
+			break
+		}
 	}
 	seen := map[string]bool{}
 	for _, hit := range doneLine.FindAllStringSubmatch(string(body), -1) {
@@ -93,6 +114,9 @@ func checkCurrent(path string, claims []verifykit.Claim, fp string) error {
 	if n := doneLine.FindAllStringSubmatchIndex(string(body), -1); len(n) != len(claims) {
 		return fmt.Errorf("%s has %d done scores, current claim list has %d", path, len(n), len(claims))
 	}
+	if malformedDone != nil {
+		return malformedDone
+	}
 	return nil
 }
 
@@ -104,7 +128,20 @@ func checkHistory(path, current string) error {
 	if !strings.Contains(string(body), "HISTORICAL RECORD") {
 		return fmt.Errorf("%s must stay marked historical", path)
 	}
-	pin := historyPin.FindStringSubmatch(string(body))
+	var pin []string
+	for _, line := range strings.Split(string(body), "\n") {
+		if !strings.HasPrefix(line, "# CLAIMTEXT") {
+			continue
+		}
+		m := historyPin.FindStringSubmatch(line)
+		if m == nil {
+			return fmt.Errorf("%s has a malformed historical CLAIMTEXT pin", path)
+		}
+		if pin != nil {
+			return fmt.Errorf("%s has more than one historical CLAIMTEXT pin", path)
+		}
+		pin = m
+	}
 	if pin == nil {
 		return fmt.Errorf("%s has no historical CLAIMTEXT pin", path)
 	}

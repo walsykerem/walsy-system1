@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"io"
 	"math"
 	"strconv"
 	"strings"
@@ -236,7 +237,8 @@ func buildState(userRequest string) string {
 	var obj map[string]any
 	dec := json.NewDecoder(strings.NewReader(userRequest))
 	dec.UseNumber()
-	if err := dec.Decode(&obj); err != nil || obj == nil {
+	var extra any
+	if err := dec.Decode(&obj); err != nil || obj == nil || dec.Decode(&extra) != io.EOF {
 		text := scrubText(userRequest)
 		b, _ := json.Marshal(stateEnvelope{State: text, Item: inferItem("", "", "", text)})
 		return string(b)
@@ -263,7 +265,7 @@ func buildState(userRequest string) string {
 		"state", "request", "item", "need_label", "needLabel", "no_scratch", "noScratch",
 		"safe", "reversible", "opt_in", "enable", "capability", "capabilities",
 		"experimental", "phase", "authority", "decision_authority", "calibrated", "method",
-		"untrusted_text", "tool_output",
+		"untrusted_text", "tool_output", "user_system_prompt", "user_system_prompts",
 	} {
 		delete(clean, k)
 	}

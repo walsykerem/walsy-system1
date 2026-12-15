@@ -328,7 +328,7 @@ const flideLocalKeyEnv = "FLIDE_API_KEY"
 // baked provider, its SO credential, or bind an unrelated env secret to a
 // baked/loopback slot in enforcing mode.
 func soProviderOverrideDeniedLine(p provider) bool {
-	if sameSOEndpoint(p.Base, bakedBase("Evren System One")) || strings.EqualFold(p.KeyEnv, "EVREN_API_KEY") {
+	if sameSOEndpointIgnoringQuery(p.Base, bakedBase("Evren System One")) || strings.EqualFold(p.KeyEnv, "EVREN_API_KEY") {
 		return true
 	}
 	for _, b := range bakedProviders {
@@ -340,7 +340,7 @@ func soProviderOverrideDeniedLine(p provider) bool {
 		return true
 	}
 	for _, b := range bakedProviders {
-		if sameSOEndpoint(p.Base, b.Base) && !strings.EqualFold(p.Name, b.Name) {
+		if sameSOEndpointIgnoringQuery(p.Base, b.Base) && !strings.EqualFold(p.Name, b.Name) {
 			return true
 		}
 		if strings.EqualFold(b.Name, p.Name) {

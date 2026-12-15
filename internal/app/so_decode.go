@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"strings"
 	"unicode/utf8"
 )
 
@@ -36,7 +35,7 @@ func strictFields(raw []byte, allowlist map[string]bool) (map[string]json.RawMes
 		return nil, errors.New("not an object")
 	}
 	out := make(map[string]json.RawMessage)
-	var seen []string
+	seen := make(map[string]struct{})
 	for dec.More() {
 		kt, err := dec.Token()
 		if err != nil {
@@ -46,12 +45,11 @@ func strictFields(raw []byte, allowlist map[string]bool) (map[string]json.RawMes
 		if !ok {
 			return nil, errors.New("bad key")
 		}
-		for _, prev := range seen {
-			if strings.EqualFold(prev, key) {
-				return nil, errors.New("duplicate key")
-			}
+		folded := foldAlias(key)
+		if _, dup := seen[folded]; dup {
+			return nil, errors.New("duplicate key")
 		}
-		seen = append(seen, key)
+		seen[folded] = struct{}{}
 		if allowlist != nil && !allowlist[key] {
 			return nil, errors.New("unknown key")
 		}
@@ -80,30 +78,62 @@ func strictValue(raw []byte) error {
 	if len(t) == 0 {
 		return errors.New("empty value")
 	}
-	switch t[0] {
-	case '{':
-		_, err := strictFields(t, nil)
+	if t[0] != '{' && t[0] != '[' {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(t))
+	dec.UseNumber()
+	if err := strictNested(dec); err != nil {
 		return err
-	case '[':
-		dec := json.NewDecoder(bytes.NewReader(t))
-		if tok, err := dec.Token(); err != nil || tok != json.Delim('[') {
-			return errors.New("bad array")
-		}
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("trailing data")
+	}
+	return nil
+}
+
+// strictNested walks one JSON value from the token stream so nested objects
+// are checked once instead of reparsing each level.
+func strictNested(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	switch delim, ok := tok.(json.Delim); {
+	case ok && delim == '{':
+		seen := make(map[string]struct{})
 		for dec.More() {
-			var v json.RawMessage
-			if err := dec.Decode(&v); err != nil {
+			kt, err := dec.Token()
+			if err != nil {
 				return err
 			}
-			if err := strictValue(v); err != nil {
+			key, ok := kt.(string)
+			if !ok {
+				return errors.New("bad key")
+			}
+			folded := foldAlias(key)
+			if _, dup := seen[folded]; dup {
+				return errors.New("duplicate key")
+			}
+			seen[folded] = struct{}{}
+			if err := strictNested(dec); err != nil {
 				return err
 			}
 		}
-		if tok, err := dec.Token(); err != nil || tok != json.Delim(']') {
+		if tok, err = dec.Token(); err != nil || tok != json.Delim('}') {
+			return errors.New("unterminated object")
+		}
+	case ok && delim == '[':
+		for dec.More() {
+			if err := strictNested(dec); err != nil {
+				return err
+			}
+		}
+		if tok, err = dec.Token(); err != nil || tok != json.Delim(']') {
 			return errors.New("unterminated array")
 		}
-		if _, err := dec.Token(); err != io.EOF {
-			return errors.New("trailing data")
-		}
+	case ok:
+		return errors.New("bad value")
 	}
 	return nil
 }

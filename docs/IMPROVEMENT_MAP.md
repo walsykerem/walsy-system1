@@ -26,7 +26,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 | Doğrulama araçları | 5 CLI, 14 CI workflow, 24 finalgate claim | Digest pinleme, transcript, sürüm kapıları | 5/5 disiplin, 3/5 maliyet |
 | Testler | 129 dosya, 45.857 satır | 967 test fonksiyonu, 822 app testi | 4/5 kapsam, 2/5 bakım |
 
-Üretim kodu 21.572 satır. Test kodu 45.857 satır. Oran 2.1 test satırı karşılığı 1 üretim satırı.
+Üretim kodu 21.787 satır. Test kodu 45.857 satır. Oran 2.1 test satırı karşılığı 1 üretim satırı.
 
 ## Güçlü yönler
 

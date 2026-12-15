@@ -73,8 +73,8 @@ func soEndpointDefault() string {
 	return v
 }
 
-// sameSOEndpoint compares scheme, host, port and path without case noise.
-func sameSOEndpoint(a, b string) bool {
+// sameSOEndpointIgnoringQuery compares scheme, host, port and path without case noise.
+func sameSOEndpointIgnoringQuery(a, b string) bool {
 	ua, ea := url.Parse(a)
 	ub, eb := url.Parse(b)
 	if ea != nil || eb != nil {
@@ -83,6 +83,20 @@ func sameSOEndpoint(a, b string) bool {
 	return strings.EqualFold(ua.Scheme, ub.Scheme) &&
 		strings.EqualFold(ua.Hostname(), ub.Hostname()) &&
 		ua.Port() == ub.Port() && normSOPath(ua.Path) == normSOPath(ub.Path)
+}
+
+// sameSOEndpoint also requires the exact query string, so a credential scoped
+// to one endpoint cannot be sent with an attacker-controlled query.
+func sameSOEndpoint(a, b string) bool {
+	if !sameSOEndpointIgnoringQuery(a, b) {
+		return false
+	}
+	ua, ea := url.Parse(a)
+	ub, eb := url.Parse(b)
+	if ea != nil || eb != nil {
+		return true
+	}
+	return ua.RawQuery == ub.RawQuery
 }
 
 // normSOPath makes a trailing slash (and empty path) root-equivalent, so an
@@ -353,8 +367,7 @@ func envKeyOwnsEndpoint(env, base string) bool {
 		if bakedProviders[i].KeyEnv != env {
 			continue
 		}
-		b, err := url.Parse(bakedProviders[i].Base)
-		if err == nil && strings.EqualFold(u.Hostname(), b.Hostname()) && u.Port() == b.Port() {
+		if sameSOEndpoint(base, bakedProviders[i].Base) {
 			return true
 		}
 	}

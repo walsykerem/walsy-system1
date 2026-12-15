@@ -136,8 +136,8 @@ func toolsGateFrame(raw []byte, req struct {
 	if v, ok := args["state"]; !ok || json.Unmarshal(v, &state) != nil || state == "" {
 		return raw
 	}
+	phase := ""
 	if v, ok := args["phase"]; ok {
-		var phase string
 		if json.Unmarshal(v, &phase) != nil {
 			return raw
 		}
@@ -148,12 +148,14 @@ func toolsGateFrame(raw []byte, req struct {
 			return raw
 		}
 	}
-	for _, k := range []string{"item", "state", "phase"} {
+	for _, k := range []string{"item", "state"} {
 		if v, ok := args[k]; ok && len(v) > 0 {
 			params[k] = v
 		}
 	}
-	if _, ok := params["phase"]; !ok {
+	if phase != "" {
+		params["phase"] = args["phase"]
+	} else {
 		params["phase"] = json.RawMessage(`"before-model"`)
 	}
 	for _, k := range []string{"need_label", "no_scratch", "safe", "reversible", "authority", "calibrated", "opt_in"} {

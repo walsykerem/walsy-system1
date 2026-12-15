@@ -111,10 +111,15 @@ func upgradePackage(dir, installed, target string, install func(staging string) 
 		return err
 	}
 	for _, e := range entries {
-		if e.IsDir() && strings.HasPrefix(e.Name(), "pkg-") && e.Name() != "pkg-"+target {
-			if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
-				return err
-			}
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), "pkg-") || e.Name() == "pkg-"+target {
+			continue
+		}
+		v, ok := parseVersion(strings.TrimPrefix(e.Name(), "pkg-"))
+		if !ok || !versionLess(v, tv) {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+			return err
 		}
 	}
 	return nil

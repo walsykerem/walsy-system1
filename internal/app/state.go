@@ -843,7 +843,10 @@ func soModeStartupError() error {
 // render does not append a duplicate approver row per request.
 var (
 	soModeAuditMu   sync.Mutex
-	soModeAuditLast string
+	soModeAuditLast struct {
+		active bool
+		name   string
+	}
 )
 
 // soMode resolves the active mode. Env overrides the file; unknown values are
@@ -877,8 +880,9 @@ func soMode() string {
 		// soMode runs on every page render; audit the enforcing state once per
 		// change instead of appending the same row per request.
 		soModeAuditMu.Lock()
-		if name != soModeAuditLast {
-			soModeAuditLast = name
+		if !soModeAuditLast.active || name != soModeAuditLast.name {
+			soModeAuditLast.active = true
+			soModeAuditLast.name = name
 			if name == "" {
 				routerAudit("so_mode", "mode", "enforcing", "outcome", "denied")
 			} else {
@@ -888,7 +892,8 @@ func soMode() string {
 		soModeAuditMu.Unlock()
 	} else {
 		soModeAuditMu.Lock()
-		soModeAuditLast = ""
+		soModeAuditLast.active = false
+		soModeAuditLast.name = ""
 		soModeAuditMu.Unlock()
 	}
 	if v == "" {

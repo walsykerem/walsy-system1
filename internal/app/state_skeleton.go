@@ -153,6 +153,8 @@ func distillSOState(s StateSkeleton) (StateSkeleton, bool) {
 	for _, e := range s.Evidence {
 		add(e)
 	}
+	add(s.UntrustedText)
+	add(s.ToolOutput)
 	out := s
 	out.Truncated = true
 	if len(s.Prompts) > 0 {
@@ -160,6 +162,7 @@ func distillSOState(s StateSkeleton) (StateSkeleton, bool) {
 		out.Prompts = nil
 	}
 	out.State, out.Request, out.Criteria, out.Evidence = "", "", nil, nil
+	out.UntrustedText, out.ToolOutput = "", ""
 	if len(lines) == 0 {
 		return StateSkeleton{}, false
 	}

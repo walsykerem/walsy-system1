@@ -217,10 +217,23 @@ func shippedHash() string {
 	if err := json.Unmarshal(b, &manifest); err != nil {
 		die(err)
 	}
-	if len(manifest.Target.FileSHA256) != 64 {
+	if len(manifest.Target.FileSHA256) != 64 || !isHex64(manifest.Target.FileSHA256) {
 		die(fmt.Errorf("manifest file_sha256 = %q, want 64 hex chars", manifest.Target.FileSHA256))
 	}
 	return manifest.Target.FileSHA256
+}
+
+func isHex64(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+			return false
+		}
+	}
+	return true
 }
 
 // shaSource resolves a tracked test symlink before hashing the real file.

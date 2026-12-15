@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 
 	"walsy-system1/internal/app"
 )
@@ -65,13 +66,32 @@ func RedactKeyEcho(s, k string) string {
 	var b strings.Builder
 	b.WriteString("(?i)")
 	for _, r := range k {
-		lit := regexp.QuoteMeta(string(r))
-		esc := fmt.Sprintf("\\\\u%04x", r)
-		if r == '/' {
-			b.WriteString("(?:" + lit + "|" + esc + "|\\\\/)")
+		alts := []string{regexp.QuoteMeta(string(r))}
+		if r > 0xFFFF {
+			r1, r2 := utf16.EncodeRune(r)
+			alts = append(alts, fmt.Sprintf("\\\\u%04x\\\\u%04x", r1, r2))
 		} else {
-			b.WriteString("(?:" + lit + "|" + esc + ")")
+			alts = append(alts, fmt.Sprintf("\\\\u%04x", r))
 		}
+		switch r {
+		case '"':
+			alts = append(alts, regexp.QuoteMeta(`\"`))
+		case '\\':
+			alts = append(alts, regexp.QuoteMeta(`\\`))
+		case '/':
+			alts = append(alts, regexp.QuoteMeta(`\/`))
+		case '\b':
+			alts = append(alts, regexp.QuoteMeta(`\b`))
+		case '\f':
+			alts = append(alts, regexp.QuoteMeta(`\f`))
+		case '\n':
+			alts = append(alts, regexp.QuoteMeta(`\n`))
+		case '\r':
+			alts = append(alts, regexp.QuoteMeta(`\r`))
+		case '\t':
+			alts = append(alts, regexp.QuoteMeta(`\t`))
+		}
+		b.WriteString("(?:" + strings.Join(alts, "|") + ")")
 	}
 	re, err := regexp.Compile(b.String())
 	if err != nil {
@@ -86,38 +106,33 @@ func RedactBrokenKey(s, k string) string {
 		return s
 	}
 	isWS := func(c byte) bool { return c == ' ' || c == '\n' || c == '\r' || c == '\t' }
-	for {
-		found := -1
-		for i := 0; i < len(s) && found < 0; i++ {
-			j, m := i, 0
-			for j < len(s) && m < len(k) {
-				if isWS(s[j]) {
-					j++
-					continue
-				}
-				if s[j] != k[m] {
-					break
-				}
+	var b strings.Builder
+	last := 0
+	for i := 0; i < len(s); {
+		j, m := i, 0
+		for j < len(s) && m < len(k) {
+			if isWS(s[j]) {
 				j++
-				m++
+				continue
 			}
-			if m == len(k) {
-				found = i
-				end, mm := i, 0
-				for end < len(s) && mm < len(k) {
-					if isWS(s[end]) {
-						end++
-						continue
-					}
-					end++
-					mm++
-				}
-				s = s[:i] + "[REDACTED]" + s[end:]
+			if s[j] != k[m] {
 				break
 			}
+			j++
+			m++
 		}
-		if found < 0 {
-			return s
+		if m == len(k) {
+			b.WriteString(s[last:i])
+			b.WriteString("[REDACTED]")
+			last = j
+			i = j
+			continue
 		}
+		i++
 	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
 }

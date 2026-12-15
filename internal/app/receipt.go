@@ -668,10 +668,10 @@ func verifyReceiptChain(raw []byte, populated bool) *receiptChain {
 		}
 		return &receiptChain{}
 	}
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
+	if len(bytes.TrimSpace(raw)) == 0 {
 		return nil
 	}
+	trimmed := bytes.TrimSuffix(raw, []byte("\n"))
 	v := newReceiptVerifier()
 	for _, line := range bytes.Split(trimmed, []byte("\n")) {
 		if !v.addLine(line) {
@@ -1060,11 +1060,7 @@ func recoverRotatedReceiptStore(path string) *receiptChain {
 		return nil
 	}
 	recorded, err := readReceiptHead(hp)
-	if err != nil {
-		if !os.IsNotExist(err) {
-			return nil
-		}
-	} else if rec := strings.TrimSpace(string(recorded)); rec != seg.BaseHead && validReceiptDigest(rec) {
+	if err != nil || strings.TrimSpace(string(recorded)) != seg.BaseHead {
 		return nil
 	}
 	header, err := receiptSegmentHeader(seg.BaseSeq, base)
@@ -1095,7 +1091,7 @@ func verifyReceiptStream(r io.Reader, populated bool) *receiptChain {
 		line, err := readBoundedReceiptLine(br)
 		if len(line) > 0 {
 			line = bytes.TrimSuffix(line, []byte("\n"))
-			if len(line) > 0 && !v.addLine(line) {
+			if len(line) == 0 || !v.addLine(line) {
 				return nil
 			}
 		}

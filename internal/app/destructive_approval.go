@@ -55,8 +55,8 @@ type destructiveRequest struct {
 
 func destructiveClean(v string) string {
 	v = strings.Join(strings.Fields(v), " ")
-	if len(v) > 160 {
-		v = v[:160]
+	if r := []rune(v); len(r) > 160 {
+		v = string(r[:160])
 	}
 	if v == "" {
 		return "unspecified"
@@ -102,7 +102,7 @@ func destructiveQuestion(slot int, tightened bool) soQuestion {
 func destructiveApproved(d soDecision) bool {
 	return d.Choice == "approve" && !d.TimedOut && d.Reason == "" &&
 		(d.AnswerType == "" || d.AnswerType == "choice") &&
-		!math.IsNaN(d.Conf) && !math.IsInf(d.Conf, 0) && d.Conf >= destructiveConfidenceCut
+		!math.IsNaN(d.Conf) && !math.IsInf(d.Conf, 0) && d.Conf >= destructiveConfidenceCut && d.Conf <= 1
 }
 
 // destructiveFingerprint hashes the answer alone, not the prompt: the same

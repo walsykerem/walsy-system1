@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+
+	"walsy-system1/internal/app"
 )
 
 // SHA256Hex hashes bytes with the one digest the evidence pins use.
@@ -24,6 +26,9 @@ func ManifestDigest(path string) (string, error) {
 		Target struct {
 			FileSHA256 string `json:"file_sha256"`
 		} `json:"target"`
+	}
+	if _, err := app.StrictSOObject(raw, nil); err != nil {
+		return "", err
 	}
 	if err := json.Unmarshal(raw, &manifest); err != nil {
 		return "", err

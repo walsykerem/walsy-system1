@@ -1,8 +1,8 @@
-app test functions: 822
+app test functions: 829
 lrecon digest: 0e3cc49f1f5288f55110e780df76150bac69d9a14852910b3245cdf69a5396da
 lrecon kind: macho
 lrecon digest matches manifest
-ascii clean: 198 files
+ascii clean: 203 files
 internal/app/decision_items.json: OK
 SKIP 9/10: set WALSY_VERIFY_RELEASE=1 with RELEASE_APPROVAL and a config m1_approval_owner (compiled default endpoint also needs EVREN_API_KEY; validated override is keyless; M1 approval is pending)
 PASS 9/10, skipped: 9

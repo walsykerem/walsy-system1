@@ -196,46 +196,46 @@ var diffSecretAssign = regexp.MustCompile(`(?i)\\?["']?\b(password|passwd|pwd|se
 // raw shape never survives, and no secret is echoed.
 const credentialWithheld = "[withheld: credential]"
 
-// scrubText handles non-JSON user text: strip key=value secrets and Bearer
-// tokens, then replace credential-shaped spans with the write gate's own
-// matchers (diffSecretPatterns), never guess at structure.
+// scrubText handles non-JSON user text: strips secrets and auth tokens, then redacts credential spans.
 func scrubText(s string) string {
 	s = stripInvisibles(s)
 	fields := strings.Fields(s)
 	out := make([]string, 0, len(fields))
-	skipNext := false
+	skip := 0 // 1: next token, 2: comma-continued Digest parameters
 	for _, f := range fields {
-		if skipNext {
-			skipNext = false
-			// A header value starting with a scheme word (Authorization: Bearer x)
-			// hides the secret one token further along, so keep skipping.
-			if strings.ToLower(strings.Trim(f, ":,;\"'")) == "bearer" {
-				skipNext = true
+		word := strings.ToLower(strings.Trim(f, ":,;\"'"))
+		if skip == 2 {
+			if !strings.HasSuffix(f, ",") {
+				skip = 0
 			}
 			continue
 		}
-		lower := strings.ToLower(strings.Trim(f, ":,;\"'"))
-		if lower == "bearer" {
-			// Bare "Bearer" hides its value in the next token.
-			skipNext = true
+		if skip == 1 {
+			skip = 0
+			if n := schemeSkips[word]; n > 0 {
+				skip = n
+			}
 			continue
 		}
-		if strings.HasPrefix(lower, "bearer=") {
-			// The value rides in this same token, so nothing follows to skip.
+		if n := schemeSkips[word]; n > 0 {
+			skip = n
+			continue
+		}
+		if strings.HasPrefix(word, "bearer=") || strings.HasPrefix(word, "basic=") ||
+			strings.HasPrefix(word, "token=") || strings.HasPrefix(word, "negotiate=") {
 			continue
 		}
 		if i := strings.IndexByte(f, '='); i >= 0 && dropKey(f[:i]) {
 			continue
 		}
 		if strings.HasSuffix(f, ":") && dropKey(strings.TrimSuffix(f, ":")) {
-			skipNext = true
+			skip = 1
 			continue
 		}
 		out = append(out, f)
 	}
 	joined := strings.Join(out, " ")
-	// Redact every credential assignment independently. A placeholder or short
-	// first assignment must not hide a later real one; scrubUntrustedField
+	// Redact every credential assignment independently; scrubUntrustedField
 	// relies on this for its second pass to be idempotent.
 	joined = diffSecretAssign.ReplaceAllString(joined, credentialWithheld)
 	for _, re := range diffSecretPatterns {
@@ -260,6 +260,8 @@ func readBoundedRegular(f *os.File, max int) ([]byte, error) {
 
 // errReceiptLineTooLarge rejects one oversized line in a streamed segment
 // before it is buffered. ReadBytes would keep the whole line in memory.
+var schemeSkips = map[string]int{"bearer": 1, "basic": 1, "token": 1, "digest": 2, "negotiate": 1}
+
 var errReceiptLineTooLarge = errors.New("receipt line exceeds the size cap")
 
 // readBoundedReceiptLine streams one line, refusing an oversized line before

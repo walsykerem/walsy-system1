@@ -179,6 +179,13 @@ func finalgateShape(root, body string) error {
 	}
 	want := verifykit.ClaimIDs(claims)
 	got := map[string]bool{}
+	var malformedClaim error
+	for _, line := range strings.Split(body, "\n") {
+		if recordedClaimLine.MatchString(line) && recordedClaim.FindStringSubmatch(line) == nil {
+			malformedClaim = fmt.Errorf("evidence FINALGATE-CURRENT.txt has a malformed claim line: %q", line)
+			break
+		}
+	}
 	for _, m := range recordedClaim.FindAllStringSubmatch(body, -1) {
 		if got[m[1]] {
 			return fmt.Errorf("evidence FINALGATE-CURRENT.txt records claim K%s twice", m[1])
@@ -197,17 +204,42 @@ func finalgateShape(root, body string) error {
 	if len(got) != len(want) {
 		return fmt.Errorf("evidence FINALGATE-CURRENT.txt records %d claims, the final gate asserts %d", len(got), len(want))
 	}
-	v := recordedVerdict.FindStringSubmatch(body)
-	if v == nil {
+	if malformedClaim != nil {
+		return malformedClaim
+	}
+	var verdictLines [][]string
+	for _, line := range strings.Split(body, "\n") {
+		if !strings.HasPrefix(line, "VERDICT ") {
+			continue
+		}
+		v := recordedVerdict.FindStringSubmatch(line)
+		if v == nil {
+			return errors.New("evidence FINALGATE-CURRENT.txt has a malformed VERDICT line")
+		}
+		verdictLines = append(verdictLines, v)
+	}
+	if len(verdictLines) != 1 {
 		return errors.New("evidence FINALGATE-CURRENT.txt lacks a VERDICT COMPLETE n/n line")
 	}
+	v := verdictLines[0]
 	if v[1] != v[2] || v[1] != strconv.Itoa(len(want)) {
 		return fmt.Errorf("evidence FINALGATE-CURRENT.txt verdict %s/%s does not close %d claims", v[1], v[2], len(want))
 	}
-	a := recordedAggregate.FindStringSubmatch(body)
-	if a == nil {
+	var aggregateLines [][]string
+	for _, line := range strings.Split(body, "\n") {
+		if !strings.HasPrefix(line, "AGGREGATE ") {
+			continue
+		}
+		a := recordedAggregate.FindStringSubmatch(line)
+		if a == nil {
+			return errors.New("evidence FINALGATE-CURRENT.txt has a malformed AGGREGATE line")
+		}
+		aggregateLines = append(aggregateLines, a)
+	}
+	if len(aggregateLines) != 1 {
 		return errors.New("evidence FINALGATE-CURRENT.txt lacks an AGGREGATE ... open n line")
 	}
+	a := aggregateLines[0]
 	if a[1] != "0" {
 		return fmt.Errorf("evidence FINALGATE-CURRENT.txt records %s open claims", a[1])
 	}
@@ -287,7 +319,8 @@ var evidenceAnchors = map[string][]string{
 var (
 	recordedTests     = regexp.MustCompile(`(?m)^app test functions: ([0-9]+)$`)
 	recordedDigest    = regexp.MustCompile(`(?m)^lrecon digest: ([0-9a-f]{64})$`)
-	recordedClaim     = regexp.MustCompile(`(?m)^K([0-9]+)\s+done\s+([0-9]\.[0-9]{4})$`)
+	recordedClaim     = regexp.MustCompile(`(?m)^K([0-9]+)[ \t]+done[ \t]+([0-9]\.[0-9]{4})$`)
+	recordedClaimLine = regexp.MustCompile(`^K[0-9]+[ \t]`)
 	recordedClaimText = regexp.MustCompile(`^CLAIMTEXT ([0-9a-f]{64}) closed ([0-9]+)/([0-9]+)$`)
 	recordedVerdict   = regexp.MustCompile(`(?m)^VERDICT COMPLETE ([0-9]+)/([0-9]+)$`)
 	recordedAggregate = regexp.MustCompile(`(?m)^AGGREGATE .* open ([0-9]+)$`)
@@ -402,12 +435,38 @@ func binaryDigest(root string) (string, error) {
 // changelogHasHeading requires the tag to start a Markdown heading line, so a
 // release tag merely mentioned in prose cannot satisfy the gate.
 func changelogHasHeading(changelog, version string) bool {
+	if version == "" {
+		return false
+	}
+	fence := ""
 	for _, line := range strings.Split(changelog, "\n") {
+		t := strings.TrimSpace(line)
+		if fence != "" {
+			if strings.HasPrefix(t, fence) {
+				fence = ""
+			}
+			continue
+		}
+		if strings.HasPrefix(t, "```") {
+			fence = "```"
+			continue
+		}
+		if strings.HasPrefix(t, "~~~") {
+			fence = "~~~"
+			continue
+		}
 		if !strings.HasPrefix(line, "#") {
 			continue
 		}
-		rest := strings.TrimSpace(strings.TrimLeft(line, "#"))
-		if rest == version || strings.HasPrefix(rest, version+" ") {
+		level := 0
+		for level < len(line) && line[level] == '#' {
+			level++
+		}
+		if level > 6 || level == len(line) || (line[level] != ' ' && line[level] != '\t') {
+			continue
+		}
+		rest := strings.TrimSpace(line[level:])
+		if rest == version || strings.HasPrefix(rest, version+" ") || strings.HasPrefix(rest, version+"\t") {
 			return true
 		}
 	}
@@ -482,7 +541,7 @@ func run(thr float64) error {
 	}
 	body := map[string]any{
 		"model": "clef",
-		"state": fmt.Sprintf(finalStateFmt, version, localEvidence(root), owner, approvalConfigAsserted(version, manifestDigest(root))),
+		"state": fmt.Sprintf(finalStateFmt, version, localEvidence(root), owner, approvalConfigAsserted(version, digest)),
 		"questions": map[string]any{
 			"final": map[string]any{
 				"type":         "choice",

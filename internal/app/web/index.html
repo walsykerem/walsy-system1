@@ -402,7 +402,12 @@
     // A deep link (#logs) arrives with the document, before hashchange fires.
     // :target is unresolved while this inline script parses in Chrome, so read
     // the hash directly for the cold-load case.
-    var t = location.hash && document.getElementById(decodeURIComponent(location.hash.slice(1)));
+    var t = null;
+    if (location.hash) {
+      var rawHash = location.hash.slice(1);
+      try { t = document.getElementById(decodeURIComponent(rawHash)); }
+      catch (err) { t = document.getElementById(rawHash); }
+    }
     if (t) loadSheetFrame(t);
     setBackgroundInert(t);
     if (t) {
@@ -481,6 +486,7 @@
       keyBtn.addEventListener('click', function () {
         if (!keyEnabled()) return;
         var provider = document.getElementById('keytest-provider').value;
+        var retry = false;
         keyBtn.disabled = true;
         fetch('/api/keytest', {method: 'POST', headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({provider: provider, model: keyModel.value})})
@@ -496,13 +502,13 @@
             if (j.status === 403 || j.status === 404) {
               var options = keyModel.options;
               var next = options[keyModel.selectedIndex + 1];
-              if (next) { keyModel.value = next.value; keyModel.dispatchEvent(new Event('change')); keyBtn.click(); }
+              if (next) { retry = true; keyModel.value = next.value; keyModel.dispatchEvent(new Event('change')); keyBtn.click(); }
             }
           })
           .catch(function (err) {
             keyResult.textContent = err && err.message ? err.message : 'TEST UNAVAILABLE';
           })
-          .finally(function () { keyBtn.disabled = !keyEnabled(); });
+          .finally(function () { if (!retry) keyBtn.disabled = !keyEnabled(); });
       });
     }
     // The reload above puts the page back at the top; the toast in the URL is

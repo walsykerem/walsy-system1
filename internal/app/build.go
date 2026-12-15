@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -95,7 +96,12 @@ func saveBuildTarget(id string) error {
 // tag is repo metadata (0644), not a dashboard state file: read only the first
 // bounded line and reject control characters so it cannot forge state content.
 func releaseVersion(sourceDir string) string {
-	data, err := os.ReadFile(filepath.Join(sourceDir, "release.tag"))
+	f, err := os.Open(filepath.Join(sourceDir, "release.tag"))
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 513))
 	if err != nil {
 		return ""
 	}
