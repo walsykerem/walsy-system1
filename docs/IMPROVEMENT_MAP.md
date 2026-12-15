@@ -24,9 +24,9 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 | Durum ve güvenlik | 7 dosya | 0700/0600 state, anahtar redaction, receipt zinciri, upgrade | 5/5 |
 | Dashboard ve UI | 5 dosya | Web UI, süreç başlatma, tek sahiplik claim dosyası | 4/5 |
 | Doğrulama araçları | 5 CLI, 14 CI workflow, 24 finalgate claim | Digest pinleme, transcript, sürüm kapıları | 5/5 disiplin, 3/5 maliyet |
-| Testler | 134 dosya, 46.381 satır | 993 test fonksiyonu, 838 app testi | 4/5 kapsam, 2/5 bakım |
+| Testler | 134 dosya, 46.407 satır | 993 test fonksiyonu, 838 app testi | 4/5 kapsam, 2/5 bakım |
 
-Üretim kodu 21.865 satır. Test kodu 46.381 satır. Oran 2.1 test satırı karşılığı 1 üretim satırı.
+Üretim kodu 21.897 satır. Test kodu 46.407 satır. Oran 2.1 test satırı karşılığı 1 üretim satırı.
 
 ## Güçlü yönler
 
@@ -60,7 +60,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 
 ### F01 Test accretion dominates the tree
 
-- Kanıt: 134 Go test files and 46381 test LOC versus 67 production Go files and 21865 LOC. 2 sim_* files are 84 LOC and 8 fix* files are 366 LOC.
+- Kanıt: 134 Go test files and 46407 test LOC versus 67 production Go files and 21897 LOC. 2 sim_* files are 84 LOC and 8 fix* files are 366 LOC.
 - Sınıf: overengineering (`answer_confidence=0.8440`, `confidence=0.3754`, `p=0.8440`)
 - Öncelik: P1 (`answer_confidence=0.8266`, `confidence=0.3345`, `p=0.8266`)
 - Efor: medium (`answer_confidence=0.9556`, `confidence=0.7380`, `p=0.9556`)

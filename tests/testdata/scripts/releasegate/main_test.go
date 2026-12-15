@@ -26,6 +26,13 @@ func TestVerdict(t *testing.T) {
 		{"wrong type", soAnswer{Type: "score", Choice: "complete", Confidence: 0.95}, true},
 		{"incomplete high", soAnswer{Type: "choice", Choice: "incomplete", Confidence: 0.95}, true},
 		{"complete low", soAnswer{Type: "choice", Choice: "complete", Confidence: 0.5}, true},
+		{"complete probabilities", soAnswer{Type: "choice", Choice: "complete", Confidence: 0.95,
+			Probabilities: map[string]float64{"complete": 0.9, "incomplete": 0.1}}, false},
+		{"conflicting probabilities", soAnswer{Type: "choice", Choice: "complete", Confidence: 0.95,
+			Probabilities: map[string]float64{"complete": 0.2, "incomplete": 0.8}}, true},
+		{"bad probability sum", soAnswer{Type: "choice", Choice: "complete", Confidence: 0.95,
+			Probabilities: map[string]float64{"complete": 0.9, "incomplete": 0.9}}, true},
+		{"noul abstain", soAnswer{Type: "choice", Choice: "complete", Confidence: 0.95, Noul: true}, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -56,6 +63,9 @@ func TestDecodeResponseWithRoutedModel(t *testing.T) {
 	}
 	if out.Answers["final"].Choice != "complete" {
 		t.Fatalf("choice = %q", out.Answers["final"].Choice)
+	}
+	if out, err := decodeResponse(strings.NewReader(`{"model":"clef","answers":{"final":{"type":"choice","choice":"complete","confidence":0.9,"noul":false}}}`)); err != nil || out.Answers["final"].Noul {
+		t.Fatalf("noul=false answer rejected or misdecoded: %v %+v", err, out.Answers["final"])
 	}
 }
 

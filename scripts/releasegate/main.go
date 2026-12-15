@@ -29,6 +29,7 @@ type soAnswer struct {
 	Choice        string             `json:"choice"`
 	Score         float64            `json:"score"`
 	Confidence    float64            `json:"confidence"`
+	Noul          bool               `json:"noul"`
 	Probabilities map[string]float64 `json:"probabilities"`
 	Legend        json.RawMessage    `json:"legend"`
 }
@@ -667,8 +668,17 @@ func verdict(a soAnswer, thr float64) error {
 	if a.Type != "choice" {
 		return fmt.Errorf("final answer type %q is not choice", a.Type)
 	}
-	if a.Choice != "complete" || a.Confidence < thr || a.Confidence > 1 {
-		return fmt.Errorf("final label %q confidence %.3f is not complete at >= %.3f", a.Choice, a.Confidence, thr)
+	v, reason, ok := app.ValidateSOChoiceAnswer(app.SOAnswerCheck{Type: a.Type, Choice: a.Choice,
+		Confidence: a.Confidence, Noul: a.Noul, Probabilities: a.Probabilities},
+		[]string{"complete", "incomplete", "hold"})
+	if !ok {
+		return fmt.Errorf("final answer invalid: %s", reason)
+	}
+	if v.Type != "choice" || v.Noul {
+		return fmt.Errorf("final answer type %q is not a choice", v.Type)
+	}
+	if v.Choice != "complete" || v.Confidence < thr {
+		return fmt.Errorf("final label %q confidence %.3f is not complete at >= %.3f", v.Choice, v.Confidence, thr)
 	}
 	return nil
 }

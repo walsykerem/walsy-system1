@@ -5,6 +5,29 @@ import (
 	"fmt"
 )
 
+// SOAnswerCheck is the subset of a System One answer a release decision uses.
+// ValidateSOChoiceAnswer runs it through the same validator as the relay so
+// release gates cannot accept a verdict the runtime would reject.
+type SOAnswerCheck struct {
+	Type          string
+	Choice        string
+	Confidence    float64
+	Noul          bool
+	Probabilities map[string]float64
+}
+
+// ValidateSOChoiceAnswer normalizes one choice answer against criteria labels.
+func ValidateSOChoiceAnswer(a SOAnswerCheck, criteria []string) (SOAnswerCheck, string, bool) {
+	q := soQuestion{Type: "choice", Criteria: make(map[string]string, len(criteria))}
+	for _, c := range criteria {
+		q.Criteria[c] = c
+	}
+	v, reason, ok := validSOAnswer(soAnswer{Type: a.Type, Choice: a.Choice, Confidence: a.Confidence,
+		Noul: a.Noul, Probabilities: a.Probabilities}, q)
+	return SOAnswerCheck{Type: v.Type, Choice: v.Choice, Confidence: v.Confidence,
+		Noul: v.Noul, Probabilities: v.Probabilities}, reason, ok
+}
+
 // StrictSOObject decodes one size-capped SO JSON object with duplicate,
 // case-variant, unknown-key and trailing-data rejection. Used by the release
 // and final gates; allowlist nil accepts every exact-case top-level key.

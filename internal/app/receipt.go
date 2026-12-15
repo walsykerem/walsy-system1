@@ -922,10 +922,9 @@ func writeReceiptHead(path string, sum [32]byte) error {
 	if err := os.Rename(tmp, path); err != nil {
 		return err
 	}
-	if newHead {
-		return syncReceiptDir(filepath.Dir(path))
-	}
-	return nil
+	// The rename replaces a directory entry even when the head already exists,
+	// so its directory entry needs the same flush as a new sidecar.
+	return syncReceiptDir(filepath.Dir(path))
 }
 
 func receiptHeadSum(h []byte) [32]byte {

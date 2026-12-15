@@ -577,11 +577,27 @@ func TestRcpWriteReceiptHeadFsyncsBeforeRename(t *testing.T) {
 		calls++
 		return realSync(f)
 	}
+	realDirSync := syncReceiptDir
+	t.Cleanup(func() { syncReceiptDir = realDirSync })
+	dirCalls := 0
+	syncReceiptDir = func(dir string) error {
+		dirCalls++
+		return realDirSync(dir)
+	}
 	if err := writeReceiptHead(hp, sum); err != nil {
 		t.Fatal(err)
 	}
 	if calls != 1 {
 		t.Fatalf("head fsync calls = %d, want 1", calls)
+	}
+	if err := writeReceiptHead(hp, chainHash(nil, []byte("y"))); err != nil {
+		t.Fatal(err)
+	}
+	if dirCalls != 2 {
+		t.Fatalf("head dir fsync calls = %d, want 2 for create and replace", dirCalls)
+	}
+	if err := writeReceiptHead(hp, sum); err != nil {
+		t.Fatal(err)
 	}
 	rec, err := os.ReadFile(hp)
 	if err != nil {
