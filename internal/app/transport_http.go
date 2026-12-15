@@ -441,7 +441,9 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 		writesBody := out.status >= 200 && out.status != http.StatusNoContent
 		w.Header().Set("X-Decision-Elapsed-MS", strconv.FormatInt(time.Since(started).Milliseconds(), 10))
 		w.WriteHeader(out.status)
-		relayLog("server", out.body)
+		if writesBody && len(out.body) > 0 {
+			relayLog("server", out.body)
+		}
 		// 1xx and 204 carry no body; net/http drops a write after those
 		// statuses, so skip it instead of relying on that silent discard.
 		if writesBody {

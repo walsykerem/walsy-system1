@@ -74,7 +74,7 @@ func maybeOpenDashboard(addr string) {
 	}
 	if err := openDashboardURL(u); err != nil {
 		fmt.Fprintln(os.Stderr, "dashboard: auto-open failed:", err)
-		_ = os.Remove(path)
+		releaseDashboardClaim(path, addr)
 		return
 	}
 	go watchDashboardClaim(path, addr)
@@ -122,6 +122,11 @@ func dashboardClaimMatches(path, addr string) bool {
 }
 
 func releaseDashboardClaim(path, addr string) {
+	unlock, err := lockClaimFile(path)
+	if err != nil {
+		return
+	}
+	defer unlock()
 	if !dashboardClaimMatches(path, addr) {
 		return
 	}
@@ -186,30 +191,35 @@ func claimOwner(path string, claim dashboardClaim, live func(dashboardClaim) boo
 	return dashboardClaim{}, false, nil
 }
 
-const (
-	claimLockTimeout = 2 * time.Second
-	claimLockStale   = 2 * time.Second
-)
+const claimLockTimeout = 2 * time.Second
 
 // lockClaimFile serialises the stale-check/remove/create sequence across
 // processes. A lock left by a crashed process is broken after its short TTL.
 func lockClaimFile(path string) (func(), error) {
 	lock := path + ".lock"
+	f, err := os.OpenFile(lock, os.O_CREATE|os.O_RDWR|noFollowFlag, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, fmt.Errorf("claim lock is not a regular file: %s", path)
+	}
 	deadline := time.Now().Add(claimLockTimeout)
 	for {
-		f, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		err := tryLockFileExclusive(f)
 		if err == nil {
-			_ = f.Close()
-			return func() { _ = os.Remove(lock) }, nil
+			return func() {
+				_ = unlockFile(f)
+				_ = f.Close()
+			}, nil
 		}
-		if !os.IsExist(err) {
+		if !lockWouldBlock(err) {
+			_ = f.Close()
 			return nil, err
 		}
-		if st, statErr := os.Stat(lock); statErr == nil && time.Since(st.ModTime()) > claimLockStale {
-			_ = os.Remove(lock)
-			continue
-		}
 		if time.Now().After(deadline) {
+			_ = f.Close()
 			return nil, fmt.Errorf("claim lock busy: %s", path)
 		}
 		time.Sleep(5 * time.Millisecond)
@@ -244,6 +254,11 @@ func claimMCPInstance() (dashboardClaim, string, error) {
 }
 
 func releaseMCPInstance(path string, claim dashboardClaim) {
+	unlock, err := lockClaimFile(path)
+	if err != nil {
+		return
+	}
+	defer unlock()
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return

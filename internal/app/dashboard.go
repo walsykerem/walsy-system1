@@ -279,10 +279,14 @@ func decodeRequest(w http.ResponseWriter, r *http.Request, v any) bool {
 		return false
 	}
 	dec := json.NewDecoder(boundTransportBody(w, r, maxRequestBytes))
-	if dec.Decode(v) != nil {
+	var raw json.RawMessage
+	if dec.Decode(&raw) != nil || dec.Decode(&struct{}{}) != io.EOF {
 		return false
 	}
-	return dec.Decode(&struct{}{}) == io.EOF
+	if _, err := strictObject(raw, maxRequestBytes, nil); err != nil {
+		return false
+	}
+	return json.Unmarshal(raw, v) == nil
 }
 
 // stateMu serializes dashboard writes. Every mutating POST is a

@@ -43,6 +43,9 @@ func runToolsServer(in io.Reader, out io.Writer) {
 		}
 		// A malformed frame, a non-object frame and a notification are all
 		// skipped without a reply; none of them ends the session.
+		if _, err := strictObject(line, maxStdioFrame, nil); err != nil {
+			return
+		}
 		if json.Unmarshal(line, &req) != nil || len(req.ID) == 0 {
 			return
 		}
@@ -127,21 +130,21 @@ func toolsGateFrame(raw []byte, req struct {
 		return raw
 	}
 	var item, state string
-	if raw, ok := args["item"]; !ok || json.Unmarshal(raw, &item) != nil || item == "" {
+	if v, ok := args["item"]; !ok || json.Unmarshal(v, &item) != nil || item == "" {
 		return raw
 	}
-	if raw, ok := args["state"]; !ok || json.Unmarshal(raw, &state) != nil || state == "" {
+	if v, ok := args["state"]; !ok || json.Unmarshal(v, &state) != nil || state == "" {
 		return raw
 	}
-	if raw, ok := args["phase"]; ok {
+	if v, ok := args["phase"]; ok {
 		var phase string
-		if json.Unmarshal(raw, &phase) != nil {
+		if json.Unmarshal(v, &phase) != nil {
 			return raw
 		}
 	}
-	if raw, ok := args["strict"]; ok {
+	if v, ok := args["strict"]; ok {
 		var strict bool
-		if json.Unmarshal(raw, &strict) != nil {
+		if json.Unmarshal(v, &strict) != nil {
 			return raw
 		}
 	}

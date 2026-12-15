@@ -625,6 +625,11 @@ func shellExpansion(body string) bool {
 		if (c == '>' || c == '<') && i+1 < len(body) && body[i+1] == '(' {
 			return true
 		}
+		if c == '{' && i+1 < len(body) && body[i+1] != ' ' && body[i+1] != '\t' && body[i+1] != '\n' {
+			if j := strings.IndexAny(body[i+1:], "} \t\n"); j >= 0 && body[i+1+j] == '}' {
+				return true
+			}
+		}
 	}
 	return false
 }

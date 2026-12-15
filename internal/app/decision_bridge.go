@@ -569,8 +569,7 @@ func passesKeyConfRule(d soDecision) bool {
 // Upgrade only with a measured sweep.
 func (d *decisionBridge) reaskLowConfidence(state string, first routeResult) routeResult {
 	if first.Reason != "so-low-conf" || first.LastDecision.Choice == "" ||
-		!first.LastDecision.MarginKnown || first.LastDecision.Margin >= 0.10 ||
-		routerBreakerOpen("systemone") || routerBudgetLeft() <= 0 {
+		!first.LastDecision.MarginKnown || first.LastDecision.Margin >= 0.10 {
 		return first
 	}
 	var env stateEnvelope
@@ -743,7 +742,7 @@ func (d *decisionBridge) decideWithKey(request []byte, base *[32]byte, identitie
 	// shortcut: only a >0.8 admit arms the hold; a 0.80 boundary admit stays
 	// reversible so conf 0.79 on a new state abstains (FA4). Upgrade: per-item
 	// hysteresis thresholds from the registry.
-	if r.Reason == "so-low-conf" && r.LastDecision.Conf >= 0.75 && d.holdStrongFor(gen) {
+	if r.Reason == "so-low-conf" && r.LastDecision.Conf >= 0.75 && d.pin.generation() == gen && d.holdStrongFor(gen) {
 		// Carry the label and steer route() just derived: an admitted decision
 		// that cannot say what it admitted is downstream noise. The bucket stays
 		// honest too: confBucket(0.79) is "" because a sub-cut answer carries no
@@ -987,12 +986,23 @@ func receiptFrameID(f frame) string {
 			case json.Number:
 				return x.String()
 			case string:
+				if isJSONNumberText(x) {
+					return "s:" + x
+				}
 				return x
 			}
 		}
 	}
 	h := sha256.Sum256(f.Raw)
 	return hex.EncodeToString(h[:])[:16]
+}
+
+func isJSONNumberText(s string) bool {
+	if s == "" || !json.Valid([]byte(s)) {
+		return false
+	}
+	c := s[0]
+	return c == '-' || (c >= '0' && c <= '9')
 }
 
 // receiptWorthy excludes named Layer 0/static outcomes: they are answered
@@ -1156,7 +1166,8 @@ func (d *decisionBridge) enforcingGate(request []byte, identities ...sessionIden
 		}
 		return nil, false
 	}
-	if f.Method != "initialize" && f.Method != "tools/call" {
+	m := strings.ToLower(f.Method)
+	if m != "initialize" && m != "tools/call" {
 		return nil, false
 	}
 	tool := toolName(f.Params)
@@ -1180,20 +1191,20 @@ func (d *decisionBridge) enforcingGate(request []byte, identities ...sessionIden
 	ident := d.decisionCall(request, identities).ident
 	if soMode() == soModeEnforcing {
 		soConfigMu.RLock()
-		liveKeySet, livePin := soAPIKey() != "", soOracleIdentity()
+		liveKeySet, livePin, liveEndpoint := soAPIKey() != "", soOracleIdentity(), soEndpoint
 		soConfigMu.RUnlock()
-		if !ident.valid || ident.keySet != liveKeySet || string(ident.pin) != string(livePin) || ident.endpoint != soEndpoint {
+		if !ident.valid || ident.keySet != liveKeySet || string(ident.pin) != string(livePin) || ident.endpoint != liveEndpoint {
 			routerAudit("gate", "reason", "so-unpinned-oracle", "method", f.Method)
 			return block("blocked: decision unavailable (so-unpinned-oracle)")
 		}
 	}
 	// Only a session frame that passed both trust checks starts a new budget.
-	if f.Method == "initialize" {
+	if m == "initialize" {
 		routerBudgetReset()
 	}
 	var writePath, writeBody string
 	var writeCheck bool
-	if f.Method == "tools/call" {
+	if m == "tools/call" {
 		args := toolArgs(f.Params)
 		// The raw-args scan always runs, so metadata alongside a file body
 		// (e.g. api_key next to content) cannot escape the diff-only path, and a
@@ -1248,14 +1259,14 @@ func (d *decisionBridge) enforcingGate(request []byte, identities ...sessionIden
 	if soMode() == "enforcing" && steerBlocks(r) {
 		return block(withSteer("blocked", r.Steer))
 	}
-	if f.Method == "tools/call" && r.Decision == decDeny {
+	if m == "tools/call" && r.Decision == decDeny {
 		// A refusal never touched its target. Advisory mode relays it, but it
 		// must not license a later write to the same path.
 		return nil, false
 	}
 	// Only a call that passed every refusal may license a later write. Checking
 	// earlier let a refused call record a path as touched.
-	if f.Method == "tools/call" {
+	if m == "tools/call" {
 		guard := d.guard.inspect(tool, toolArgs(f.Params))
 		if guard.blocked {
 			if guard.commit != nil {
@@ -1341,7 +1352,7 @@ func (d *decisionBridge) advisoryHooks(request []byte) {
 	}
 	// Advisory is fail-open: a guard hit is recorded only, so the default mode
 	// still shows which writes enforcing mode would have refused.
-	if f.Method == "tools/call" {
+	if strings.ToLower(f.Method) == "tools/call" {
 		if reason, hit := d.guard.check(tool, toolArgs(f.Params)); hit {
 			routerAudit("writeguard", "mode", "advisory",
 				"tool", tool, "reason", guardReasonCode(reason))

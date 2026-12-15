@@ -1001,7 +1001,11 @@ func savePrompts(ps []Prompt) error {
 	}
 	// loadPrompts reads a corrupt prompts.json as "no prompts", so writing here
 	// would destroy the operator's text without a word. Keep the bytes first.
-	if old, rerr := readStateFile(path); rerr == nil && len(old) > 0 {
+	old, rerr := readStateFile(path)
+	if rerr != nil {
+		return rerr
+	}
+	if len(old) > 0 {
 		var probe []Prompt
 		if json.Unmarshal(old, &probe) != nil {
 			bak := path + ".corrupt-" + strconv.FormatInt(time.Now().UnixNano(), 10)

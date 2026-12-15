@@ -118,6 +118,9 @@ func withReceiptLock(fn func() error) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
+	if _, err := stateRootIfSafe(filepath.Dir(path)); err != nil {
+		return err
+	}
 	// Validate the descriptor we actually opened: an Lstat-then-open pair would
 	// let a symlink swapped in between be followed. O_NOFOLLOW refuses a symlink
 	// at the path outright, O_NONBLOCK keeps a FIFO from blocking the open, and
@@ -163,6 +166,9 @@ func receiptStorePath() (string, error) {
 // copying or fabricating a second ledger. A foreign file there fails closed.
 func linkReceiptEvidence(store, evidence string) error {
 	if err := os.MkdirAll(filepath.Dir(evidence), 0700); err != nil {
+		return err
+	}
+	if _, err := stateRootIfSafe(filepath.Dir(evidence)); err != nil {
 		return err
 	}
 	st, err := os.Lstat(evidence)
@@ -516,6 +522,29 @@ func (v *receiptVerifier) finish(populated bool) *receiptChain {
 // artifact and is repaired; a different complete digest is a rollback unless
 // it is exactly one verified record behind. A missing sidecar is repaired only
 // for a one-record chain, the only window where no sidecar write was due.
+func readReceiptHead(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|noFollowFlag|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() || st.Size() > 1<<16 {
+		return nil, errReceiptUnsafeFile
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, (1<<16)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > 1<<16 {
+		return nil, errReceiptUnsafeFile
+	}
+	return raw, nil
+}
+
 func verifyReceiptSidecar(digests [][]byte, total int) bool {
 	if len(digests) == 0 {
 		return false
@@ -525,7 +554,7 @@ func verifyReceiptSidecar(digests [][]byte, total int) bool {
 		return false
 	}
 	prev := digests[len(digests)-1]
-	recorded, err := os.ReadFile(hp)
+	recorded, err := readReceiptHead(hp)
 	if err != nil {
 		if !os.IsNotExist(err) || total > 2 {
 			return false
@@ -946,7 +975,7 @@ func recoverRotatedReceiptStore(path string) *receiptChain {
 	if err != nil {
 		return nil
 	}
-	recorded, err := os.ReadFile(hp)
+	recorded, err := readReceiptHead(hp)
 	if err != nil {
 		if !os.IsNotExist(err) {
 			return nil

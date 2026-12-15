@@ -330,10 +330,16 @@ func TestBrgRegistryThresholds(t *testing.T) {
 	if _, ok := decisionItemFor(""); ok {
 		t.Fatal("empty id must not resolve")
 	}
-	// Duplicate ids collapse to the last definition.
-	dup := parseDecisionItems([]byte(`{"items":[{"id":"x","gate":true},{"id":"x","gate":false}]}`))
-	if len(dup) != 1 || dup["x"].Gate {
-		t.Fatalf("duplicate id handling: len=%d gate=%v", len(dup), dup["x"].Gate)
+	// Duplicate and empty ids are malformed registry data and fail loud.
+	for _, raw := range []string{`{"items":[{"id":"x"},{"id":"x"}]}`, `{"items":[{"id":""}]}`} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Fatalf("malformed registry accepted: %s", raw)
+				}
+			}()
+			parseDecisionItems([]byte(raw))
+		}()
 	}
 	// threshold edge cases: 0/negative/>=global fall back to the global cut.
 	base := decisionItem{}
