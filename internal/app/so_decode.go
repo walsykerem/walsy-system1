@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"unicode/utf8"
 )
 
 // strictObject decodes a JSON object at a trust boundary: size-capped, exactly
@@ -16,6 +17,9 @@ import (
 func strictObject(raw []byte, maxBytes int, allowlist map[string]bool) (map[string]json.RawMessage, error) {
 	if maxBytes > 0 && len(raw) > maxBytes {
 		return nil, errors.New("too large")
+	}
+	if !utf8.Valid(raw) {
+		return nil, errors.New("invalid UTF-8")
 	}
 	out, err := strictFields(raw, allowlist)
 	if err != nil {

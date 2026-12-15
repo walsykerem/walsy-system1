@@ -55,6 +55,12 @@ func parseDecisionItems(raw []byte) map[string]decisionItem {
 	}
 	index := make(map[string]decisionItem, len(f.Items))
 	for _, it := range f.Items {
+		if it.ID == "" {
+			panic("decision_items.json has an item with an empty id")
+		}
+		if _, dup := index[it.ID]; dup {
+			panic("decision_items.json has duplicate item id: " + it.ID)
+		}
 		index[it.ID] = it
 	}
 	return index

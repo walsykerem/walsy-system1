@@ -221,22 +221,24 @@ func validSOProbeBody(body []byte) bool {
 }
 
 // comboModel returns the model id a step probes: the step's own model, else
-// the last segment of its name, else the System One default. The full model
-// id matters - "typesafe/jev-1.14" is a different model than "jev-1.14".
+// one the provider actually serves, else the last segment of its name, else
+// the System One default. The full model id matters - "typesafe/jev-1.14" is a
+// different model than "jev-1.14".
 func comboModel(s ComboStep) string {
 	if s.Model != "" {
 		return s.Model
 	}
-	if i := strings.LastIndexByte(s.Name, '/'); i >= 0 && i+1 < len(s.Name) {
-		return s.Name[i+1:]
-	}
 	// No model on the step: ask for one the provider actually serves. A made-up
 	// id (e.g. "clef" on a provider that only serves its own model) makes a live
 	// endpoint look down: keyless 404 fails, and a keyed 4xx blames the key.
+	// Check the registry before slicing the name: provider names may contain '/'.
 	if models, err := loadModels(); err == nil {
 		if list := models[s.Name]; len(list) > 0 {
 			return list[0]
 		}
+	}
+	if i := strings.LastIndexByte(s.Name, '/'); i >= 0 && i+1 < len(s.Name) {
+		return s.Name[i+1:]
 	}
 	return soProbeModel
 }

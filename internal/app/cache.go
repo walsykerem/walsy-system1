@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math/big"
 	"sort"
 	"strconv"
@@ -206,6 +207,10 @@ func canonicalState(s string) string {
 	dec := json.NewDecoder(strings.NewReader(s))
 	dec.UseNumber()
 	if err := dec.Decode(&v); err != nil {
+		return "raw:" + encString(s)
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
 		return "raw:" + encString(s)
 	}
 	var b strings.Builder

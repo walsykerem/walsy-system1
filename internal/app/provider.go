@@ -133,6 +133,9 @@ func loadRegistryFromWithOverrides(path string) ([]provider, map[string]bool, er
 
 // readRegistryData applies the 0600 regular non-symlink trust boundary.
 func readRegistryData(path string) ([]byte, error) {
+	if _, err := stateRootIfSafe(filepath.Dir(path)); err != nil {
+		return nil, fmt.Errorf("registry dir rejected")
+	}
 	st, err := os.Lstat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -227,6 +230,9 @@ func writeRegistryLines(lines []provider) error {
 	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
+		return fmt.Errorf("registry dir failed")
+	}
+	if _, err := stateRootIfSafe(dir); err != nil {
 		return fmt.Errorf("registry dir failed")
 	}
 	var b strings.Builder

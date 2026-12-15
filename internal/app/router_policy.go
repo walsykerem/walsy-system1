@@ -497,18 +497,23 @@ var (
 	auditDirPath string
 )
 
-// auditDirReady creates ~/.walsy-system1 once per HOME. Auditing every relay
-// frame makes MkdirAll's stat per row pure overhead; a changed HOME re-runs it,
-// and a vanished directory is retried by the caller.
+// auditDirReady creates ~/.walsy-system1 and proves every time that the root
+// is still the private real directory, so swapping it for a symlink after the
+// first row cannot redirect later audit writes.
 func auditDirReady(home string) bool {
 	dir := filepath.Join(home, routerDir)
 	auditDirMu.Lock()
 	defer auditDirMu.Unlock()
-	if auditDirPath == dir {
-		return true
+	if _, err := os.Lstat(dir); os.IsNotExist(err) {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			warnAuditUnavailable(err)
+			auditDirPath = ""
+			return false
+		}
 	}
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	if _, err := stateRootIfSafe(dir); err != nil {
 		warnAuditUnavailable(err)
+		auditDirPath = ""
 		return false
 	}
 	auditDirPath = dir

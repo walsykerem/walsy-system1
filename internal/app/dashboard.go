@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"mime"
 	"net"
 	"net/http"
 	"os"
@@ -292,14 +293,19 @@ const maxRequestBytes = 1 << 16
 // decodeRequest accepts only a single JSON value with the expected content
 // type. A trailing value is rejected so a request cannot hide a second body.
 func decodeRequest(w http.ResponseWriter, r *http.Request, v any) bool {
-	if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || !strings.EqualFold(mediaType, "application/json") {
 		return false
 	}
 	dec := json.NewDecoder(boundTransportBody(w, r, maxRequestBytes))
-	if dec.Decode(v) != nil {
+	var raw json.RawMessage
+	if dec.Decode(&raw) != nil || dec.Decode(&struct{}{}) != io.EOF {
 		return false
 	}
-	return dec.Decode(&struct{}{}) == io.EOF
+	if _, err := strictObject(raw, maxRequestBytes, nil); err != nil {
+		return false
+	}
+	return json.Unmarshal(raw, v) == nil
 }
 
 // stateMu serializes dashboard writes. Every mutating POST is a
@@ -670,7 +676,7 @@ func soReleaseComplete() bool {
 		return false
 	}
 	if _, err := StrictSOObject(raw, map[string]bool{
-		"model": true, "routed_model": true, "answers": true, "usage": true,
+		"model": true, "routed_model": true, "provider": true, "answers": true, "usage": true,
 		"session_id": true, "prompt_cache_key": true, "id": true,
 	}); err != nil {
 		return false
@@ -678,6 +684,7 @@ func soReleaseComplete() bool {
 	var out struct {
 		Model          string              `json:"model"`
 		RoutedModel    string              `json:"routed_model"`
+		Provider       string              `json:"provider"`
 		Answers        map[string]soAnswer `json:"answers"`
 		Usage          json.RawMessage     `json:"usage"`
 		SessionID      string              `json:"session_id"`
@@ -690,7 +697,7 @@ func soReleaseComplete() bool {
 		return false
 	}
 	a, ok := out.Answers["release"]
-	if !ok || a.Type != "choice" || !strings.EqualFold(a.Choice, "complete") || a.Confidence < 0.8 || a.Confidence > 1 {
+	if !ok || !strings.EqualFold(strings.TrimSpace(a.Type), "choice") || !strings.EqualFold(strings.TrimSpace(a.Choice), "complete") || a.Confidence < 0.8 || a.Confidence > 1 {
 		return false
 	}
 	models := []string{out.Model, out.RoutedModel}
@@ -853,7 +860,7 @@ func NewDashboardHandler() http.Handler {
 						routerAudit("quota", "provider", req.Provider, "status", "429", "reason", "retry-after", "count", fmt.Sprintf("%d", secs), "outcome", "exhausted")
 					}
 				}
-				if status == http.StatusOK {
+				if status >= 200 && status < 300 {
 					writeJSON(w, http.StatusOK, map[string]any{"status": 200, "result": "WINNER " + selected, "winner": selected})
 					return
 				}
@@ -1252,6 +1259,9 @@ func startDashboardWithMCP(ctx context.Context, port string) {
 		go func() {
 			if err := serveDashboardContext(ctx, ln); err != nil && err != http.ErrServerClosed {
 				fmt.Fprintln(os.Stderr, "dashboard:", err)
+			}
+			if cur, ok := mcpDashboardAddr.Load().(string); ok && cur == addr {
+				mcpDashboardAddr.Store("")
 			}
 		}()
 	}

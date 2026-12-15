@@ -155,6 +155,9 @@ func checkDstReceiptChainIntegrity(t *testing.T) {
 
 func checkDstProviderExplicitLocal(t *testing.T) {
 	home := t.TempDir()
+	if err := os.Chmod(home, 0700); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HOME", home)
 	t.Setenv("WALSY_SO_MODE", soModeAdvisory)
 	routerReset()

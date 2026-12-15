@@ -342,7 +342,8 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 		// Reserve the session pin only now: a request refused above (method,
 		// origin, body, frame, protocol version) must not consume one of the
 		// maxSessionPins slots that legitimate sessions need.
-		identity, pinned := d.refreshIdentityForSession(r.Header.Get(mcpSessionHeader))
+		sid := r.Header.Get(mcpSessionHeader)
+		identity, pinned, fresh := d.sessionIdentityForRequest(sid)
 		if enforcing {
 			if !pinned {
 				routerAudit("gate", "reason", "session-pin-unavailable", "method", f.Method)
@@ -376,12 +377,23 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 				recordDenial("promotion-missing")
 				setMCPProtocolVersion(w, r)
 				mirrorSEP2243(w, r)
+				if f.ID == nil {
+					w.WriteHeader(http.StatusAccepted)
+					return
+				}
 				w.Header().Set("Content-Type", "application/json")
 				w.Header().Set("X-Content-Type-Options", "nosniff")
 				w.WriteHeader(http.StatusOK)
 				_, _ = w.Write(rpcError(f.ID, -32001, "blocked: promotion preconditions missing"))
 				return
 			}
+		}
+		if fresh && !d.commitSessionIdentity(sid, identity) && enforcing {
+			routerAudit("gate", "reason", "session-pin-unavailable", "method", f.Method)
+			recordDenial("http-enforcing")
+			mirrorSEP2243(w, r)
+			writeHTTPJSONError(w, http.StatusServiceUnavailable, "decision unavailable (session pin)")
+			return
 		}
 
 		out := proxyResult{status: http.StatusOK, body: body}
@@ -392,7 +404,14 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 		// 202 with no body; echoing the frame - or a fabricated {"id":null,...}
 		// error - would be an unparseable reply to nobody.
 		if f.ID == nil {
-			out = proxyResult{status: http.StatusAccepted}
+			var hdr http.Header
+			if !out.failed {
+				hdr = out.headers.Clone()
+				if hdr != nil {
+					hdr.Del("Content-Type")
+				}
+			}
+			out = proxyResult{status: http.StatusAccepted, headers: hdr}
 		}
 
 		// Only our own frames and JSON bodies are JSON. An upstream HTML error
@@ -434,7 +453,9 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 		writesBody := out.status >= 200 && out.status != http.StatusNoContent
 		w.Header().Set("X-Decision-Elapsed-MS", strconv.FormatInt(time.Since(started).Milliseconds(), 10))
 		w.WriteHeader(out.status)
-		relayLog("server", out.body)
+		if writesBody && len(out.body) > 0 {
+			relayLog("server", out.body)
+		}
 		// 1xx and 204 carry no body; net/http drops a write after those
 		// statuses, so skip it instead of relying on that silent discard.
 		if writesBody {

@@ -6,7 +6,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 
 ## Yöntem
 
-- grepika ile 312 dosya indekslendi. 66 üretim Go dosyasının sembol haritası çıkarıldı.
+- grepika ile 312 dosya indekslendi. 67 üretim Go dosyasının sembol haritası çıkarıldı.
 - Embedding modeli `qwen/qwen3-embedding-8b`, 256 boyut.
 - Rerank modeli `qwen/qwen3-vl-reranker-8b`. Her bulgu için en yüksek rerank skoru kaydedildi.
 - System One modeli `clef`. Her madde için sınıflandırma, öncelik ve efor ayrı `choice` sorularıyla onaylandı.
@@ -24,9 +24,9 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 | Durum ve güvenlik | 7 dosya | 0700/0600 state, anahtar redaction, receipt zinciri, upgrade | 5/5 |
 | Dashboard ve UI | 5 dosya | Web UI, süreç başlatma, tek sahiplik claim dosyası | 4/5 |
 | Doğrulama araçları | 5 CLI, 14 CI workflow, 24 finalgate claim | Digest pinleme, transcript, sürüm kapıları | 5/5 disiplin, 3/5 maliyet |
-| Testler | 118 dosya, 44.432 satır | 915 test fonksiyonu, 770 app testi | 4/5 kapsam, 2/5 bakım |
+| Testler | 129 dosya, 45.857 satır | 967 test fonksiyonu, 822 app testi | 4/5 kapsam, 2/5 bakım |
 
-Üretim kodu 21.005 satır. Test kodu 44.365 satır. Oran 2.2 test satırı karşılığı 1 üretim satırı.
+Üretim kodu 21.572 satır. Test kodu 45.857 satır. Oran 2.1 test satırı karşılığı 1 üretim satırı.
 
 ## Güçlü yönler
 
@@ -60,7 +60,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 
 ### F01 Test accretion dominates the tree
 
-- Kanıt: 117 Go test files and 44061 test LOC versus 66 production Go files and 20796 LOC. 2 sim_* files are 84 LOC and 8 fix* files are 366 LOC.
+- Kanıt: 129 Go test files and 45857 test LOC versus 67 production Go files and 21572 LOC. 2 sim_* files are 84 LOC and 8 fix* files are 366 LOC.
 - Sınıf: overengineering (`answer_confidence=0.8440`, `confidence=0.3754`, `p=0.8440`)
 - Öncelik: P1 (`answer_confidence=0.8266`, `confidence=0.3345`, `p=0.8266`)
 - Efor: medium (`answer_confidence=0.9556`, `confidence=0.7380`, `p=0.9556`)

@@ -16,6 +16,9 @@ func check(t *testing.T, cond bool, msg string) {
 
 func writeProviders(t *testing.T, dir, content string, mode os.FileMode) string {
 	t.Helper()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	p := filepath.Join(dir, "providers.txt")
 	if err := os.WriteFile(p, []byte(content), mode); err != nil {
 		t.Fatal(err)

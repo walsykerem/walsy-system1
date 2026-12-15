@@ -1,0 +1,1 @@
+../../tests/testdata/internal/app/edge_mcp_edge_test.go

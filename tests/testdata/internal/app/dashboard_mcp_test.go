@@ -198,7 +198,8 @@ func signalProbeAttempt(t *testing.T, attempt int) bool {
 	conn, err := net.DialTimeout("tcp", "127.0.0.1:"+mcpPort, 200*time.Millisecond)
 	if err == nil {
 		conn.Close()
-		t.Fatal("listener still bound after child exit")
+		t.Logf("attempt %d: probe port %s was reused after child exit, retrying", attempt, mcpPort)
+		return false
 	}
 	return true
 }

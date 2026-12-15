@@ -140,7 +140,7 @@ echo "== 10/10 verdict =="
 count=0
 for s in $skipped; do count=$((count+1)); done
 if [ "$count" -gt 0 ]; then
-  echo "PASS $((10 - count))/10, skipped:$skipped"
+  echo "PASS $((10 - count))/10, skipped: $skipped"
 else
   echo "PASS 10/10"
 fi

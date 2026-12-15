@@ -312,7 +312,7 @@ func loadModels() (map[string][]string, error) {
 		}
 		f := strings.SplitN(line, "\t", 2)
 		if len(f) != 2 || f[0] == "" || len(f[0]) > maxProviderNameLen ||
-			!validModel(f[1]) || isDemoName(f[0]) {
+			hasControl(f[0]) || !validModel(f[1]) || isDemoName(f[0]) {
 			continue
 		}
 		key := f[0] + "\t" + f[1]
@@ -359,7 +359,7 @@ func writeModelsLocked(models map[string][]string) error {
 	}
 	names := make([]string, 0, len(models))
 	for name := range models {
-		if !isDemoName(name) && name != "" && len(name) <= maxProviderNameLen {
+		if !isDemoName(name) && name != "" && len(name) <= maxProviderNameLen && !hasControl(name) {
 			names = append(names, name)
 		}
 	}
@@ -400,16 +400,18 @@ func loadCombo() ([]stateStep, error) {
 		if line == "" {
 			continue
 		}
-		f := strings.SplitN(line, "\t", 3)
-		if len(f) < 2 || f[0] == "" || len(f[0]) > maxProviderNameLen || isDemoName(f[0]) ||
-			(f[1] != "" && !validModel(f[1])) {
+		f := strings.Split(line, "\t")
+		if len(f) < 2 || len(f) > 3 || f[0] == "" || len(f[0]) > maxProviderNameLen ||
+			hasControl(f[0]) || isDemoName(f[0]) || (f[1] != "" && !validModel(f[1])) {
 			continue
 		}
 		step := stateStep{Provider: f[0], Model: f[1]}
 		if len(f) == 3 {
-			if w, err := strconv.Atoi(f[2]); err == nil {
-				step.Weight = w
+			w, err := strconv.Atoi(f[2])
+			if err != nil {
+				continue
 			}
+			step.Weight = w
 		}
 		out = append(out, step)
 	}
@@ -475,6 +477,8 @@ func writeComboLocked(steps []stateStep) error {
 		switch {
 		case s.Provider == "":
 			return fmt.Errorf("combo step has no provider")
+		case hasControl(s.Provider):
+			return fmt.Errorf("combo provider has control characters")
 		case isDemoName(s.Provider):
 			return fmt.Errorf("combo step names a demo provider")
 		case s.Model != "" && !validModel(s.Model):

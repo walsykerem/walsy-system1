@@ -268,6 +268,9 @@ func releaseMCPInstance(path string, claim dashboardClaim) {
 }
 
 func dashboardReachable(addr string) bool {
+	if _, err := dashboardURL(addr); err != nil {
+		return false
+	}
 	client := http.Client{Timeout: 300 * time.Millisecond}
 	resp, err := client.Get("http://" + addr + "/")
 	if err != nil {

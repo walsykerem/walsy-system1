@@ -36,6 +36,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	fp := verifykit.FingerprintClaims(claims)
+	if err := verifykit.ValidateClaimFacts(".", claims); err != nil {
+		fmt.Fprintf(stderr, "STALE PIN: %v\n", err)
+		return 1
+	}
 	dir := filepath.Join("scripts", "finalgate", "evidence")
 	if err := checkCurrent(filepath.Join(dir, "FINALGATE-CURRENT.txt"), claims, fp); err != nil {
 		fmt.Fprintf(stderr, "STALE PIN: %v\n", err)

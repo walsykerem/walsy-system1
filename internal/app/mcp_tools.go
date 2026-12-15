@@ -2,6 +2,7 @@ package app
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,12 +43,15 @@ func runToolsServer(in io.Reader, out io.Writer) {
 		}
 		// A malformed frame, a non-object frame and a notification are all
 		// skipped without a reply; none of them ends the session.
+		if _, err := strictObject(line, maxStdioFrame, nil); err != nil {
+			return
+		}
 		if json.Unmarshal(line, &req) != nil || len(req.ID) == 0 {
 			return
 		}
 		idemKey := ""
 		if req.Method == "tools/call" && replayableTool(req.Params) {
-			idemKey = string(req.ID) + "\x00" + strconv.FormatUint(d.pin.generation(), 10) + "\x00" + string(req.Params)
+			idemKey = string(req.ID) + "\x00" + strconv.FormatUint(d.pin.generation(), 10) + "\x00" + canonicalReplayJSON(req.Params)
 			if cached, ok := replies[idemKey]; ok {
 				_ = enc.Encode(cached)
 				return
@@ -81,6 +85,20 @@ func runToolsServer(in io.Reader, out io.Writer) {
 
 // replayableTool names the only tool whose repeated frame must reuse its first
 // reply; other tools read live state and must not return a cached answer.
+func canonicalReplayJSON(raw []byte) string {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if dec.Decode(&v) != nil {
+		return string(raw)
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return string(raw)
+	}
+	return string(b)
+}
+
 func replayableTool(params json.RawMessage) bool {
 	var call struct {
 		Name string `json:"name"`
@@ -111,6 +129,25 @@ func toolsGateFrame(raw []byte, req struct {
 	if json.Unmarshal(call.Arguments, &args) != nil || json.Unmarshal(req.Params, &params) != nil {
 		return raw
 	}
+	var item, state string
+	if v, ok := args["item"]; !ok || json.Unmarshal(v, &item) != nil || item == "" {
+		return raw
+	}
+	if v, ok := args["state"]; !ok || json.Unmarshal(v, &state) != nil || state == "" {
+		return raw
+	}
+	if v, ok := args["phase"]; ok {
+		var phase string
+		if json.Unmarshal(v, &phase) != nil {
+			return raw
+		}
+	}
+	if v, ok := args["strict"]; ok {
+		var strict bool
+		if json.Unmarshal(v, &strict) != nil {
+			return raw
+		}
+	}
 	for _, k := range []string{"item", "state", "phase"} {
 		if v, ok := args[k]; ok && len(v) > 0 {
 			params[k] = v
@@ -140,6 +177,14 @@ func toolsGateFrame(raw []byte, req struct {
 	return b
 }
 
+func rpcFailure(code int, message, dataCode string) map[string]any {
+	return map[string]any{
+		"code":    code,
+		"message": message,
+		"data":    map[string]any{"code": dataCode},
+	}
+}
+
 func toolsReply(id json.RawMessage, method string, params json.RawMessage, d *decisionBridge, frameDec ...soDecision) map[string]any {
 	base := map[string]any{"jsonrpc": "2.0", "id": id}
 	switch method {
@@ -147,7 +192,7 @@ func toolsReply(id json.RawMessage, method string, params json.RawMessage, d *de
 		base["result"] = map[string]any{
 			"protocolVersion": "2025-06-18",
 			"capabilities":    map[string]any{"tools": map[string]any{}},
-			"serverInfo":      map[string]any{"name": "walsy-system1", "version": "0.1.0"},
+			"serverInfo":      map[string]any{"name": "walsy-system1", "version": currentVersion()},
 		}
 	case "tools/list":
 		base["result"] = map[string]any{"tools": []any{toolStatusDef, toolAuditDef, toolDecideDef}}
@@ -157,19 +202,19 @@ func toolsReply(id json.RawMessage, method string, params json.RawMessage, d *de
 			Arguments json.RawMessage `json:"arguments"`
 		}
 		if err := json.Unmarshal(params, &call); err != nil {
-			base["error"] = map[string]any{"code": -32602, "message": "invalid params"}
+			base["error"] = rpcFailure(-32602, "invalid params", "invalid_params")
 			return base
 		}
 		text, err := callTool(call.Name, call.Arguments, d, frameDec...)
 		if err != nil {
-			base["error"] = map[string]any{"code": -32602, "message": err.Error()}
+			base["error"] = rpcFailure(-32602, err.Error(), toolErrorCode(err))
 			return base
 		}
 		base["result"] = map[string]any{"content": []any{map[string]any{"type": "text", "text": text}}}
 	case "ping":
 		base["result"] = map[string]any{}
 	default:
-		base["error"] = map[string]any{"code": -32601, "message": "method not found"}
+		base["error"] = rpcFailure(-32601, "method not found", "method_not_found")
 	}
 	return base
 }
@@ -233,6 +278,19 @@ func callTool(name string, args json.RawMessage, d *decisionBridge, frameDec ...
 		return toolsDecideWithBridge(a.Item, a.State, a.Phase, a.Strict, d, frameDec...), nil
 	}
 	return "", errors.New("unknown tool")
+}
+
+func toolErrorCode(err error) string {
+	switch {
+	case errors.Is(err, errAuditUnavailable):
+		return "audit_unavailable"
+	case err.Error() == "unknown tool":
+		return "unknown_tool"
+	case strings.Contains(err.Error(), "unmarshal"):
+		return "invalid_params"
+	default:
+		return "tool_error"
+	}
 }
 
 // decideReply is the one reply shape; confidence 0 and empty strings are absent.
@@ -378,13 +436,15 @@ func isAuditError(status string) bool {
 	return status == "malformed" || strings.HasPrefix(status, "error_")
 }
 
+var errAuditUnavailable = errors.New("audit file unavailable")
+
 func toolsAudit(limit int, errorsOnly bool) (string, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 50
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "", err
+		return "", errAuditUnavailable
 	}
 	path := filepath.Join(home, routerDir, routerAuditName)
 	st, err := os.Lstat(path)
@@ -392,44 +452,55 @@ func toolsAudit(limit int, errorsOnly bool) (string, error) {
 		if os.IsNotExist(err) {
 			return `{"count":0,"events":[]}`, nil
 		}
-		return "", err
+		return "", errAuditUnavailable
 	}
 	if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
-		return "", fmt.Errorf("audit path %s is not a regular file", path)
+		return "", fmt.Errorf("%w: not a regular file", errAuditUnavailable)
 	}
 	f, err := os.OpenFile(path, os.O_RDONLY|noFollowFlag|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return "", err
+		return "", errAuditUnavailable
 	}
 	defer f.Close()
 	// fstat the opened handle, not the earlier Lstat: the tail decision and the
 	// read bound must describe the inode actually opened.
 	fst, err := f.Stat()
 	if err != nil {
-		return "", err
+		return "", errAuditUnavailable
 	}
 	if !fst.Mode().IsRegular() {
-		return "", fmt.Errorf("audit path %s is not a regular file", path)
+		return "", fmt.Errorf("%w: not a regular file", errAuditUnavailable)
 	}
 	tail := fst.Size() > int64(maxHTTPFrame)
+	tailOffset := fst.Size() - int64(maxHTTPFrame)
 	if tail {
-		if _, err := f.Seek(-int64(maxHTTPFrame), io.SeekEnd); err != nil {
-			return "", err
+		if _, err := f.Seek(tailOffset, io.SeekStart); err != nil {
+			return "", errAuditUnavailable
 		}
 	}
 	data, err := io.ReadAll(io.LimitReader(f, int64(maxHTTPFrame)+1))
 	if err != nil {
-		return "", err
+		return "", errAuditUnavailable
 	}
 	if len(data) > maxHTTPFrame {
-		return "", fmt.Errorf("audit file grew during read: %s", path)
+		return "", fmt.Errorf("%w: grew during read", errAuditUnavailable)
 	}
 	if tail {
-		// Seek starts mid-line; only lines after the first newline are whole.
-		if i := strings.IndexByte(string(data), '\n'); i >= 0 {
-			data = data[i+1:]
-		} else {
-			data = nil
+		// Seek may start mid-line; drop the partial line unless the byte
+		// before the window is a newline, in which case line one is whole.
+		boundary := false
+		if tailOffset > 0 {
+			var prev [1]byte
+			if _, err := f.ReadAt(prev[:], tailOffset-1); err == nil && prev[0] == '\n' {
+				boundary = true
+			}
+		}
+		if !boundary {
+			if i := strings.IndexByte(string(data), '\n'); i >= 0 {
+				data = data[i+1:]
+			} else {
+				data = nil
+			}
 		}
 	}
 	lines := strings.Split(string(data), "\n")

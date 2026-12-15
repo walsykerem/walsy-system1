@@ -170,10 +170,14 @@ func finalgateShape(root, body string) error {
 	if !strings.Contains(body, currentRunMarker) {
 		return errors.New("evidence FINALGATE-CURRENT.txt lacks a FINALGATE RUN CURRENT marker")
 	}
-	want, err := finalgateClaimIDs(root)
+	claims, err := verifykit.ReadClaims(filepath.Join(root, filepath.FromSlash("scripts/finalgate/main.go")))
 	if err != nil {
 		return err
 	}
+	if err := verifykit.ValidateClaimFacts(root, claims); err != nil {
+		return err
+	}
+	want := verifykit.ClaimIDs(claims)
 	got := map[string]bool{}
 	for _, m := range recordedClaim.FindAllStringSubmatch(body, -1) {
 		if got[m[1]] {

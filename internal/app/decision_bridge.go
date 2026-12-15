@@ -142,9 +142,11 @@ func (d *decisionBridge) releaseSessionPin(sid string) {
 // Interleaved sessions keep their own pins, so a rotation inside one session
 // still fails closed. The shared fields remain for legacy callers and advisory
 // receipts; the returned snapshot is what the enforcing gate compares.
-func (d *decisionBridge) refreshIdentityForSession(sid string) (sessionIdentity, bool) {
+// sessionIdentityForRequest resolves the identity for sid without storing a
+// fresh session pin. Callers that refuse the request must not consume a slot.
+func (d *decisionBridge) sessionIdentityForRequest(sid string) (sessionIdentity, bool, bool) {
 	if sid != "" && !validSessionID(sid) {
-		return sessionIdentity{}, false
+		return sessionIdentity{}, false, false
 	}
 	now := time.Now()
 	d.mu.Lock()
@@ -154,10 +156,10 @@ func (d *decisionBridge) refreshIdentityForSession(sid string) (sessionIdentity,
 		if p, ok := d.sessionPins[sid]; ok {
 			p.lastSeen = now
 			d.sessionPins[sid] = p
-			return p.identity, true
+			return p.identity, true, false
 		}
 		if len(d.sessionPins) >= maxSessionPins {
-			return sessionIdentity{}, false
+			return sessionIdentity{}, false, false
 		}
 	}
 	soConfigMu.RLock()
@@ -166,8 +168,36 @@ func (d *decisionBridge) refreshIdentityForSession(sid string) (sessionIdentity,
 	soConfigMu.RUnlock()
 	d.sessionID = sid
 	d.keySet, d.oraclePin, d.endpointSnapshot = ident.keySet, ident.pin, ident.endpoint
-	if sid != "" {
-		d.sessionPins[sid] = pinnedSession{identity: ident, lastSeen: now}
+	return ident, true, sid != ""
+}
+
+// commitSessionIdentity stores the pin for a fresh session after the request
+// passed the gate. An existing pin is never overwritten.
+func (d *decisionBridge) commitSessionIdentity(sid string, ident sessionIdentity) bool {
+	if sid == "" {
+		return true
+	}
+	now := time.Now()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.pruneSessionPins(now)
+	if _, ok := d.sessionPins[sid]; ok {
+		return true
+	}
+	if len(d.sessionPins) >= maxSessionPins {
+		return false
+	}
+	d.sessionPins[sid] = pinnedSession{identity: ident, lastSeen: now}
+	return true
+}
+
+func (d *decisionBridge) refreshIdentityForSession(sid string) (sessionIdentity, bool) {
+	ident, pinned, fresh := d.sessionIdentityForRequest(sid)
+	if !pinned {
+		return sessionIdentity{}, false
+	}
+	if fresh && !d.commitSessionIdentity(sid, ident) {
+		return sessionIdentity{}, false
 	}
 	return ident, true
 }
@@ -539,8 +569,7 @@ func passesKeyConfRule(d soDecision) bool {
 // Upgrade only with a measured sweep.
 func (d *decisionBridge) reaskLowConfidence(state string, first routeResult) routeResult {
 	if first.Reason != "so-low-conf" || first.LastDecision.Choice == "" ||
-		!first.LastDecision.MarginKnown || first.LastDecision.Margin >= 0.10 ||
-		routerBreakerOpen("systemone") || routerBudgetLeft() <= 0 {
+		!first.LastDecision.MarginKnown || first.LastDecision.Margin >= 0.10 {
 		return first
 	}
 	var env stateEnvelope
@@ -713,7 +742,7 @@ func (d *decisionBridge) decideWithKey(request []byte, base *[32]byte, identitie
 	// shortcut: only a >0.8 admit arms the hold; a 0.80 boundary admit stays
 	// reversible so conf 0.79 on a new state abstains (FA4). Upgrade: per-item
 	// hysteresis thresholds from the registry.
-	if r.Reason == "so-low-conf" && r.LastDecision.Conf >= 0.75 && d.holdStrongFor(gen) {
+	if r.Reason == "so-low-conf" && r.LastDecision.Conf >= 0.75 && d.pin.generation() == gen && d.holdStrongFor(gen) {
 		// Carry the label and steer route() just derived: an admitted decision
 		// that cannot say what it admitted is downstream noise. The bucket stays
 		// honest too: confBucket(0.79) is "" because a sub-cut answer carries no
@@ -957,12 +986,23 @@ func receiptFrameID(f frame) string {
 			case json.Number:
 				return x.String()
 			case string:
+				if isJSONNumberText(x) || strings.HasPrefix(x, "s:") {
+					return "s:" + x
+				}
 				return x
 			}
 		}
 	}
 	h := sha256.Sum256(f.Raw)
 	return hex.EncodeToString(h[:])[:16]
+}
+
+func isJSONNumberText(s string) bool {
+	if s == "" || !json.Valid([]byte(s)) {
+		return false
+	}
+	c := s[0]
+	return c == '-' || (c >= '0' && c <= '9')
 }
 
 // receiptWorthy excludes named Layer 0/static outcomes: they are answered
@@ -1007,19 +1047,20 @@ func (d *decisionBridge) emitReceiptDetailed(r routeResult, method, tool string,
 		Choice: det.Choice, AdmitDeny: admit, Outcome: outcome,
 		LatencyMS: det.LatencyMS, FrameID: det.FrameID, TS: det.TS,
 	}
+	pin, endpoint := d.pinIdentity()
 	// N8.2: advisory degraded exceptions are signed and time-bounded. The
 	// keyed identity is RAM-only; no endpoint or key text reaches the ledger.
 	if r.Reason == "so-degraded" && soMode() != soModeEnforcing {
 		rec.ExpiresAt = time.Now().Add(30 * time.Minute).Unix()
-		rec.Signature = d.receiptSignature(rec)
+		rec.Signature = receiptSignatureWithPin(rec, pin)
 		// H2: never chain a signed record whose accountability fields disagree
 		// with its own signature (a field order or split-brain bug).
-		if !d.receiptSignatureValid(rec) {
+		if !receiptSignatureValidWithPin(rec, pin) {
 			routerAudit("receipt", "status", "dropped", "reason", "signature-mismatch")
 			return
 		}
 	}
-	if fp := healthFingerprintWithEndpoint(d.identityEndpoint()); fp != nil {
+	if fp := healthFingerprintWithEndpoint(endpoint); fp != nil {
 		rec.ItemsSHA256, _ = fp["items_sha256"].(string)
 		rec.ReceiptSHA256, _ = fp["receipt_sha256"].(string)
 		rec.BuildSHA, _ = fp["build_sha"].(string)
@@ -1032,7 +1073,11 @@ func (d *decisionBridge) emitReceiptDetailed(r routeResult, method, tool string,
 }
 
 func (d *decisionBridge) receiptSignature(rec receipt) string {
-	m := hmac.New(sha256.New, d.identityPin())
+	return receiptSignatureWithPin(rec, d.identityPin())
+}
+
+func receiptSignatureWithPin(rec receipt, pin []byte) string {
+	m := hmac.New(sha256.New, pin)
 	for _, part := range []string{rec.Event, rec.Decision, rec.Reason, rec.Method, rec.Tool,
 		rec.Bucket, rec.FrameID, rec.TS, rec.AdmitDeny, rec.Outcome, rec.Item, rec.GateKey,
 		strconv.FormatInt(rec.LatencyMS, 10), strconv.FormatInt(rec.ExpiresAt, 10)} {
@@ -1046,10 +1091,14 @@ func (d *decisionBridge) receiptSignature(rec receipt) string {
 // a receipt whose AdmitDeny, Outcome, Item, GateKey or LatencyMS was altered
 // after signing is rejected rather than trusted.
 func (d *decisionBridge) receiptSignatureValid(rec receipt) bool {
+	return receiptSignatureValidWithPin(rec, d.identityPin())
+}
+
+func receiptSignatureValidWithPin(rec receipt, pin []byte) bool {
 	if rec.Signature == "" {
 		return false
 	}
-	want := d.receiptSignature(rec)
+	want := receiptSignatureWithPin(rec, pin)
 	return hmac.Equal([]byte(rec.Signature), []byte(want))
 }
 
@@ -1112,6 +1161,12 @@ func rpcError(id json.RawMessage, code int, msg string) []byte {
 // sessionIdentity pins the calling Streamable HTTP session instead of the
 // bridge-wide shared fields.
 func (d *decisionBridge) enforcingGate(request []byte, identities ...sessionIdentity) ([]byte, bool) {
+	soConfigMu.RLock()
+	defer soConfigMu.RUnlock()
+	return d.enforcingGateLocked(request, identities...)
+}
+
+func (d *decisionBridge) enforcingGateLocked(request []byte, identities ...sessionIdentity) ([]byte, bool) {
 	f, err := decodeFrame(request)
 	if err != nil {
 		// A frame the relay cannot decode cannot be gated. decodeFrame rejects
@@ -1126,7 +1181,8 @@ func (d *decisionBridge) enforcingGate(request []byte, identities ...sessionIden
 		}
 		return nil, false
 	}
-	if f.Method != "initialize" && f.Method != "tools/call" {
+	m := strings.ToLower(f.Method)
+	if m != "initialize" && m != "tools/call" {
 		return nil, false
 	}
 	tool := toolName(f.Params)
@@ -1149,21 +1205,19 @@ func (d *decisionBridge) enforcingGate(request []byte, identities ...sessionIden
 	// in enforcing mode. Advisory mode never consults the pin.
 	ident := d.decisionCall(request, identities).ident
 	if soMode() == soModeEnforcing {
-		soConfigMu.RLock()
-		liveKeySet, livePin := soAPIKey() != "", soOracleIdentity()
-		soConfigMu.RUnlock()
-		if !ident.valid || ident.keySet != liveKeySet || string(ident.pin) != string(livePin) || ident.endpoint != soEndpoint {
+		liveKeySet, livePin, liveEndpoint := soAPIKey() != "", soOracleIdentity(), soEndpoint
+		if !ident.valid || ident.keySet != liveKeySet || string(ident.pin) != string(livePin) || ident.endpoint != liveEndpoint {
 			routerAudit("gate", "reason", "so-unpinned-oracle", "method", f.Method)
 			return block("blocked: decision unavailable (so-unpinned-oracle)")
 		}
 	}
 	// Only a session frame that passed both trust checks starts a new budget.
-	if f.Method == "initialize" {
+	if m == "initialize" {
 		routerBudgetReset()
 	}
 	var writePath, writeBody string
 	var writeCheck bool
-	if f.Method == "tools/call" {
+	if m == "tools/call" {
 		args := toolArgs(f.Params)
 		// The raw-args scan always runs, so metadata alongside a file body
 		// (e.g. api_key next to content) cannot escape the diff-only path, and a
@@ -1218,34 +1272,42 @@ func (d *decisionBridge) enforcingGate(request []byte, identities ...sessionIden
 	if soMode() == "enforcing" && steerBlocks(r) {
 		return block(withSteer("blocked", r.Steer))
 	}
-	if f.Method == "tools/call" && r.Decision == decDeny {
+	if m == "tools/call" && r.Decision == decDeny {
 		// A refusal never touched its target. Advisory mode relays it, but it
 		// must not license a later write to the same path.
 		return nil, false
 	}
 	// Only a call that passed every refusal may license a later write. Checking
 	// earlier let a refused call record a path as touched.
-	if f.Method == "tools/call" {
-		if reason, blocked := d.guard.check(tool, toolArgs(f.Params)); blocked {
-			routerAudit("writeguard", "tool", tool, "reason", reason)
-			return block("blocked: " + reason)
+	if m == "tools/call" {
+		guard := d.guard.inspect(tool, toolArgs(f.Params))
+		if guard.blocked {
+			if guard.commit != nil {
+				guard.commit()
+			}
+			routerAudit("writeguard", "tool", tool, "reason", guard.reason)
+			return block("blocked: " + guard.reason)
 		}
 		// Recheck immediately before relay: the precheck snapshot may have been
 		// swapped for a victim during the SO wait.
 		if writeCheck {
 			if v := diffSecurityCheck(writePath, oldContentOnDisk(writePath), writeBody); v.Refuse {
+				if guard.commit != nil {
+					guard.commit()
+				}
 				routerAudit("diffguard", "tool", tool, "reason", "post-decision-"+v.Code)
 				return block("blocked: " + v.Steer)
 			}
 		}
-	}
-	// Spend only after the decision and any enforcing refusal: an admitted or
-	// steered tool call is the budget boundary, not every policy check.
-	if f.Method == "tools/call" {
+		// Spend only after the decision and any enforcing refusal: an admitted or
+		// steered tool call is the budget boundary, not every policy check.
 		if _, max, spent := routerBudgetSpend(); !spent {
 			routerAudit("budget", "tool", tool, "budget", "exhausted",
 				"count", strconv.Itoa(max))
 			return block(budgetSteer(max))
+		}
+		if guard.commit != nil {
+			guard.commit()
 		}
 	}
 	return nil, false
@@ -1303,7 +1365,7 @@ func (d *decisionBridge) advisoryHooks(request []byte) {
 	}
 	// Advisory is fail-open: a guard hit is recorded only, so the default mode
 	// still shows which writes enforcing mode would have refused.
-	if f.Method == "tools/call" {
+	if strings.ToLower(f.Method) == "tools/call" {
 		if reason, hit := d.guard.check(tool, toolArgs(f.Params)); hit {
 			routerAudit("writeguard", "mode", "advisory",
 				"tool", tool, "reason", guardReasonCode(reason))
@@ -1371,7 +1433,7 @@ func mirrorCanary(mirrorURL string, request []byte) {
 			return
 		}
 		req.Header.Set("Content-Type", "application/json")
-		resp, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
+		resp, err := (&http.Client{Timeout: 2 * time.Second, CheckRedirect: transportRefuseRedirect}).Do(req)
 		if err != nil {
 			return
 		}
@@ -1458,12 +1520,10 @@ func armWriteDeadlineOK(w io.Writer, timeout time.Duration) bool {
 	if !writeDeadlineCapable(w) {
 		return false
 	}
-	if c, ok := w.(interface{ SetWriteDeadline(time.Time) error }); ok {
-		_ = c.SetWriteDeadline(time.Now().Add(timeout))
+	if c, ok := w.(interface{ SetWriteDeadline(time.Time) error }); ok && c.SetWriteDeadline(time.Now().Add(timeout)) == nil {
 		return true
 	}
-	if c, ok := w.(interface{ SetDeadline(time.Time) error }); ok {
-		_ = c.SetDeadline(time.Now().Add(timeout))
+	if c, ok := w.(interface{ SetDeadline(time.Time) error }); ok && c.SetDeadline(time.Now().Add(timeout)) == nil {
 		return true
 	}
 	return false
@@ -1594,9 +1654,7 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 				relayLog("client", frame)
 				enforcing := soMode() == "enforcing"
 				if enforcing {
-					soConfigMu.RLock()
 					resp, blocked := d.enforcingGate(frame)
-					soConfigMu.RUnlock()
 					if blocked {
 						select {
 						case clientReplies <- resp:
