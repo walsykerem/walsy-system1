@@ -216,15 +216,17 @@ func canonicalState(s string) string {
 // --- decision cache -------------------------------------------------------
 
 // cachedDecision stores only the typed decision + coarse bucket. Raw conf is
-// never held. Label/Steer carry the LLM-backed advice to cache hits, so a hit
-// needs no second SO POST and still tells the caller what to do next.
+// never held except for a hysteresis admit, whose sub-cut answer has no bucket
+// to rebuild it. Label/Steer carry the LLM-backed advice to cache hits, so a
+// hit needs no second SO POST and still tells the caller what to do next.
 type cachedDecision struct {
-	Choice     string
-	ConfBucket string
-	Reason     string
-	Abstain    bool
-	Label      string
-	Steer      string
+	Choice       string
+	ConfBucket   string
+	Reason       string
+	Abstain      bool
+	Label        string
+	Steer        string
+	LastDecision soDecision
 }
 
 // cacheTTL admits live 24h; terminal-negative/abstain cells live 1h. Degraded
@@ -397,7 +399,10 @@ func (c *shardedCache) lookupForDecision(k [32]byte) (cachedDecision, bool) {
 	if hit {
 		c.warmMu.Lock()
 		c.warmDec[k] = d
-		c.warmExpires[k] = expiresAt.Add(warmStaleGrace)
+		deadline := expiresAt.Add(warmStaleGrace)
+		if cur, ok := c.warmExpires[k]; !ok || deadline.Before(cur) {
+			c.warmExpires[k] = deadline
+		}
 		c.warmMu.Unlock()
 		s.mu.Unlock()
 		if hot {

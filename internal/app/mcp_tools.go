@@ -2,6 +2,7 @@ package app
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,7 +48,7 @@ func runToolsServer(in io.Reader, out io.Writer) {
 		}
 		idemKey := ""
 		if req.Method == "tools/call" && replayableTool(req.Params) {
-			idemKey = string(req.ID) + "\x00" + strconv.FormatUint(d.pin.generation(), 10) + "\x00" + string(req.Params)
+			idemKey = string(req.ID) + "\x00" + strconv.FormatUint(d.pin.generation(), 10) + "\x00" + canonicalReplayJSON(req.Params)
 			if cached, ok := replies[idemKey]; ok {
 				_ = enc.Encode(cached)
 				return
@@ -81,6 +82,20 @@ func runToolsServer(in io.Reader, out io.Writer) {
 
 // replayableTool names the only tool whose repeated frame must reuse its first
 // reply; other tools read live state and must not return a cached answer.
+func canonicalReplayJSON(raw []byte) string {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if dec.Decode(&v) != nil {
+		return string(raw)
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return string(raw)
+	}
+	return string(b)
+}
+
 func replayableTool(params json.RawMessage) bool {
 	var call struct {
 		Name string `json:"name"`
@@ -432,8 +447,9 @@ func toolsAudit(limit int, errorsOnly bool) (string, error) {
 		return "", fmt.Errorf("%w: not a regular file", errAuditUnavailable)
 	}
 	tail := fst.Size() > int64(maxHTTPFrame)
+	tailOffset := fst.Size() - int64(maxHTTPFrame)
 	if tail {
-		if _, err := f.Seek(-int64(maxHTTPFrame), io.SeekEnd); err != nil {
+		if _, err := f.Seek(tailOffset, io.SeekStart); err != nil {
 			return "", errAuditUnavailable
 		}
 	}
@@ -445,11 +461,21 @@ func toolsAudit(limit int, errorsOnly bool) (string, error) {
 		return "", fmt.Errorf("%w: grew during read", errAuditUnavailable)
 	}
 	if tail {
-		// Seek starts mid-line; only lines after the first newline are whole.
-		if i := strings.IndexByte(string(data), '\n'); i >= 0 {
-			data = data[i+1:]
-		} else {
-			data = nil
+		// Seek may start mid-line; drop the partial line unless the byte
+		// before the window is a newline, in which case line one is whole.
+		boundary := false
+		if tailOffset > 0 {
+			var prev [1]byte
+			if _, err := f.ReadAt(prev[:], tailOffset-1); err == nil && prev[0] == '\n' {
+				boundary = true
+			}
+		}
+		if !boundary {
+			if i := strings.IndexByte(string(data), '\n'); i >= 0 {
+				data = data[i+1:]
+			} else {
+				data = nil
+			}
 		}
 	}
 	lines := strings.Split(string(data), "\n")

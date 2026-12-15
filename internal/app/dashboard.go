@@ -1231,6 +1231,9 @@ func startDashboardWithMCP(ctx context.Context, port string) {
 			if err := serveDashboardContext(ctx, ln); err != nil && err != http.ErrServerClosed {
 				fmt.Fprintln(os.Stderr, "dashboard:", err)
 			}
+			if cur, ok := mcpDashboardAddr.Load().(string); ok && cur == addr {
+				mcpDashboardAddr.Store("")
+			}
 		}()
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:"+port)

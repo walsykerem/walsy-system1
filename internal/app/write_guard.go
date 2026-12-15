@@ -1097,6 +1097,31 @@ func touchTargets(_ string, args []shellWord) ([]string, bool) {
 	return operandTargetsSkipping(args, touchValueOpts)
 }
 
+// rmTargets flags recursive removal as a directory destination so a touched
+// directory path cannot license deleting its unread children.
+func rmTargets(name string, args []shellWord) ([]string, bool) {
+	recursive := false
+	for _, w := range args {
+		if w.text == "" || w.text == "-" || !strings.HasPrefix(w.text, "-") {
+			continue
+		}
+		opt := optionName(w.text)
+		if opt == "--recursive" || (len(opt) > 1 && opt[0] == '-' && opt[1] != '-' && strings.ContainsAny(opt[1:], "rR")) {
+			recursive = true
+		}
+	}
+	out, ok := operandTargetsSkipping(args, nil)
+	if !ok {
+		return nil, false
+	}
+	if name == "rm" && recursive {
+		for i := range out {
+			out[i] = directoryWritePrefix + out[i]
+		}
+	}
+	return out, true
+}
+
 // copyTargets judges cp/mv/install destinations and truncate/shred operands.
 // Options that create derived or backup files name no path this guard can see,
 // so they fail closed.
@@ -1287,7 +1312,7 @@ var commandWriteExtractors = map[string]writeExtractor{
 	"tee": operandTargets, "touch": touchTargets,
 	"cp": copyTargets, "mv": copyTargets, "install": copyTargets,
 	"truncate": copyTargets, "shred": copyTargets,
-	"rm": operandTargets, "unlink": operandTargets, "rmdir": operandTargets,
+	"rm": rmTargets, "unlink": operandTargets, "rmdir": operandTargets,
 	"mkdir": operandTargets, "ln": operandTargets, "link": operandTargets, "mkfifo": operandTargets,
 	"perl": inplaceForbidden, "ruby": inplaceForbidden,
 	"sort": sortTargets, "chmod": modeTargets, "chown": modeTargets,

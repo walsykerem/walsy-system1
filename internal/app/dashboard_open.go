@@ -143,6 +143,11 @@ func claimDashboard(path, addr string) bool {
 // belongs to the caller: a dashboard claim needs a reachable tab, an instance
 // claim only needs a live PID.
 func claimOwner(path string, claim dashboardClaim, live func(dashboardClaim) bool) (dashboardClaim, bool, error) {
+	unlock, err := lockClaimFile(path)
+	if err != nil {
+		return dashboardClaim{}, false, err
+	}
+	defer unlock()
 	for attempt := 0; attempt < 3; attempt++ {
 		if b, err := os.ReadFile(path); err == nil {
 			var prev dashboardClaim
@@ -179,6 +184,36 @@ func claimOwner(path string, claim dashboardClaim, live func(dashboardClaim) boo
 		return claim, true, nil
 	}
 	return dashboardClaim{}, false, nil
+}
+
+const (
+	claimLockTimeout = 2 * time.Second
+	claimLockStale   = 2 * time.Second
+)
+
+// lockClaimFile serialises the stale-check/remove/create sequence across
+// processes. A lock left by a crashed process is broken after its short TTL.
+func lockClaimFile(path string) (func(), error) {
+	lock := path + ".lock"
+	deadline := time.Now().Add(claimLockTimeout)
+	for {
+		f, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err == nil {
+			_ = f.Close()
+			return func() { _ = os.Remove(lock) }, nil
+		}
+		if !os.IsExist(err) {
+			return nil, err
+		}
+		if st, statErr := os.Stat(lock); statErr == nil && time.Since(st.ModTime()) > claimLockStale {
+			_ = os.Remove(lock)
+			continue
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("claim lock busy: %s", path)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 var errMCPInstanceLive = errors.New("another walsy-system1 MCP process is running")

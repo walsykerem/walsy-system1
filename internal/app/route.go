@@ -510,6 +510,10 @@ func routeInner(state string, p *pin) routeResult {
 	raw := d
 	withRaw := func(r routeResult) routeResult { r.LastDecision = raw; return r }
 	switch {
+	case d.TimedOut:
+		// README and docs/AGENT_CONTRACT.md promise a timeout stays fail-open;
+		// enforcing blocks an outage, not a slow answer.
+		return withRaw(passResult("timeout", true))
 	case d.Reason != "":
 		// Typed gate failures (malformed_response, invalid_probabilities) are
 		// terminal abstains with their own reason code, never so-degraded.
@@ -526,10 +530,6 @@ func routeInner(state string, p *pin) routeResult {
 		// FA11: an explicit no-answer is a terminal abstain, never a degraded pass.
 		recordDecisionReason("so-noul")
 		return withRaw(passResult("so-noul", true))
-	case d.TimedOut:
-		// README and docs/AGENT_CONTRACT.md promise a timeout stays fail-open;
-		// enforcing blocks an outage, not a slow answer.
-		return withRaw(passResult("timeout", true))
 	case d.Choice == "":
 		if soMode() == soModeEnforcing {
 			return withRaw(enforcingUnavailable())
@@ -561,6 +561,8 @@ func routeInner(state string, p *pin) routeResult {
 			r.Steer = item.Action[d.Choice]
 		}
 		return withRaw(r)
+	case d.MarginKnown && d.Margin < 0.10:
+		return withRaw(passResult("invalid_probabilities", true))
 	default:
 		bucket := confBucket(d.Conf)
 		if p != nil {

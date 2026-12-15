@@ -142,9 +142,11 @@ func (d *decisionBridge) releaseSessionPin(sid string) {
 // Interleaved sessions keep their own pins, so a rotation inside one session
 // still fails closed. The shared fields remain for legacy callers and advisory
 // receipts; the returned snapshot is what the enforcing gate compares.
-func (d *decisionBridge) refreshIdentityForSession(sid string) (sessionIdentity, bool) {
+// sessionIdentityForRequest resolves the identity for sid without storing a
+// fresh session pin. Callers that refuse the request must not consume a slot.
+func (d *decisionBridge) sessionIdentityForRequest(sid string) (sessionIdentity, bool, bool) {
 	if sid != "" && !validSessionID(sid) {
-		return sessionIdentity{}, false
+		return sessionIdentity{}, false, false
 	}
 	now := time.Now()
 	d.mu.Lock()
@@ -154,10 +156,10 @@ func (d *decisionBridge) refreshIdentityForSession(sid string) (sessionIdentity,
 		if p, ok := d.sessionPins[sid]; ok {
 			p.lastSeen = now
 			d.sessionPins[sid] = p
-			return p.identity, true
+			return p.identity, true, false
 		}
 		if len(d.sessionPins) >= maxSessionPins {
-			return sessionIdentity{}, false
+			return sessionIdentity{}, false, false
 		}
 	}
 	soConfigMu.RLock()
@@ -166,8 +168,36 @@ func (d *decisionBridge) refreshIdentityForSession(sid string) (sessionIdentity,
 	soConfigMu.RUnlock()
 	d.sessionID = sid
 	d.keySet, d.oraclePin, d.endpointSnapshot = ident.keySet, ident.pin, ident.endpoint
-	if sid != "" {
-		d.sessionPins[sid] = pinnedSession{identity: ident, lastSeen: now}
+	return ident, true, sid != ""
+}
+
+// commitSessionIdentity stores the pin for a fresh session after the request
+// passed the gate. An existing pin is never overwritten.
+func (d *decisionBridge) commitSessionIdentity(sid string, ident sessionIdentity) bool {
+	if sid == "" {
+		return true
+	}
+	now := time.Now()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.pruneSessionPins(now)
+	if _, ok := d.sessionPins[sid]; ok {
+		return true
+	}
+	if len(d.sessionPins) >= maxSessionPins {
+		return false
+	}
+	d.sessionPins[sid] = pinnedSession{identity: ident, lastSeen: now}
+	return true
+}
+
+func (d *decisionBridge) refreshIdentityForSession(sid string) (sessionIdentity, bool) {
+	ident, pinned, fresh := d.sessionIdentityForRequest(sid)
+	if !pinned {
+		return sessionIdentity{}, false
+	}
+	if fresh && !d.commitSessionIdentity(sid, ident) {
+		return sessionIdentity{}, false
 	}
 	return ident, true
 }
@@ -469,6 +499,13 @@ func cacheResult(r routeResult) cachedDecision {
 		// a coarse bucket, so a hit can rebuild it for toolsDecide like an admit.
 		return cachedDecision{Abstain: true, Reason: r.Reason, ConfBucket: confBucket(r.LastDecision.Conf), Label: label, Steer: r.Steer}
 	}
+	// A hysteresis admit has no confidence bucket to rebuild its typed answer.
+	// Keep the served shape so a cache hit repeats the live decision exactly.
+	if r.Reason == "so-admit-hysteresis" {
+		return cachedDecision{Choice: "yes", ConfBucket: r.ConfBucket, Reason: r.Reason,
+			Label: r.Label, Steer: r.Steer,
+			LastDecision: soDecision{Choice: r.LastDecision.Choice, Conf: r.LastDecision.Conf}}
+	}
 	// Label is stored verbatim, never synthesized: a hit must expose exactly
 	// the label the live admit exposed. The typed choice stays in Choice.
 	return cachedDecision{Choice: "yes", ConfBucket: r.ConfBucket, Reason: "margin=1", Label: r.Label, Steer: r.Steer}
@@ -504,9 +541,13 @@ func cachedResult(c cachedDecision) routeResult {
 	if last == "" {
 		last = c.Choice
 	}
-	return routeResult{Decision: decPin, Reason: "cache-hit", Covered: true,
+	reason, conf := "cache-hit", bucketConf(c.ConfBucket)
+	if c.Reason == "so-admit-hysteresis" {
+		reason, conf = c.Reason, c.LastDecision.Conf
+	}
+	return routeResult{Decision: decPin, Reason: reason, Covered: true,
 		ConfBucket: c.ConfBucket, Label: c.Label, Steer: c.Steer,
-		LastDecision: soDecision{Choice: last, Conf: bucketConf(c.ConfBucket)}}
+		LastDecision: soDecision{Choice: last, Conf: conf}}
 }
 
 // passesKeyConfRule enforces the rule already embedded in the cache key:
@@ -710,6 +751,9 @@ func (d *decisionBridge) decideWithKey(request []byte, base *[32]byte, identitie
 		// confidence the model never gave (metric.go:35-37).
 		r = routeResult{Decision: decPin, Reason: "so-admit-hysteresis", Covered: true,
 			ConfBucket: r.ConfBucket, Label: r.Label, Steer: r.Steer, LastDecision: r.LastDecision}
+		// The flight stored the pre-promotion abstain. Replace it with the
+		// decision this caller actually received.
+		d.cache.store(key, cacheResult(r))
 	}
 	// FA11: reason-coded ranking trace only; no raw confidence or probabilities.
 	if r.LastDecision.Choice != "" {
@@ -935,11 +979,13 @@ func jsonStringField(raw json.RawMessage, key string) string {
 
 func receiptFrameID(f frame) string {
 	if len(f.ID) > 0 {
+		dec := json.NewDecoder(bytes.NewReader(f.ID))
+		dec.UseNumber()
 		var v any
-		if json.Unmarshal(f.ID, &v) == nil {
+		if dec.Decode(&v) == nil {
 			switch x := v.(type) {
-			case float64:
-				return strconv.FormatInt(int64(x), 10)
+			case json.Number:
+				return x.String()
 			case string:
 				return x
 			}
