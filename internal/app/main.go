@@ -190,8 +190,9 @@ func (c *notifyEOF) Read(p []byte) (int, error) {
 // prefixWriter tags each upstream stderr Write so it cannot be mistaken for a
 // session metric line (which is always one JSON object starting with '{').
 type prefixWriter struct {
-	w      interface{ Write([]byte) (int, error) }
-	prefix []byte
+	w       interface{ Write([]byte) (int, error) }
+	prefix  []byte
+	midLine bool
 }
 
 func (p *prefixWriter) Write(b []byte) (int, error) {
@@ -201,11 +202,14 @@ func (p *prefixWriter) Write(b []byte) (int, error) {
 	// Prefix every line, not just the first: a multi-line chunk would otherwise
 	// leave unprefixed lines an upstream could pass off as metric records.
 	out := make([]byte, 0, len(b)+len(p.prefix))
-	out = append(out, p.prefix...)
-	for i, c := range b {
-		out = append(out, c)
-		if c == '\n' && i < len(b)-1 {
+	for _, c := range b {
+		if !p.midLine {
 			out = append(out, p.prefix...)
+			p.midLine = true
+		}
+		out = append(out, c)
+		if c == '\n' {
+			p.midLine = false
 		}
 	}
 	if _, err := p.w.Write(out); err != nil {

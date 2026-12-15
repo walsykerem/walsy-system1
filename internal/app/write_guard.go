@@ -175,9 +175,24 @@ func absoluteRawPath(p string) (string, error) {
 	return cwd + string(filepath.Separator) + p, nil
 }
 
-// check returns a block reason for a write to an unseen path or a runaway
-// repeat. Every non-write call just records the paths it named.
+// guardCheck is a permission decision whose state mutation is deferred so a
+// caller can reject on a later boundary (budget, diff guard) without recording
+// a read license or repeat count for a call that was never relayed.
+type guardCheck struct {
+	reason  string
+	blocked bool
+	commit  func()
+}
+
 func (g *writeGuard) check(tool string, args json.RawMessage) (string, bool) {
+	c := g.inspect(tool, args)
+	if c.commit != nil {
+		c.commit()
+	}
+	return c.reason, c.blocked
+}
+
+func (g *writeGuard) inspect(tool string, args json.RawMessage) guardCheck {
 	sum := sha256.Sum256(append([]byte(tool+"\x00"), args...))
 	key := hex.EncodeToString(sum[:])
 
@@ -190,63 +205,105 @@ func (g *writeGuard) check(tool string, args json.RawMessage) (string, bool) {
 	if !writes {
 		// Only a real read licenses a later write. Tool names with path-like
 		// arguments but no read verb are not observations of the file.
-		if isReadTool(tool) {
-			for _, path := range argumentPathsRaw(args) {
-				key := licenseKey(path)
-				if key == "" {
-					continue
-				}
-				if _, ok := g.canon[key]; !ok && len(g.canon) >= guardMaxPaths {
+		if !isReadTool(tool) {
+			return guardCheck{}
+		}
+		pending := map[string]string{}
+		added := 0
+		for _, path := range argumentPathsRaw(args) {
+			key := licenseKey(path)
+			if key == "" {
+				continue
+			}
+			_, touched := g.canon[key]
+			if !touched {
+				if _, queued := pending[key]; !queued && len(g.canon)+added >= guardMaxPaths {
 					break
 				}
-				g.canon[key] = canonicalPath(path)
+				if _, queued := pending[key]; !queued {
+					added++
+				}
 			}
+			pending[key] = canonicalPath(path)
 		}
-		return "", false
+		return guardCheck{commit: func() {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			for k, v := range pending {
+				g.canon[k] = v
+			}
+		}}
 	}
 	if len(paths) == 0 {
 		// A write whose target cannot be read is not provably new: block it
 		// instead of waving it through.
-		return "write with no readable path: name the target path, or state why the path cannot be read", true
+		return guardCheck{reason: "write with no readable path: name the target path, or state why the path cannot be read", blocked: true}
 	}
 	// Only writes carry the runaway-repeat guard: repeating a read is normal.
 	// The seen map is capped like paths, so distinct blocked writes never grow
 	// it without bound; a key already present keeps counting past the cap.
+	var seenCommit func()
 	if n, ok := g.seen[key]; ok {
 		n++
 		if n > guardRepeatLimit {
-			// Reset so the next attempt is judged on its own, not locked out.
-			delete(g.seen, key)
-			return "repeated identical call " + strconv.Itoa(guardRepeatLimit) +
-				" times: change the arguments or say why it must repeat", true
+			seenCommit = func() {
+				g.mu.Lock()
+				defer g.mu.Unlock()
+				delete(g.seen, key)
+			}
+			return guardCheck{
+				reason: "repeated identical call " + strconv.Itoa(guardRepeatLimit) +
+					" times: change the arguments or say why it must repeat",
+				blocked: true,
+				commit:  seenCommit,
+			}
 		}
-		g.seen[key] = n
+		seenCommit = func() {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			g.seen[key] = n
+		}
 	} else {
+		var evict string
 		if len(g.seen) >= guardMaxPaths {
-			// Evict one key so a new call always enters the repeat counter.
 			for old := range g.seen {
-				delete(g.seen, old)
+				evict = old
 				break
 			}
 		}
-		g.seen[key] = 1
+		seenCommit = func() {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			if evict != "" {
+				delete(g.seen, evict)
+			}
+			g.seen[key] = 1
+		}
 	}
 	// Judge every path the call names: a rename whose dest was never read must
 	// block even if its source was.
 	for _, path := range paths {
 		if dir, found := strings.CutPrefix(path, directoryWritePrefix); found {
-			return "write to a path this session never touched under directory " + dir +
-				": read the exact child or state why it is new", true
+			return guardCheck{
+				reason: "write to a path this session never touched under directory " + dir +
+					": read the exact child or state why it is new",
+				blocked: true,
+				commit:  seenCommit,
+			}
 		}
 		// The read licensed this key; samePath rechecks the exact lexical and
 		// canonical target, so a symlink or case alias cannot spend the license.
 		key := licenseKey(path)
 		if canon, touched := g.canon[key]; !touched || canon != canonicalPath(path) || !samePath(path, key) {
-			return "write to a path this session never touched: " + path +
-				": read it first, or state why it is new", true
+			return guardCheck{
+				reason: "write to a path this session never touched: " + path +
+					": read it first, or state why it is new",
+				blocked: true,
+				commit:  seenCommit,
+			}
 		}
 	}
-	return "", false
+	return guardCheck{commit: seenCommit}
 }
 
 // guardReasonCode is the short code the audit log can hold; the full text
@@ -310,8 +367,19 @@ func ambiguousWriteArgsForTool(tool string, args json.RawMessage) bool {
 	writePaths, _ := writePathsForTool(tool, args)
 	write := isWriteTool(tool) || len(writePaths) > 0 || (!isCommandTool(tool) && hasWriteBodyForTool(tool, args))
 	for k, v := range m {
+		if pathSet[k] || meta[k] {
+			continue
+		}
 		s, ok := v.(string)
-		if !ok || pathSet[k] || meta[k] {
+		if !ok {
+			// Structured values (e.g. edits arrays) can carry file bodies; a
+			// scalar flag or number is metadata, not a diff precheck body.
+			switch v.(type) {
+			case []any, map[string]any:
+				if write {
+					unknown++
+				}
+			}
 			continue
 		}
 		// An empty unknown string is still an unrecognised body candidate:
@@ -590,18 +658,24 @@ func inlineCodeRunnerWrites(body string) bool {
 		if !inlineRunners.has(strings.TrimRight(name, "-.")) {
 			continue
 		}
-		program := false
+		sawInfo, sawArg := false, false
 		for j := i + 1; j < len(words) && !words[j].sep; j++ {
 			t := words[j].text
-			if t == "" || runnerInfoOpts.has(t) {
+			if t == "" {
 				continue
 			}
-			program = true
+			if runnerInfoOpts.has(t) {
+				sawInfo = true
+				continue
+			}
+			sawArg = true
 			if runnerCodeOpts.has(t) {
 				return true
 			}
 		}
-		if program {
+		// A bare interpreter reads stdin too; only an explicit informational
+		// invocation such as `python3 --version` proves it cannot write.
+		if sawArg || !sawInfo {
 			return true
 		}
 	}
@@ -696,6 +770,9 @@ func embeddedWriteTargetsDepth(body string, depth int) ([]string, bool) {
 			return nil, false
 		}
 		out = append(out, cmds...)
+		if inlineCodeRunnerWrites(inner) || shellScriptRunnerWrites(inner) {
+			return nil, false
+		}
 		nested, ok := embeddedWriteTargetsDepth(inner, depth+1)
 		if !ok {
 			return nil, false

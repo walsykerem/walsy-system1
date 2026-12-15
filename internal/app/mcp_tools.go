@@ -126,6 +126,25 @@ func toolsGateFrame(raw []byte, req struct {
 	if json.Unmarshal(call.Arguments, &args) != nil || json.Unmarshal(req.Params, &params) != nil {
 		return raw
 	}
+	var item, state string
+	if raw, ok := args["item"]; !ok || json.Unmarshal(raw, &item) != nil || item == "" {
+		return raw
+	}
+	if raw, ok := args["state"]; !ok || json.Unmarshal(raw, &state) != nil || state == "" {
+		return raw
+	}
+	if raw, ok := args["phase"]; ok {
+		var phase string
+		if json.Unmarshal(raw, &phase) != nil {
+			return raw
+		}
+	}
+	if raw, ok := args["strict"]; ok {
+		var strict bool
+		if json.Unmarshal(raw, &strict) != nil {
+			return raw
+		}
+	}
 	for _, k := range []string{"item", "state", "phase"} {
 		if v, ok := args[k]; ok && len(v) > 0 {
 			params[k] = v

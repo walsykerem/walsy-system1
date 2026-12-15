@@ -1256,26 +1256,34 @@ func (d *decisionBridge) enforcingGate(request []byte, identities ...sessionIden
 	// Only a call that passed every refusal may license a later write. Checking
 	// earlier let a refused call record a path as touched.
 	if f.Method == "tools/call" {
-		if reason, blocked := d.guard.check(tool, toolArgs(f.Params)); blocked {
-			routerAudit("writeguard", "tool", tool, "reason", reason)
-			return block("blocked: " + reason)
+		guard := d.guard.inspect(tool, toolArgs(f.Params))
+		if guard.blocked {
+			if guard.commit != nil {
+				guard.commit()
+			}
+			routerAudit("writeguard", "tool", tool, "reason", guard.reason)
+			return block("blocked: " + guard.reason)
 		}
 		// Recheck immediately before relay: the precheck snapshot may have been
 		// swapped for a victim during the SO wait.
 		if writeCheck {
 			if v := diffSecurityCheck(writePath, oldContentOnDisk(writePath), writeBody); v.Refuse {
+				if guard.commit != nil {
+					guard.commit()
+				}
 				routerAudit("diffguard", "tool", tool, "reason", "post-decision-"+v.Code)
 				return block("blocked: " + v.Steer)
 			}
 		}
-	}
-	// Spend only after the decision and any enforcing refusal: an admitted or
-	// steered tool call is the budget boundary, not every policy check.
-	if f.Method == "tools/call" {
+		// Spend only after the decision and any enforcing refusal: an admitted or
+		// steered tool call is the budget boundary, not every policy check.
 		if _, max, spent := routerBudgetSpend(); !spent {
 			routerAudit("budget", "tool", tool, "budget", "exhausted",
 				"count", strconv.Itoa(max))
 			return block(budgetSteer(max))
+		}
+		if guard.commit != nil {
+			guard.commit()
 		}
 	}
 	return nil, false
@@ -1488,12 +1496,10 @@ func armWriteDeadlineOK(w io.Writer, timeout time.Duration) bool {
 	if !writeDeadlineCapable(w) {
 		return false
 	}
-	if c, ok := w.(interface{ SetWriteDeadline(time.Time) error }); ok {
-		_ = c.SetWriteDeadline(time.Now().Add(timeout))
+	if c, ok := w.(interface{ SetWriteDeadline(time.Time) error }); ok && c.SetWriteDeadline(time.Now().Add(timeout)) == nil {
 		return true
 	}
-	if c, ok := w.(interface{ SetDeadline(time.Time) error }); ok {
-		_ = c.SetDeadline(time.Now().Add(timeout))
+	if c, ok := w.(interface{ SetDeadline(time.Time) error }); ok && c.SetDeadline(time.Now().Add(timeout)) == nil {
 		return true
 	}
 	return false

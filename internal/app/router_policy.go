@@ -485,6 +485,10 @@ func auditDirReady(home string) bool {
 		warnAuditUnavailable(err)
 		return false
 	}
+	if _, err := stateRootIfSafe(dir); err != nil {
+		warnAuditUnavailable(err)
+		return false
+	}
 	auditDirPath = dir
 	return true
 }
