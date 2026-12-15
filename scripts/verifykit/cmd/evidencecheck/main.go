@@ -68,7 +68,7 @@ func checkCurrent(path string, claims []verifykit.Claim, fp string) error {
 	}
 	var pin []string
 	for _, line := range strings.Split(string(body), "\n") {
-		if !strings.HasPrefix(line, "CLAIMTEXT") {
+		if !strings.Contains(line, "CLAIMTEXT") {
 			continue
 		}
 		m := currentPin.FindStringSubmatch(line)

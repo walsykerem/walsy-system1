@@ -191,8 +191,8 @@ func finalgateShape(root, body string) error {
 			return fmt.Errorf("evidence FINALGATE-CURRENT.txt records claim K%s twice", m[1])
 		}
 		score, err := strconv.ParseFloat(m[2], 64)
-		if err != nil || score < minClaimConfidence {
-			return fmt.Errorf("evidence FINALGATE-CURRENT.txt claim K%s confidence %s is below %v", m[1], m[2], minClaimConfidence)
+		if err != nil || score < minClaimConfidence || score > 1 {
+			return fmt.Errorf("evidence FINALGATE-CURRENT.txt claim K%s confidence %s is outside [%v, 1]", m[1], m[2], minClaimConfidence)
 		}
 		got[m[1]] = true
 	}
@@ -390,7 +390,12 @@ func freshEvidence(root, rel, body string) error {
 		}
 	}
 	if m := recordedDigest.FindStringSubmatch(body); m != nil {
-		if want := manifestDigest(root); want != "" && want != m[1] {
+		want, err := verifykit.ManifestDigest(filepath.Join(root, "walsy-system1.digest.json"))
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("evidence %s: cannot read manifest: %w", rel, err)
+			}
+		} else if want != m[1] {
 			return fmt.Errorf("evidence stale: %s digest %s, manifest %s", rel, m[1], want)
 		}
 	}

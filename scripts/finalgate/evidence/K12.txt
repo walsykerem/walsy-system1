@@ -1,4 +1,4 @@
-app test functions: 829
+app test functions: 838
 lrecon digest: 0e3cc49f1f5288f55110e780df76150bac69d9a14852910b3245cdf69a5396da
 lrecon kind: macho
 lrecon digest matches manifest

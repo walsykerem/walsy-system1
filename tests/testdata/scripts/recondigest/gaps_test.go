@@ -95,3 +95,25 @@ func TestGapScriptUsageRequiresOneArg(t *testing.T) {
 		}
 	}
 }
+
+func TestFix14RecondigestRejectsInjectedLinesAndDuplicateKeys(t *testing.T) {
+	cases := []struct{ name, body string }{
+		{"newline digest", `{"kind":"macho","target":{"file_sha256":"sha\nlrecon kind: x"}}`},
+		{"newline kind", `{"kind":"macho\nEXIT=0","target":{"file_sha256":"sha"}}`},
+		{"duplicate target", `{"kind":"macho","target":{"file_sha256":"sha"},"target":{"file_sha256":"sha2"}}`},
+		{"duplicate field", `{"kind":"macho","target":{"file_sha256":"sha","file_sha256":"sha2"}}`},
+		{"case-variant target", `{"kind":"macho","Target":{"file_sha256":"sha"}}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "report.json")
+			if err := os.WriteFile(p, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var out, errOut bytes.Buffer
+			if code := run([]string{p}, &out, &errOut); code == 0 {
+				t.Fatalf("malformed report accepted: %q", out.String())
+			}
+		})
+	}
+}

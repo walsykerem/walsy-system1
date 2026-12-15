@@ -157,6 +157,9 @@ func TestGapSoReleaseComplete(t *testing.T) {
 	// Unverified confidence and a non-clef model both fail closed.
 	for _, bad := range []string{
 		`{"model":"clef","answers":{"release":{"type":"choice","choice":"complete","confidence":0.5}}}`,
+		`{"model":"clef","answers":{"release":{"type":"choice","choice":"complete","confidence":0.9,"noul":true}}}`,
+		`{"model":"clef","answers":{"release":{"type":"noul","choice":"complete","confidence":0.9}}}`,
+		`{"model":"clef","answers":{"release":{"type":"choice","choice":"complete","confidence":0.9,"probabilities":{"complete":0.9,"incomplete":0.05}}}}`,
 		`{"model":"other/model","answers":{"release":{"type":"choice","choice":"complete","confidence":0.9}}}`,
 		`{"model":"clef","answers":{}}`,
 	} {

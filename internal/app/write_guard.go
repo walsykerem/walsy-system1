@@ -769,7 +769,7 @@ func shellScriptRunnerWrites(body string) bool {
 				continue
 			}
 			if strings.HasPrefix(t, "-") {
-				if t != "--" && strings.Contains(t, "c") {
+				if t == "--command" || (len(t) > 1 && t[1] != '-' && strings.ContainsRune(t[1:], 'c')) {
 					skipNext = true
 				}
 				continue
@@ -944,9 +944,14 @@ func redirectWord(cmd string, start int) (string, int, bool) {
 				if j+1 >= len(cmd) {
 					return "", 0, false
 				}
-				j++
-				b.WriteByte(cmd[j])
-				continue
+				next := cmd[j+1]
+				if doubleQuoteEscape(next) {
+					j++
+					if next != '\n' {
+						b.WriteByte(next)
+					}
+					continue
+				}
 			}
 			if c == q {
 				j++
@@ -1117,7 +1122,7 @@ var (
 		"-z", "--suffix", "-b", "--backup", "-V", "--version-control",
 		"-E", "--diff", "-T", "--file", "-d", "--directory")
 	touchValueOpts      = opts("-d", "--date", "-r", "--reference", "-t")
-	schedulingValueOpts = opts("-i", "-o", "-e", "-p", "-n", "-c", "-k", "--input", "--output",
+	schedulingValueOpts = opts("-i", "-o", "-e", "-p", "-n", "-c", "-s", "-k", "--input", "--output",
 		"--error", "--pid", "--class", "--classdata", "--cpu-list", "--signal", "--kill-after")
 	wrapperValueOpts = map[string]optionSet{
 		"sudo":    opts("-u", "-U", "-g", "-C", "-R", "-h", "-p", "-r", "-t", "-T", "-P", "-D", "-a", "-A", "--user", "--other-user", "--group", "--close-from", "--prompt", "--chdir", "--chroot", "--host", "--askpass"),
@@ -1266,7 +1271,7 @@ func copyTargets(name string, args []shellWord) ([]string, bool) {
 	for _, w := range args {
 		opt := optionName(w.text)
 		if name == "cp" && opt == "--parents" ||
-			name == "mv" && (opt == "-b" || opt == "--backup") ||
+			(name == "cp" || name == "mv" || name == "install") && (opt == "-b" || opt == "--backup") ||
 			name == "install" && (opt == "-C" || opt == "-D") {
 			return nil, false
 		}
@@ -1325,7 +1330,7 @@ func modeTargets(_ string, args []shellWord) ([]string, bool) {
 			opt := optionName(w)
 			if opt == "-r" || opt == "--reference" || strings.HasPrefix(w, "--reference=") {
 				reference = true
-				if j+1 < len(args) {
+				if !strings.Contains(w, "=") && j+1 < len(args) {
 					j++
 				}
 				continue
@@ -1359,7 +1364,7 @@ func patchTargets(_ string, args []shellWord) ([]string, bool) {
 			if patchOutputOption(name) {
 				return nil, false
 			}
-			if patchValueOption(name) && j+1 < len(args) {
+			if patchValueOption(name) && !strings.Contains(w, "=") && j+1 < len(args) {
 				j++
 			}
 			continue
@@ -1689,7 +1694,8 @@ var (
 	gitOutputSubs     = stringKeySet("archive", "diff", "show", "log")
 	gitFailClosedSubs = stringKeySet("clean", "config", "format-patch", "reset",
 		"apply", "am", "stash", "merge", "rebase", "pull", "cherry-pick", "revert",
-		"switch", "worktree", "submodule", "init", "update-index", "checkout-index", "sparse-checkout")
+		"switch", "worktree", "submodule", "init", "update-index", "checkout-index", "sparse-checkout",
+		"rm", "mv")
 )
 
 // awkInPlace reports whether awk/gawk rewrites its input files via -i inplace.
@@ -2363,6 +2369,10 @@ type shellWord struct {
 	sep  bool
 }
 
+func doubleQuoteEscape(c byte) bool {
+	return c == '$' || c == '`' || c == '"' || c == '\\' || c == '\n'
+}
+
 // shellWords splits a command body on unquoted whitespace and shell
 // separators. `sep` marks the first word of each command, so an argument that
 // merely spells "tee" is not mistaken for the command itself.
@@ -2386,6 +2396,16 @@ func shellWords(cmd string) []shellWord {
 			continue
 		}
 		if c == '\\' && !single {
+			if double {
+				if i+1 >= len(cmd) || !doubleQuoteEscape(cmd[i+1]) {
+					b.WriteByte(c)
+					continue
+				}
+				if cmd[i+1] == '\n' {
+					i++
+					continue
+				}
+			}
 			escaped = true
 			continue
 		}

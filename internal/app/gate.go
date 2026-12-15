@@ -951,7 +951,7 @@ func validSOAnswer(a soAnswer, q soQuestion) (soAnswer, string, bool) {
 		best := -1.0
 		choiceProb, choiceSeen := 0.0, false
 		for label, v := range a.Probabilities {
-			if strings.TrimSpace(label) == "" || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+			if strings.TrimSpace(label) == "" || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1 {
 				return a, "invalid_probabilities", false
 			}
 			if len(q.Criteria) > 0 {

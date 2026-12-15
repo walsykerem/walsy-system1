@@ -20,13 +20,13 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 | Boot ve transport | 6 dosya | `main.go`, `bootstrap.go`, stdio, unix socket, HTTP, dashboard | 4/5 |
 | Karar hattı | `decision_bridge.go` 1825 satır, 86 sembol | Frame decode, rule gate, advisory ve enforcing kararları | 4/5 |
 | SO entegrasyonu | 12 dosya | Endpoint pinning, strict decode, registry, cache, combo, flight, metrik | 4/5 |
-| Guard katmanı | 8 dosya, `write_guard.go` 2357 satır | Yazma, diff, destructive, attempt, admit rate, preflight | 4/5 güvenlik, 2/5 sadeleştirme |
+| Guard katmanı | 8 dosya, `write_guard.go` 2514 satır | Yazma, diff, destructive, attempt, admit rate, preflight | 4/5 güvenlik, 2/5 sadeleştirme |
 | Durum ve güvenlik | 7 dosya | 0700/0600 state, anahtar redaction, receipt zinciri, upgrade | 5/5 |
 | Dashboard ve UI | 5 dosya | Web UI, süreç başlatma, tek sahiplik claim dosyası | 4/5 |
 | Doğrulama araçları | 5 CLI, 14 CI workflow, 24 finalgate claim | Digest pinleme, transcript, sürüm kapıları | 5/5 disiplin, 3/5 maliyet |
-| Testler | 129 dosya, 45.857 satır | 967 test fonksiyonu, 822 app testi | 4/5 kapsam, 2/5 bakım |
+| Testler | 134 dosya, 46.381 satır | 993 test fonksiyonu, 838 app testi | 4/5 kapsam, 2/5 bakım |
 
-Üretim kodu 21.787 satır. Test kodu 45.857 satır. Oran 2.1 test satırı karşılığı 1 üretim satırı.
+Üretim kodu 21.865 satır. Test kodu 46.381 satır. Oran 2.1 test satırı karşılığı 1 üretim satırı.
 
 ## Güçlü yönler
 
@@ -60,7 +60,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 
 ### F01 Test accretion dominates the tree
 
-- Kanıt: 129 Go test files and 45857 test LOC versus 67 production Go files and 21572 LOC. 2 sim_* files are 84 LOC and 8 fix* files are 366 LOC.
+- Kanıt: 134 Go test files and 46381 test LOC versus 67 production Go files and 21865 LOC. 2 sim_* files are 84 LOC and 8 fix* files are 366 LOC.
 - Sınıf: overengineering (`answer_confidence=0.8440`, `confidence=0.3754`, `p=0.8440`)
 - Öncelik: P1 (`answer_confidence=0.8266`, `confidence=0.3345`, `p=0.8266`)
 - Efor: medium (`answer_confidence=0.9556`, `confidence=0.7380`, `p=0.9556`)

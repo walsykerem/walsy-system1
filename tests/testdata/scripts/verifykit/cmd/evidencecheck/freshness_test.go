@@ -72,3 +72,12 @@ func TestGETranscriptVerdictInEvidencecheck(t *testing.T) {
 		t.Fatalf("incomplete transcript = %v", err)
 	}
 }
+
+func TestFix14CurrentPinRejectsIndentedClaimText(t *testing.T) {
+	claims := []verifykit.Claim{{ID: "K1", Text: "alpha"}}
+	fp := verifykit.FingerprintClaims(claims)
+	path := geWrite(t, "indented.md", "CLAIMTEXT "+fp+" closed 1/1\nK1 done 0.9500\n # CLAIMTEXT "+strings.Repeat("0", 64)+" closed 1/1\n")
+	if err := checkCurrent(path, claims, fp); err == nil || !strings.Contains(err.Error(), "malformed CLAIMTEXT") {
+		t.Fatalf("indented CLAIMTEXT = %v, want malformed CLAIMTEXT", err)
+	}
+}

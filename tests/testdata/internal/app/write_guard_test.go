@@ -1309,3 +1309,93 @@ func TestWriteGuardDerivedWritesFailClosed(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteGuardSchedulingSignalOption(t *testing.T) {
+	targets, ok := shellWriteTargets("timeout -s KILL 5 tee /tmp/x")
+	if !ok {
+		t.Fatal("timeout -s command should expose tee target")
+	}
+	if len(targets) != 1 || targets[0] != "/tmp/x" {
+		t.Fatalf("targets = %v, want [/tmp/x]", targets)
+	}
+}
+
+func TestWriteGuardShellRunnerLongOptions(t *testing.T) {
+	cmd := "bash --norc /tmp/script.sh"
+	if !shellScriptRunnerWrites(cmd) {
+		t.Fatalf("%q should be treated as a script runner write", cmd)
+	}
+	if targets, ok := shellWriteTargets(cmd); ok {
+		t.Fatalf("%q targets = %v, want fail closed", cmd, targets)
+	}
+}
+
+func TestWriteGuardGitRmMvFailClosed(t *testing.T) {
+	for _, cmd := range []string{"git rm /tmp/x", "git mv /tmp/a /tmp/b"} {
+		if targets, ok := shellWriteTargets(cmd); ok {
+			t.Errorf("%q targets = %v, want fail closed", cmd, targets)
+		}
+	}
+}
+
+func TestWriteGuardModeReferenceAttached(t *testing.T) {
+	targets, ok := shellWriteTargets("chmod --reference=/tmp/a /tmp/target")
+	if !ok {
+		t.Fatal("chmod --reference= should expose target")
+	}
+	if len(targets) != 1 || targets[0] != "/tmp/target" {
+		t.Fatalf("targets = %v, want [/tmp/target]", targets)
+	}
+}
+
+func TestWriteGuardPatchAttachedValue(t *testing.T) {
+	targets, ok := shellWriteTargets("patch --input=/tmp/p /tmp/target")
+	if !ok {
+		t.Fatal("patch --input= should expose target")
+	}
+	if len(targets) != 1 || targets[0] != "/tmp/target" {
+		t.Fatalf("targets = %v, want [/tmp/target]", targets)
+	}
+}
+
+func TestWriteGuardBackupOptionsFailClosed(t *testing.T) {
+	for _, cmd := range []string{
+		"cp -b /tmp/src /tmp/dst",
+		"cp --backup /tmp/src /tmp/dst",
+		"cp --backup=numbered /tmp/src /tmp/dst",
+		"mv -b /tmp/src /tmp/dst",
+		"mv --backup /tmp/src /tmp/dst",
+		"install -b /tmp/src /tmp/dst",
+		"install --backup /tmp/src /tmp/dst",
+	} {
+		if targets, ok := shellWriteTargets(cmd); ok {
+			t.Errorf("%q targets = %v, want fail closed", cmd, targets)
+		}
+	}
+}
+
+func TestWriteGuardDoubleQuoteBackslash(t *testing.T) {
+	words := []struct {
+		cmd  string
+		want string
+	}{
+		{`tee "/tmp/a\b"`, `/tmp/a\b`},
+		{`tee "/tmp/a\"b"`, `/tmp/a"b`},
+		{`tee "/tmp/a\\b"`, `/tmp/a\b`},
+		{"tee \"/tmp/a\\\nb\"", "/tmp/ab"},
+	}
+	for _, tc := range words {
+		got := shellWords(tc.cmd)
+		if len(got) != 2 || got[1].text != tc.want {
+			t.Errorf("shellWords(%q) = %+v, want word %q", tc.cmd, got, tc.want)
+		}
+	}
+	gotRedirect := redirectTargets(`printf x > "/tmp/a\b"`)
+	if len(gotRedirect) != 1 || gotRedirect[0] != `/tmp/a\b` {
+		t.Errorf("redirectTargets raw backslash = %v, want [/tmp/a\\b]", gotRedirect)
+	}
+	gotEscaped := redirectTargets(`printf x > "/tmp/a\"b"`)
+	if len(gotEscaped) != 1 || gotEscaped[0] != `/tmp/a"b` {
+		t.Errorf("redirectTargets escaped quote = %v, want [/tmp/a\"b]", gotEscaped)
+	}
+}

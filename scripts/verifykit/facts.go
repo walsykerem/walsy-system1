@@ -11,7 +11,7 @@ import (
 )
 
 var (
-	factHex64 = regexp.MustCompile(`[0-9a-f]{64}`)
+	factHex64 = regexp.MustCompile(`[0-9a-fA-F]{64,}`)
 	factTests = regexp.MustCompile(`app test functions: ([0-9]+)`)
 	factASCII = regexp.MustCompile(`ascii clean: ([0-9]+) files`)
 )
@@ -36,7 +36,10 @@ func ValidateClaimFacts(root string, claims []Claim) error {
 	}
 	for _, c := range claims {
 		for _, h := range factHex64.FindAllString(c.Text, -1) {
-			if h != manifest {
+			if len(h) != 64 {
+				return fmt.Errorf("claim %s quotes hex token of length %d, digests are 64 hex", c.ID, len(h))
+			}
+			if !strings.EqualFold(h, manifest) {
 				return fmt.Errorf("claim %s quotes digest %s, manifest has %s", c.ID, h, manifest)
 			}
 		}

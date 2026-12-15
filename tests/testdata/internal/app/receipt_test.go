@@ -36,6 +36,48 @@ func TestLoadReceiptChainRejectsTruncatedPopulatedStore(t *testing.T) {
 	}
 }
 
+// A torn tail must not truncate a chain that already fails verification.
+func TestLoadReceiptChainKeepsBytesWhenTornTailFollowsBrokenChain(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	c := loadReceiptChain()
+	if c == nil {
+		t.Fatal("fresh chain should load")
+	}
+	if _, err := c.appendReceipt(receipt{Event: "test"}); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	path, err := receiptStorePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered := append(append([]byte(nil), valid...), []byte(`{"seq":`)...)
+	if err := os.WriteFile(path, tampered, 0600); err != nil {
+		t.Fatal(err)
+	}
+	hp, err := receiptHeadPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hp, []byte(strings.Repeat("0", 64)+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if loadReceiptChain() != nil {
+		t.Fatal("broken chain with torn tail must fail closed")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(tampered) {
+		t.Fatalf("failed load rewrote store: got %q want %q", after, tampered)
+	}
+}
+
 // A store that never received a completed append is still a fresh chain.
 func TestLoadReceiptChainAcceptsInitialEmptyStore(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())

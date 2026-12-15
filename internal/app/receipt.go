@@ -353,6 +353,13 @@ func loadReceiptChainLocked() *receiptChain {
 			// it to zero would destroy the evidence: fail closed, bytes intact.
 			return nil
 		}
+		// Prove the complete prefix before touching the store: a chain that
+		// already fails verification (stale head, edited body) must stay
+		// byte-identical even when a torn tail follows it.
+		candidate := receiptStoreState{path: path, populated: state.populated, raw: raw[:cut]}
+		if candidate.verified() == nil {
+			return nil
+		}
 		// O_NOFOLLOW: a symlink planted at the store path must not turn a torn
 		// tail repair into a truncate of some other same-uid file. O_NONBLOCK:
 		// a FIFO swapped in here must fail the open, never hang it.

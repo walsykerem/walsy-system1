@@ -376,3 +376,32 @@ func TestGapRedactKeyCoversBase64Forms(t *testing.T) {
 		}
 	}
 }
+
+func TestFix14FinalgateConfidenceAboveOneRejected(t *testing.T) {
+	root := t.TempDir()
+	writeEvidence(t, root)
+	path := filepath.Join(root, filepath.FromSlash(evidenceFiles[0]))
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := strings.Replace(string(raw), "K1   done    0.9000", "K1   done    1.0001", 1)
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "outside") {
+		t.Fatalf("checkEvidence(out-of-range score) = %v, want outside", err)
+	}
+}
+
+func TestFix14FreshEvidenceMalformedManifestFails(t *testing.T) {
+	root := t.TempDir()
+	writeEvidence(t, root)
+	manifest := filepath.Join(root, "walsy-system1.digest.json")
+	if err := os.WriteFile(manifest, []byte(`{"target":{"file_sha256":"nothex"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "cannot read manifest") {
+		t.Fatalf("checkEvidence(malformed manifest) = %v, want cannot read manifest", err)
+	}
+}

@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"strings"
 
 	"walsy-system1/internal/app"
 )
@@ -22,19 +24,32 @@ func ManifestDigest(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var manifest struct {
-		Target struct {
-			FileSHA256 string `json:"file_sha256"`
-		} `json:"target"`
-	}
-	if _, err := app.StrictSOObject(raw, nil); err != nil {
+	fields, err := app.StrictSOObject(raw, nil)
+	if err != nil {
 		return "", err
 	}
-	if err := json.Unmarshal(raw, &manifest); err != nil {
-		return "", err
-	}
-	if manifest.Target.FileSHA256 == "" {
+	targetRaw, ok := fields["target"]
+	if !ok {
 		return "", errors.New("binary manifest has no target.file_sha256")
 	}
-	return manifest.Target.FileSHA256, nil
+	target, err := app.StrictSOObject(targetRaw, nil)
+	if err != nil {
+		return "", err
+	}
+	digestRaw, ok := target["file_sha256"]
+	if !ok {
+		return "", errors.New("binary manifest has no target.file_sha256")
+	}
+	var digest string
+	if err := json.Unmarshal(digestRaw, &digest); err != nil {
+		return "", errors.New("binary manifest has no target.file_sha256")
+	}
+	if digest == "" {
+		return "", errors.New("binary manifest has no target.file_sha256")
+	}
+	b, err := hex.DecodeString(digest)
+	if err != nil || len(b) != 32 || len(digest) != 64 || digest != strings.ToLower(digest) {
+		return "", fmt.Errorf("binary manifest target.file_sha256 %q is not 64 lowercase hex", digest)
+	}
+	return digest, nil
 }

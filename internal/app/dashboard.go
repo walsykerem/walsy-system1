@@ -636,14 +636,15 @@ func soReleaseComplete() bool {
 	// Refuse redirects: a 30x would replay x-api-key to whatever host it names.
 	probe := *client
 	probe.CheckRedirect = transportRefuseRedirect
+	releaseQ := soQuestion{Type: "choice", Criteria: map[string]string{
+		"complete":   "every attestation verified",
+		"incomplete": "one or more attestations missing",
+	}}
 	body, err := json.Marshal(map[string]any{
 		"model": "clef",
 		"state": "stable release gate: verify all four attestations",
 		"questions": map[string]soQuestion{
-			"release": {Type: "choice", Criteria: map[string]string{
-				"complete":   "every attestation verified",
-				"incomplete": "one or more attestations missing",
-			}},
+			"release": releaseQ,
 		},
 	})
 	if err != nil {
@@ -697,7 +698,11 @@ func soReleaseComplete() bool {
 		return false
 	}
 	a, ok := out.Answers["release"]
-	if !ok || !strings.EqualFold(strings.TrimSpace(a.Type), "choice") || !strings.EqualFold(strings.TrimSpace(a.Choice), "complete") || a.Confidence < 0.8 || a.Confidence > 1 {
+	if !ok || a.Noul || strings.EqualFold(strings.TrimSpace(a.Type), "noul") {
+		return false
+	}
+	valid, _, ok := validSOAnswer(a, releaseQ)
+	if !ok || valid.Choice != "complete" || valid.Confidence < 0.8 {
 		return false
 	}
 	models := []string{out.Model, out.RoutedModel}

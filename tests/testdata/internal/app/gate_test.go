@@ -308,3 +308,11 @@ func TestSOPoolKeylessLoopbackCandidate(t *testing.T) {
 		t.Fatalf("keyless loopback candidate missing from pool: %+v", flide)
 	}
 }
+
+func TestSOAnswerRejectsProbabilityAboveOne(t *testing.T) {
+	q := soQuestion{Type: "choice", Criteria: map[string]string{"yes": "yes", "no": "no"}}
+	a := soAnswer{Type: "choice", Choice: "yes", Confidence: 0.9, Probabilities: map[string]float64{"yes": 1.005, "no": 0.005}}
+	if _, reason, ok := validSOAnswer(a, q); ok || reason != "invalid_probabilities" {
+		t.Fatalf("validSOAnswer() = reason %q,%v, want invalid_probabilities,false", reason, ok)
+	}
+}
