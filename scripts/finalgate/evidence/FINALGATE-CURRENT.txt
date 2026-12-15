@@ -1,30 +1,30 @@
 FINALGATE RUN CURRENT
-app test functions: 769
-lrecon digest: fe1d6d2d955e7ee0695b8a327b1b75a1140f86fda7eceec1ce53c0663e1f59fd
-K1   done    0.9500
-K2   done    0.9500
-K3   done    0.9500
-K4   done    0.9500
-K5   done    0.9500
-K6   done    0.9500
-K7   done    0.9500
-K8   done    0.9500
-K9   done    0.9500
-K10  done    0.9500
-K11  done    0.9500
-K12  done    0.9500
-K13  done    0.9500
-K15  done    0.9500
-K16  done    0.9500
-K14  done    0.9500
-K17  done    0.9500
-K18  done    0.9500
-K19  done    0.9500
-K20  done    0.9500
-K21  done    0.9500
-K23  done    0.9500
-K24  done    0.9500
-K22  done    0.9500
-CLAIMTEXT d08cbe2de9f294c1a54f45f5d47fc464926d2e5c3674b262c88bd305daaa93d6 closed 24/24
-AGGREGATE 0.9500 mean over 24 closed claims, min 0.9500, open 0
+app test functions: 770
+lrecon digest: 27965554c624702398e4c6a4b0a060f76c9866723a09a3cb2fcf8c0860048f02
+K1   done    0.8875
+K2   done    0.8483
+K3   done    0.8744
+K4   done    0.8370
+K5   done    0.8669
+K6   done    0.8833
+K7   done    0.8940
+K8   done    0.8716
+K9   done    0.8693
+K10  done    0.8978
+K11  done    0.8416
+K12  done    0.8370
+K13  done    0.8261
+K15  done    0.8842
+K16  done    0.8824
+K14  done    0.8762
+K17  done    0.8249
+K18  done    0.8052
+K19  done    0.8120
+K20  done    0.8816
+K21  done    0.8185
+K23  done    0.8249
+K24  done    0.8850
+K22  done    0.8472
+CLAIMTEXT b235dddcf09066cd991a1fcc5092fef5f1b1da70480bdcca0f8eefb62b3f5937 closed 24/24
+AGGREGATE 0.8574 mean over 24 closed claims, min 0.8052, open 0
 VERDICT COMPLETE 24/24

@@ -236,11 +236,78 @@ func TestE2EFrontendFeedbackWalsySystemOne(t *testing.T) {
 		t.Errorf("feedback contract not read-only: %+v", fb)
 	}
 
-	for _, path := range []string{"/api/feedback", "/api/feedback/mutation", "/ui/feedback"} {
+	for _, path := range []string{"/api/feedback", "/api/feedback/mutation", "/ui/feedback", "/api/feedback/token", "/api/operator/feedback"} {
 		r := feJSON(t, c, srv, path, `{"feedback":"e2e"}`)
 		if r.code != http.StatusForbidden || !strings.Contains(r.body, "MUTATION TOKEN REJECT") {
 			t.Errorf("POST %s = %d %s, want 403 MUTATION TOKEN REJECT", path, r.code, r.body)
 		}
+	}
+	for _, path := range []string{"/api/feedback/mutation", "/ui/feedback", "/api/feedback/token", "/api/operator/feedback"} {
+		r := feGet(t, c, srv, path)
+		if r.code != http.StatusBadRequest || !strings.Contains(r.body, "method not allowed") {
+			t.Errorf("GET %s = %d %s, want 400 method not allowed", path, r.code, r.body)
+		}
+		req, err := http.NewRequest(http.MethodPost, srv.URL+path, strings.NewReader(`{"feedback":"e2e"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", "http://evil.example")
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatalf("cross-origin POST %s: %v", path, err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(b), "method not allowed") {
+			t.Errorf("cross-origin POST %s = %d %s, want 400 method not allowed", path, resp.StatusCode, b)
+		}
+	}
+}
+
+func TestE2EFrontendAPIMethodGuardsAndFavicon(t *testing.T) {
+	srv, _ := feServer(t)
+	c := feClient(t)
+
+	guards := []struct {
+		method, path, want string
+	}{
+		{http.MethodPost, "/api/logs", "method not allowed"},
+		{http.MethodGet, "/api/logs/clear", "method or origin not allowed"},
+		{http.MethodGet, "/api/keytest", "method or origin not allowed"},
+		{http.MethodGet, "/api/providers/sheet", "method not allowed"},
+		{http.MethodGet, "/api/combo/run", "method not allowed"},
+		{http.MethodGet, "/api/release", "method or origin not allowed"},
+		{http.MethodPut, "/api/feedback", "method not allowed"},
+		{http.MethodPut, "/api/system-prompt", "method not allowed"},
+		{http.MethodPut, "/api/prompts", "method not allowed"},
+	}
+	for _, g := range guards {
+		r := feReq(t, c, g.method, srv.URL+g.path, nil, "")
+		if r.code != http.StatusBadRequest || !strings.Contains(r.body, g.want) {
+			t.Errorf("%s %s = %d %s, want 400 %q", g.method, g.path, r.code, r.body, g.want)
+		}
+	}
+
+	r := feGet(t, c, srv, "/favicon.ico")
+	if r.code != http.StatusNoContent {
+		t.Errorf("GET /favicon.ico = %d, want 204", r.code)
+	}
+	if got := r.header.Get("Cache-Control"); got != "no-store" {
+		t.Errorf("GET /favicon.ico Cache-Control = %q, want no-store", got)
+	}
+	req, err := http.NewRequest(http.MethodGet, srv.URL+"/favicon.ico", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Origin", "http://evil.example")
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Errorf("cross-origin GET /favicon.ico = %d, want 204", resp.StatusCode)
 	}
 }
 
