@@ -376,6 +376,46 @@ func TestUirProviderRemoveComboFailureKeepsKey(t *testing.T) {
 	}
 }
 
+func TestUirKeyAddCannotResurrectRemovedProvider(t *testing.T) {
+	h, home := uirHandler(t)
+	up := uirLoopback(t, http.StatusOK)
+	const name = "UIR-REMOVE-RACE"
+	uirRedirect(t, uirForm(t, h, "/ui/providers", addProviderForm(name, up.URL, "K")), "PROVIDER SAVED")
+	uirRedirect(t, uirForm(t, h, "/ui/providers/models", url.Values{"name": {name}, "action": {"add"}, "model": {"m1"}}), "MODEL ADDED")
+
+	stateMu.Lock()
+	addRec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		req := dashRequest(http.MethodPost, "/ui/providers/keys", strings.NewReader(url.Values{"name": {name}, "action": {"add"}, "key": {"late-key"}}.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		uiProviderKey(addRec, req)
+	}()
+	time.Sleep(100 * time.Millisecond)
+	if err := pruneCombo(name, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := updateModels(func(all map[string][]string) error { delete(all, name); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeRegistryEntry(name); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveKey(name, ""); err != nil {
+		t.Fatal(err)
+	}
+	stateMu.Unlock()
+	<-done
+
+	if got := uirMsg(t, addRec); got != "INVALID PROVIDER" {
+		t.Fatalf("add after removal = %q, want INVALID PROVIDER", got)
+	}
+	if _, err := os.Stat(filepath.Join(uirStateDir(t, home), "keys", keyFileName(name, t))); !os.IsNotExist(err) {
+		t.Fatalf("orphan key survived provider removal: %v", err)
+	}
+}
+
 func TestUirKeyAddWaitsForCrossProcessLock(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	path, err := keyFilePath("UIR-KEY-LOCK")

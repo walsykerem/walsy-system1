@@ -3,6 +3,7 @@ package app
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,9 +33,8 @@ func runToolsServer(in io.Reader, out io.Writer) {
 	// shortcut: replay cache covers only the idempotent system1_decide tool;
 	// dynamic status/audit replies stay live. A transient first reply is
 	// replayed too, so a retry never reapplies the same client id. Full
-	// reset at 1024 keys.
-	const replayMax = 1024
-	replies := make(map[string]map[string]any, replayMax)
+	// reset at 1024 keys or 32 MiB of encoded replies.
+	replies := newReplayCache()
 	serve := func(line []byte) {
 		var req struct {
 			ID     json.RawMessage `json:"id"`
@@ -49,10 +49,18 @@ func runToolsServer(in io.Reader, out io.Writer) {
 		if json.Unmarshal(line, &req) != nil || len(req.ID) == 0 {
 			return
 		}
-		idemKey := ""
+		var idemKey [32]byte
+		cacheable := false
 		if req.Method == "tools/call" && replayableTool(req.Params) {
-			idemKey = string(req.ID) + "\x00" + strconv.FormatUint(d.pin.generation(), 10) + "\x00" + canonicalReplayJSON(req.Params)
-			if cached, ok := replies[idemKey]; ok {
+			h := sha256.New()
+			h.Write(req.ID)
+			h.Write([]byte{0})
+			h.Write([]byte(strconv.FormatUint(d.pin.generation(), 10)))
+			h.Write([]byte{0})
+			h.Write([]byte(canonicalReplayJSON(req.Params)))
+			h.Sum(idemKey[:0])
+			cacheable = true
+			if cached, ok := replies.get(idemKey); ok {
 				_ = enc.Encode(cached)
 				return
 			}
@@ -64,11 +72,10 @@ func runToolsServer(in io.Reader, out io.Writer) {
 			dec.Reason = r.Reason
 		}
 		reply := toolsReply(req.ID, req.Method, req.Params, d, dec)
-		if idemKey != "" {
-			if len(replies) >= replayMax {
-				replies = make(map[string]map[string]any, replayMax)
+		if cacheable {
+			if encoded, err := json.Marshal(reply); err == nil {
+				replies.put(idemKey, reply, len(encoded))
 			}
-			replies[idemKey] = reply
 		}
 		_ = enc.Encode(reply)
 	}
@@ -81,6 +88,37 @@ func runToolsServer(in io.Reader, out io.Writer) {
 			return
 		}
 	}
+}
+
+const (
+	replayMax      = 1024
+	replayMaxBytes = 32 << 20
+)
+
+type replayCache struct {
+	entries map[[32]byte]map[string]any
+	bytes   int
+}
+
+func newReplayCache() *replayCache {
+	return &replayCache{entries: make(map[[32]byte]map[string]any, replayMax)}
+}
+
+func (c *replayCache) get(key [32]byte) (map[string]any, bool) {
+	reply, ok := c.entries[key]
+	return reply, ok
+}
+
+func (c *replayCache) put(key [32]byte, reply map[string]any, size int) {
+	if size > replayMaxBytes {
+		return
+	}
+	if len(c.entries) >= replayMax || c.bytes+size > replayMaxBytes {
+		c.entries = make(map[[32]byte]map[string]any, replayMax)
+		c.bytes = 0
+	}
+	c.entries[key] = reply
+	c.bytes += size
 }
 
 // replayableTool names the only tool whose repeated frame must reuse its first

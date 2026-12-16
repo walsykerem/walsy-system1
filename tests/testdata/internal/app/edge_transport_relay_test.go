@@ -74,6 +74,37 @@ func TestEdgeHTTPPromotionMissingNotification202(t *testing.T) {
 	}
 }
 
+func TestEdgeHTTPPromotionMissingUppercaseMethod(t *testing.T) {
+	so := edgeSOStub(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("EVREN_API_KEY", "edge-dummy-key")
+	t.Setenv("WALSY_SO_ENDPOINT", so.URL)
+	t.Setenv("WALSY_SO_MODE", soModeEnforcing)
+	old := soEndpoint
+	soEndpoint = so.URL
+	t.Cleanup(func() { soEndpoint = old })
+	t.Cleanup(routerReset)
+	routerReset()
+
+	body, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      7,
+		"method":  "Tools/Call",
+		"params":  edgeCapsParams("sim.tool"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := mcpHTTPHandlerUpstream("")
+	req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "promotion preconditions missing") {
+		t.Fatalf("uppercase promotion check = %d %q, want promotion refusal", rec.Code, rec.Body.String())
+	}
+}
+
 func TestEdgeHTTPDeniedGateConsumesNoSessionPin(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("EVREN_API_KEY", "")

@@ -61,6 +61,33 @@ func toolsSession(t *testing.T, frames ...string) []map[string]any {
 	return replies
 }
 
+func TestReplayCacheBoundsEntriesAndBytes(t *testing.T) {
+	c := newReplayCache()
+	key := func(i int) [32]byte {
+		var k [32]byte
+		k[0] = byte(i)
+		return k
+	}
+	c.put(key(1), map[string]any{"id": 1}, 10)
+	c.put(key(2), map[string]any{"id": 2}, replayMaxBytes-5)
+	if _, ok := c.get(key(1)); ok {
+		t.Fatal("byte overflow did not reset cache")
+	}
+	if c.bytes != replayMaxBytes-5 || len(c.entries) != 1 {
+		t.Fatalf("cache bytes=%d entries=%d after reset", c.bytes, len(c.entries))
+	}
+	c.put(key(3), map[string]any{"id": 3}, replayMaxBytes+1)
+	if _, ok := c.get(key(3)); ok {
+		t.Fatal("oversized reply was cached")
+	}
+	for i := 0; i < replayMax; i++ {
+		c.put(key(i%255+4), map[string]any{"id": i}, 1)
+	}
+	if len(c.entries) > replayMax || c.bytes > replayMaxBytes {
+		t.Fatalf("cache grew past bounds: entries=%d bytes=%d", len(c.entries), c.bytes)
+	}
+}
+
 func TestToolsServerInitializeListAndCall(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	replies := toolsSession(t,

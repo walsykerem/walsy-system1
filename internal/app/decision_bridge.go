@@ -1746,8 +1746,8 @@ serverLoop:
 		}
 	}
 	// shortcut: a caller-owned stdin can stay open after its upstream dies.
-	// Wait for a finite reader to drain; for a stream, every frame it has
-	// already read resets a short quiet window, then abandon. The writer
+	// Wait for a finite reader to drain; for a stream, give it one short quiet
+	// window, then abandon so a chatty client cannot pin the bridge. The writer
 	// goroutine owns clientOut, so an abandoned reader cannot race it.
 	if _, finite := clientIn.(interface{ Len() int }); finite {
 		<-done

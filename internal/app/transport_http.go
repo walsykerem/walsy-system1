@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -368,11 +369,9 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 				_, _ = w.Write(resp)
 				return
 			}
-			// E1: promotion preconditions are checked after the single decide
-			// POST, so capability refusals keep their typed message and a
-			// blocked SO still holds the reply. Non-decision frames (initialize)
-			// are not promotion-gated.
-			if f.Method == "tools/call" && !promotionPreconditionsMet() {
+			// E1: case-insensitive method, matching enforcingGate's lowercased
+			// decision path so an uppercase tools/call cannot skip promotion.
+			if strings.EqualFold(f.Method, "tools/call") && !promotionPreconditionsMet() {
 				routerAudit("gate", "reason", "promotion-missing", "status", "denied")
 				recordDenial("promotion-missing")
 				setMCPProtocolVersion(w, r)

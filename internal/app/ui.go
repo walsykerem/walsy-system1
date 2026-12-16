@@ -372,15 +372,17 @@ func uiProviderKey(w http.ResponseWriter, r *http.Request) {
 		uiGo(w, r, target, "STATE UNAVAILABLE")
 		return
 	}
+	if action != "test" {
+		stateMu.Lock()
+		defer stateMu.Unlock()
+	}
 	if view, err := providerView(); err != nil || !providerExists(view, name) {
 		uiGo(w, r, target, "INVALID PROVIDER")
 		return
 	}
 	switch action {
 	case "add":
-		stateMu.Lock()
 		err := addKey(name, form.Get("key"))
-		stateMu.Unlock()
 		switch {
 		case errors.Is(err, errKeyDuplicate):
 			uiGo(w, r, target, "KEY ALREADY SAVED")
@@ -418,9 +420,7 @@ func uiProviderKey(w http.ResponseWriter, r *http.Request) {
 			uiGo(w, r, target, "INVALID KEY")
 			return
 		}
-		stateMu.Lock()
 		removeErr := removeKeyAt(name, index-1)
-		stateMu.Unlock()
 		// A storage failure is not a bad index: only "invalid key index" is the
 		// operator's mistake. Anything else gets the same load-probe the add
 		// branch uses, so a failed write never reads as "INVALID KEY".
@@ -438,9 +438,7 @@ func uiProviderKey(w http.ResponseWriter, r *http.Request) {
 		}
 		uiGo(w, r, target, "KEY REMOVED")
 	case "clear":
-		stateMu.Lock()
 		err := saveKey(name, "")
-		stateMu.Unlock()
 		if err != nil {
 			uiGo(w, r, target, "STATE WRITE FAILED")
 			return
