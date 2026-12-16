@@ -535,6 +535,60 @@ func TestPrvRemoveRegistryEntryUnsticks(t *testing.T) {
 	}
 }
 
+func TestPrvRegistryConcurrentWritesPreserveEntries(t *testing.T) {
+	prv_home(t)
+	if err := writeRegistryLines([]provider{
+		{Name: "Existing", Base: "https://existing.example/v1/systemone", KeyEnv: "K"},
+		{Name: "Drop", Base: "https://drop.example/v1/systemone", KeyEnv: "K"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const n = 24
+	start := make(chan struct{})
+	errs := make(chan error, n+1)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			name := fmt.Sprintf("Concurrent%02d", i)
+			errs <- saveCustomProvider(name, "https://concurrent.example/v1/systemone", "K")
+		}(i)
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		<-start
+		errs <- removeRegistryEntry("Drop")
+	}()
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	lines, err := loadRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, p := range lines {
+		seen[p.Name] = true
+	}
+	if !seen["Existing"] || seen["Drop"] {
+		t.Fatalf("existing/removed state wrong: %v", seen)
+	}
+	for i := 0; i < n; i++ {
+		name := fmt.Sprintf("Concurrent%02d", i)
+		if !seen[name] {
+			t.Fatalf("concurrent save lost %s (%d/%d present)", name, len(seen), n+1)
+		}
+	}
+}
+
 // c2StubSO is a real loopback System One endpoint. It records every POST so the
 // "exactly one POST per decision" claim is checked on the wire, not inferred.
 type c2StubSO struct {

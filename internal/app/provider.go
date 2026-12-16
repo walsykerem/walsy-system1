@@ -293,31 +293,33 @@ func removeRegistryEntry(name string) error {
 	if name == "" || isDemoName(name) {
 		return fmt.Errorf("invalid field")
 	}
-	path, err := registryPath()
-	if err != nil {
-		return err
-	}
-	data, err := readRegistryData(path)
-	if err != nil {
-		return err
-	}
-	lines, err := parseRegistryLines(data)
-	if err != nil {
-		return err
-	}
-	out := make([]provider, 0, len(lines))
-	changed := false
-	for _, p := range lines {
-		if p.Name == name {
-			changed = true
-			continue
+	return withStateFileNamedLock("providers.txt", func() error {
+		path, err := registryPath()
+		if err != nil {
+			return err
 		}
-		out = append(out, p)
-	}
-	if !changed {
-		return nil
-	}
-	return writeRegistryLines(out)
+		data, err := readRegistryData(path)
+		if err != nil {
+			return err
+		}
+		lines, err := parseRegistryLines(data)
+		if err != nil {
+			return err
+		}
+		out := make([]provider, 0, len(lines))
+		changed := false
+		for _, p := range lines {
+			if p.Name == name {
+				changed = true
+				continue
+			}
+			out = append(out, p)
+		}
+		if !changed {
+			return nil
+		}
+		return writeRegistryLines(out)
+	})
 }
 
 const soProviderOverrideDenied = "so-provider-override-denied"

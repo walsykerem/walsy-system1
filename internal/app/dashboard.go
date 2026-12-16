@@ -162,48 +162,50 @@ func saveCustomProvider(name, base, keyEnv string) error {
 	default:
 		return fmt.Errorf("base rejected: %s", baseRejectReason(base))
 	}
-	path, err := registryPath()
-	if err != nil {
-		return err
-	}
-	data, err := readRegistryData(path)
-	if err != nil {
-		return err
-	}
-	lines, err := parseRegistryLines(data)
-	if err != nil {
-		return err
-	}
-	next := provider{Name: name, Base: base, KeyEnv: keyEnv}
-	if soMode() == soModeEnforcing && soProviderOverrideDeniedLine(next) {
-		// loadRegistry already drops such a line; refusing the write keeps the
-		// operator from believing a baked provider was replaced.
-		return fmt.Errorf("baked provider override denied in enforcing mode")
-	}
-	for _, p := range lines {
-		if p.Name == name {
-			// The form has no cost field; replacing a line must not silently
-			// drop an explicit loopback slot marker. Later duplicate lines win
-			// on load, so the last cost is the effective one.
-			next.Cost = p.Cost
+	return withStateFileNamedLock("providers.txt", func() error {
+		path, err := registryPath()
+		if err != nil {
+			return err
 		}
-	}
-	found := false
-	out := make([]provider, 0, len(lines))
-	for _, p := range lines {
-		if p.Name == name {
-			if !found {
-				out = append(out, next)
-				found = true
+		data, err := readRegistryData(path)
+		if err != nil {
+			return err
+		}
+		lines, err := parseRegistryLines(data)
+		if err != nil {
+			return err
+		}
+		next := provider{Name: name, Base: base, KeyEnv: keyEnv}
+		if soMode() == soModeEnforcing && soProviderOverrideDeniedLine(next) {
+			// loadRegistry already drops such a line; refusing the write keeps the
+			// operator from believing a baked provider was replaced.
+			return fmt.Errorf("baked provider override denied in enforcing mode")
+		}
+		for _, p := range lines {
+			if p.Name == name {
+				// The form has no cost field; replacing a line must not silently
+				// drop an explicit loopback slot marker. Later duplicate lines win
+				// on load, so the last cost is the effective one.
+				next.Cost = p.Cost
 			}
-			continue
 		}
-		out = append(out, p)
-	}
-	if !found {
-		out = append(out, next)
-	}
-	return writeRegistryLines(out)
+		found := false
+		out := make([]provider, 0, len(lines))
+		for _, p := range lines {
+			if p.Name == name {
+				if !found {
+					out = append(out, next)
+					found = true
+				}
+				continue
+			}
+			out = append(out, p)
+		}
+		if !found {
+			out = append(out, next)
+		}
+		return writeRegistryLines(out)
+	})
 }
 
 func existingKeyEnv(name string) string {
