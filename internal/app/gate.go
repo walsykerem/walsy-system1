@@ -578,7 +578,8 @@ func soPool() []soCandidate {
 	providers, _, perr := loadRegistryWithOverrides()
 	if serr == nil && perr == nil {
 		enforcing := soMode() == soModeEnforcing
-		seen := make(map[string]bool)
+		type target struct{ base, model string }
+		seen := make(map[target]bool)
 		for _, s := range steps {
 			var p *provider
 			for i := range providers {
@@ -587,7 +588,15 @@ func soPool() []soCandidate {
 					break
 				}
 			}
-			if p == nil || p.Base == "" || seen[p.Base] || baseRejectReason(p.Base) != "" {
+			if p == nil || p.Base == "" || baseRejectReason(p.Base) != "" {
+				continue
+			}
+			model := s.Model
+			if model == "" {
+				model = soProbeModel
+			}
+			id := target{base: p.Base, model: model}
+			if seen[id] {
 				continue
 			}
 			// Enforcing pins the oracle: only baked-equivalent bases may carry a
@@ -607,11 +616,7 @@ func soPool() []soCandidate {
 			if key == "" && !isLoopbackBase(p.Base) {
 				continue
 			}
-			model := s.Model
-			if model == "" {
-				model = soProbeModel
-			}
-			seen[p.Base] = true
+			seen[id] = true
 			out = append(out, soCandidate{Name: p.Name, Base: p.Base, Key: key, Model: model})
 		}
 	}

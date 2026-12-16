@@ -1,9 +1,11 @@
 package app
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -63,5 +65,45 @@ func TestComboDecisionFallbackOrder(t *testing.T) {
 				t.Fatalf("provider order = %v, want %v", got, tc.wantOrder)
 			}
 		})
+	}
+}
+
+func TestComboDecisionFallbackSameEndpoint(t *testing.T) {
+	simGapPoolEnv(t, "advisory")
+	oldTimeout := soTimeout
+	soTimeout = 2 * time.Second
+	t.Cleanup(func() { soTimeout = oldTimeout })
+
+	var mu sync.Mutex
+	var order []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Model string }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		order = append(order, req.Model)
+		mu.Unlock()
+		if req.Model != "model-two" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"answers":{"gate":{"type":"choice","choice":"yes","confidence":0.95}}}`))
+	}))
+	t.Cleanup(srv.Close)
+	simGapPoolCombo(t, []provider{{Name: "One", Base: srv.URL + "/v1/systemone", KeyEnv: "FIX11_ONE_KEY"}}, "One\tmodel-one\nOne\tmodel-one\nOne\tmodel-two\n")
+
+	d := askSO("combo fallback probe")
+	mu.Lock()
+	got := slices.Clone(order)
+	mu.Unlock()
+	if want := []string{"model-one", "model-two"}; !slices.Equal(got, want) {
+		t.Fatalf("requested models = %v, want %v", got, want)
+	}
+	if d.Choice != "yes" || d.Conf != 0.95 {
+		t.Fatalf("decision = %+v, want yes/0.95", d)
 	}
 }
