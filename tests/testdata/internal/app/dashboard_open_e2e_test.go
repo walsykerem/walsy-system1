@@ -35,6 +35,7 @@ func TestDashboardAutoOpenE2E(t *testing.T) {
 		t.Fatalf("build dir %q: %v\n%s", build.Dir, err, out)
 	}
 	tiSharedBin = bin
+	t.Cleanup(func() { tiSharedBin = "" })
 
 	cmd := exec.Command(bin, "-transport", "tools", "-dashboard-listen", "0")
 	cmd.Env = append(os.Environ(), "WALSY_SO_MODE=advisory")
