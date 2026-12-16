@@ -66,11 +66,8 @@ func TestComboDecisionFallbackOrder(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestComboDecisionFallbackSameEndpoint(t *testing.T) {
-	t.Run("combo", func(t *testing.T) { testComboDecisionSharedEndpoint(t, false) })
-	t.Run("backstop", func(t *testing.T) { testComboDecisionSharedEndpoint(t, true) })
+	t.Run("same-endpoint-combo", func(t *testing.T) { testComboDecisionSharedEndpoint(t, false) })
+	t.Run("same-endpoint-backstop", func(t *testing.T) { testComboDecisionSharedEndpoint(t, true) })
 }
 
 func testComboDecisionSharedEndpoint(t *testing.T, backstop bool) {
