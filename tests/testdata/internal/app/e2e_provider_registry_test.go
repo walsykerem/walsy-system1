@@ -993,6 +993,11 @@ func TestAddProviderFlowUIToAPI(t *testing.T) {
 		t.Fatalf("json save: status = %d body = %q", jsonRec.Code, jsonRec.Body.String())
 	}
 
+	updated := postFormTest(t, h, "/ui/providers/endpoint", url.Values{"name": {"E2E ADD"}, "base": {"https://api.example.com/v3"}})
+	if updated.Code != http.StatusSeeOther || !strings.Contains(updated.Header().Get("Location"), "msg=ENDPOINT+SAVED") {
+		t.Fatalf("endpoint update: status = %d location = %q", updated.Code, updated.Header().Get("Location"))
+	}
+
 	list := httptest.NewRecorder()
 	h.ServeHTTP(list, dashRequest(http.MethodGet, "/api/providers", nil))
 	if list.Code != http.StatusOK {
@@ -1003,22 +1008,22 @@ func TestAddProviderFlowUIToAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]struct{ base, keyEnv string }{
-		"E2E ADD":  {"https://api.example.com/v1", "E2E_KEY"},
+		"E2E ADD":  {"https://api.example.com/v3", "E2E_KEY"},
 		"E2E JSON": {"https://api.example.com/v2", "E2E_JSON_KEY"},
 	}
 	for name, fields := range want {
-		found := false
+		matches := 0
 		for _, p := range out.Providers {
 			if p.Name != name {
 				continue
 			}
-			found = true
+			matches++
 			if p.Base != fields.base || p.KeyEnv != fields.keyEnv || p.KeySet || p.Baked {
 				t.Fatalf("%s = %+v", name, p)
 			}
 		}
-		if !found {
-			t.Fatalf("provider list missing %s", name)
+		if matches != 1 {
+			t.Fatalf("provider list has %d rows for %s, want 1", matches, name)
 		}
 	}
 }

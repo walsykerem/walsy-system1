@@ -124,7 +124,10 @@ func TestStiWriteIsAtomicReaderNeverSeesPartial(t *testing.T) {
 
 	done := make(chan struct{})
 	var wg sync.WaitGroup
-	bad := make(chan string, 8)
+	defer func() {
+		close(done)
+		wg.Wait()
+	}()
 	for r := 0; r < 3; r++ {
 		wg.Add(1)
 		go func() {
@@ -137,13 +140,12 @@ func TestStiWriteIsAtomicReaderNeverSeesPartial(t *testing.T) {
 				}
 				got, err := readStateFile(modelsPath)
 				if err != nil || got == nil {
-					continue // absent only before the first write; a real error is rechecked by the writer
+					t.Errorf("reader could not read seeded state file: missing=%t, err=%v", got == nil, err)
+					return
 				}
 				if s := string(got); s != a && s != b {
-					select {
-					case bad <- s:
-					default:
-					}
+					t.Errorf("reader saw a partial state file: %q", s)
+					return
 				}
 			}
 		}()
@@ -157,12 +159,6 @@ func TestStiWriteIsAtomicReaderNeverSeesPartial(t *testing.T) {
 		if err := saveModels(m); err != nil {
 			t.Fatalf("saveModels: %v", err)
 		}
-	}
-	close(done)
-	wg.Wait()
-	close(bad)
-	for s := range bad {
-		t.Fatalf("reader saw a partial state file: %q", s)
 	}
 	sti_assertNoTemp(t, dir)
 }
