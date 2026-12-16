@@ -1254,6 +1254,23 @@ func TestGapStateWriteStateFileRefusesForeignPaths(t *testing.T) {
 }
 
 // Untrusted prompt delimiters must be neutralized before the state is sent.
+func TestGapDefaultPromptMirrorsLegacyStore(t *testing.T) {
+	prv_home(t)
+	const text = "NEW-DEFAULT-PROMPT"
+	if err := addPrompt("default", text); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadSystemPrompt(); got != text {
+		t.Fatalf("legacy system prompt = %q, want %q", got, text)
+	}
+	if err := removePrompt("default"); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadSystemPrompt(); got != defaultSystemPrompt {
+		t.Fatalf("removed default left stale legacy prompt %q", got)
+	}
+}
+
 func TestGapPromptNameDelimiterTokensRejected(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

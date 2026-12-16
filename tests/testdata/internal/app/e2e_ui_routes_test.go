@@ -345,6 +345,77 @@ func TestUirProviderRemoveKeyFailure(t *testing.T) {
 	}
 }
 
+func TestUirProviderRemoveComboFailureKeepsKey(t *testing.T) {
+	h, home := uirHandler(t)
+	up := uirLoopback(t, http.StatusOK)
+	const name = "UIR-COMBO-FAIL"
+	uirRedirect(t, uirForm(t, h, "/ui/providers", addProviderForm(name, up.URL, "K")), "PROVIDER SAVED")
+	uirRedirect(t, uirForm(t, h, "/ui/providers/models", url.Values{"name": {name}, "action": {"add"}, "model": {"m1"}}), "MODEL ADDED")
+	uirRedirect(t, uirForm(t, h, "/ui/providers/keys", url.Values{"name": {name}, "action": {"add"}, "key": {"k1"}}), "KEY ADDED")
+	uirRedirect(t, uirForm(t, h, "/ui/combo/add", url.Values{"provider": {name}, "model": {"m1"}}), "MODEL ADDED")
+
+	err := withStateFileNamedLock("combo.txt", func() error {
+		uirRedirect(t, uirForm(t, h, "/ui/providers/remove", url.Values{"name": {name}}), "STATE WRITE FAILED")
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := loadKeys(name)
+	if err != nil || len(keys) != 1 || keys[0] != "k1" {
+		t.Fatalf("failed combo prune destroyed key: keys=%v err=%v", keys, err)
+	}
+	if view, err := providerView(); err != nil || !providerExists(view, name) {
+		t.Fatalf("failed removal lost provider registry: err=%v", err)
+	}
+
+	uirRedirect(t, uirForm(t, h, "/ui/providers/remove", url.Values{"name": {name}}), "PROVIDER REMOVED")
+	keysDir := filepath.Join(uirStateDir(t, home), "keys")
+	if _, err := os.Stat(filepath.Join(keysDir, keyFileName(name, t))); !os.IsNotExist(err) {
+		t.Fatalf("key survived successful removal: %v", err)
+	}
+}
+
+func TestUirKeyAddWaitsForCrossProcessLock(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	path, err := keyFilePath("UIR-KEY-LOCK")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockName := "key-" + filepath.Base(path)
+	locked := make(chan struct{})
+	release := make(chan struct{})
+	holdDone := make(chan error, 1)
+	go func() {
+		holdDone <- withStateFileNamedLock(lockName, func() error {
+			close(locked)
+			<-release
+			return nil
+		})
+	}()
+	<-locked
+	addDone := make(chan error, 1)
+	go func() { addDone <- addKey("UIR-KEY-LOCK", "k1") }()
+	select {
+	case err := <-addDone:
+		close(release)
+		<-holdDone
+		t.Fatalf("addKey bypassed inter-process lock: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	if err := <-holdDone; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-addDone; err != nil {
+		t.Fatal(err)
+	}
+	keys, err := loadKeys("UIR-KEY-LOCK")
+	if err != nil || len(keys) != 1 || keys[0] != "k1" {
+		t.Fatalf("locked key add lost key: keys=%v err=%v", keys, err)
+	}
+}
+
 func TestUirEndpointAndResetRoutes(t *testing.T) {
 	h, home := uirHandler(t)
 	const name = "OpenRouter"

@@ -480,20 +480,8 @@ func uiProviderRemove(w http.ResponseWriter, r *http.Request) {
 		uiGo(w, r, "/", "INVALID PROVIDER")
 		return
 	}
-	path, err := keyFilePath(name)
-	if err != nil {
-		uiGo(w, r, "/", "STATE UNAVAILABLE")
-		return
-	}
-	// Order matters: dependent files first, registry line last, so any failure
-	// leaves the provider listed and the rest of its state intact for a retry
-	// (removal is not atomic). Models are saved after the combo prune because a
-	// dangling combo step breaks every later run, while an empty model list does
-	// not.
-	if err := removeStateFile(path); err != nil {
-		uiGo(w, r, "/", "KEY REMOVE FAILED")
-		return
-	}
+	// Order matters: remove the credential last, after every metadata write
+	// succeeds, so a failed combo/model/registry update cannot destroy the key.
 	if err := pruneCombo(name, ""); err != nil {
 		uiGo(w, r, "/", "STATE WRITE FAILED")
 		return
@@ -514,6 +502,10 @@ func uiProviderRemove(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := removeRegistryEntry(name); err != nil {
 		uiGo(w, r, "/", "PROVIDER REMOVE FAILED")
+		return
+	}
+	if err := saveKey(name, ""); err != nil {
+		uiGo(w, r, "/", "KEY REMOVE FAILED")
 		return
 	}
 	uiGo(w, r, "/", "PROVIDER REMOVED")

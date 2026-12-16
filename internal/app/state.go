@@ -509,23 +509,31 @@ func keyFilePath(name string) (string, error) {
 	return filepath.Join(dir, "keys", hex.EncodeToString(sum[:8])), nil
 }
 
-func saveKey(name, key string) error {
-	keyListMu.Lock()
-	defer keyListMu.Unlock()
+func withKeyWriteLock(name string, fn func(path string) error) error {
 	path, err := keyFilePath(name)
 	if err != nil {
 		return err
 	}
-	if key == "" {
-		if err := removeStateFile(path); err != nil {
-			return fmt.Errorf("key remove failed")
-		}
-		return nil
-	}
-	if !validKey(key) {
+	return withStateFileNamedLock("key-"+filepath.Base(path), func() error {
+		return fn(path)
+	})
+}
+
+func saveKey(name, key string) error {
+	keyListMu.Lock()
+	defer keyListMu.Unlock()
+	if key != "" && !validKey(key) {
 		return fmt.Errorf("invalid key")
 	}
-	return writeStateFile(path, []byte(key))
+	return withKeyWriteLock(name, func(path string) error {
+		if key == "" {
+			if err := removeStateFile(path); err != nil {
+				return fmt.Errorf("key remove failed")
+			}
+			return nil
+		}
+		return writeStateFile(path, []byte(key))
+	})
 }
 
 // loadKeys reads stored keys without ever returning them to callers that log
@@ -588,33 +596,37 @@ func addKey(name, key string) error {
 	if key == "" || !validKey(key) {
 		return fmt.Errorf("invalid key")
 	}
-	keys, err := loadKeys(name)
-	if err != nil {
-		return err
-	}
-	for _, existing := range keys {
-		if existing == key {
-			return errKeyDuplicate
+	return withKeyWriteLock(name, func(string) error {
+		keys, err := loadKeys(name)
+		if err != nil {
+			return err
 		}
-	}
-	if len(keys) >= maxKeysPerProvider {
-		return errKeyLimit
-	}
-	return writeKeyList(name, append(keys, key))
+		for _, existing := range keys {
+			if existing == key {
+				return errKeyDuplicate
+			}
+		}
+		if len(keys) >= maxKeysPerProvider {
+			return errKeyLimit
+		}
+		return writeKeyList(name, append(keys, key))
+	})
 }
 
 func removeKeyAt(name string, index int) error {
 	keyListMu.Lock()
 	defer keyListMu.Unlock()
-	keys, err := loadKeys(name)
-	if err != nil {
-		return err
-	}
-	if index < 0 || index >= len(keys) {
-		return fmt.Errorf("invalid key index")
-	}
-	keys = append(keys[:index], keys[index+1:]...)
-	return writeKeyList(name, keys)
+	return withKeyWriteLock(name, func(string) error {
+		keys, err := loadKeys(name)
+		if err != nil {
+			return err
+		}
+		if index < 0 || index >= len(keys) {
+			return fmt.Errorf("invalid key index")
+		}
+		keys = append(keys[:index], keys[index+1:]...)
+		return writeKeyList(name, keys)
+	})
 }
 
 func writeKeyList(name string, keys []string) error {
@@ -1198,8 +1210,24 @@ func addPromptLocked(name, text string) error {
 				return fmt.Errorf("prompt name exists")
 			}
 		}
+		old := append([]Prompt(nil), ps...)
 		ps = append(ps, Prompt{Name: name, Text: capText(text)})
-		return savePromptsFileLocked(ps)
+		if err := savePromptsFileLocked(ps); err != nil {
+			return err
+		}
+		if name != "default" {
+			return nil
+		}
+		spath, err := systemPromptPath()
+		if err != nil {
+			_ = savePromptsFileLocked(old)
+			return err
+		}
+		if err := writeStateFile(spath, []byte(ps[len(ps)-1].Text)); err != nil {
+			_ = savePromptsFileLocked(old)
+			return err
+		}
+		return nil
 	})
 }
 
@@ -1229,7 +1257,23 @@ func removePromptLocked(name string) error {
 		if !found {
 			return fmt.Errorf("prompt not found")
 		}
-		return savePromptsFileLocked(out)
+		old := append([]Prompt(nil), ps...)
+		if err := savePromptsFileLocked(out); err != nil {
+			return err
+		}
+		if name != "default" {
+			return nil
+		}
+		spath, err := systemPromptPath()
+		if err != nil {
+			_ = savePromptsFileLocked(old)
+			return err
+		}
+		if err := removeStateFile(spath); err != nil {
+			_ = savePromptsFileLocked(old)
+			return err
+		}
+		return nil
 	})
 }
 
