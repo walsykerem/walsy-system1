@@ -1,5 +1,16 @@
 # Changelog
 
+## fix16 (2026-12-17) - unreleased (M1 approval pending)
+
+- Read-license guard closed the two bypasses the edge audit found: GNU-prefixed binaries (`gsed`, `gcp`, `ginstall`) resolve to the command they mirror, `busybox` is unwrapped like the other wrappers, and `sqlite3` opens its first file operand as a write target, so each needs a read license before it mutates a path. Regressions in `internal/app/write_guard_test.go`.
+- Rebuilt the local Mach-O binary: digest `8fb5cec96de8dc80a66223de0e57c065c0ae02ef45d90ffba54c8d880fc43986` (size `14367474`, `pclntab:11553`, gitoid `gitoid:blob:sha1:a7e182e6f215077ccba879a68940736944dbb975`). `walsy-system1.digest.json`, finalgate K12/K18, `docs/VERIFY.md`, `docs/IMPROVEMENT_MAP.md` and `scripts/relay56/TRANSCRIPT.txt` re-pinned.
+- Live finalgate rescore of the current claim text: `CLAIMTEXT f7e25ad991947fded6b20fc6e0bb548efc56871fa02e56fc04c110993623544a closed 24/24`, `AGGREGATE 0.8574 mean over 24 closed claims, min 0.8052, open 0` / `VERDICT COMPLETE 24/24`, captured verbatim in `scripts/finalgate/evidence/FINALGATE-CURRENT.txt`. Stage 9 remains SKIP: M1 approval pending.
+
+## fix15 (2026-12-16) - unreleased
+
+- `evidencecheck` refuses a done line below the 0.8 close threshold, matching the score rule the gate states.
+- Two comments claimed a promotion check (`promotionOK`) runs before the SO probe. No production caller reaches it, so the comments now say the wiring is open instead of claiming a check.
+
 ## fix14 (2026-12-13) - unreleased (M1 approval pending)
 
 - Closed the 14 findings from the fix13 audit: hermetic workflow endpoint spelling, claim-drift TODO fixture, stale model and counts in the improvement map, cache hit reversing a hysteresis admit, stale MCP claim blocking a new owner, relay transcript pin, repo count drift, wrong VERIFY line references, K7 citation, nested ASCII scan, archive-tagged E2E tests, prompt name delimiter injection, key-test HTTP status handling, and corrupt prompt backup cleanup. Report: `scripts/finalgate/evidence/FIX13-AUDIT-REPORT.md`.

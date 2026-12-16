@@ -218,7 +218,7 @@ func TestRtrLatencyBreakerMedian(t *testing.T) {
 }
 
 // Budget invariant under 72-goroutine contention: never exceeds the limit and
-// never goes negative, and spendLatency spends only over the threshold.
+// never goes negative.
 func TestRtrBudgetRaceInvariant(t *testing.T) {
 	rtr_setup(t)
 	t.Setenv("WALSY_ROUTER_RETRY_BUDGET", "5")
@@ -238,11 +238,6 @@ func TestRtrBudgetRaceInvariant(t *testing.T) {
 				case 0:
 					left, m, spent := routerBudgetSpend()
 					if left < 0 || left > m || (spent && left >= m) {
-						atomic.AddInt32(&bad, 1)
-					}
-				case 1:
-					left, m, _ := routerBudgetSpendLatency(50 * time.Millisecond)
-					if left < 0 || left > m {
 						atomic.AddInt32(&bad, 1)
 					}
 				case 2:

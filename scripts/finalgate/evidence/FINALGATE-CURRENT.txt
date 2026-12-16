@@ -1,6 +1,6 @@
 FINALGATE RUN CURRENT
-app test functions: 845
-lrecon digest: 0e3cc49f1f5288f55110e780df76150bac69d9a14852910b3245cdf69a5396da
+app test functions: 848
+lrecon digest: 8fb5cec96de8dc80a66223de0e57c065c0ae02ef45d90ffba54c8d880fc43986
 K1   done    0.8875
 K2   done    0.8483
 K3   done    0.8744
@@ -12,20 +12,19 @@ K8   done    0.8716
 K9   done    0.8693
 K10  done    0.8978
 K11  done    0.8416
-K12  done    0.8370
+K12  done    0.8427
 K13  done    0.8261
 K15  done    0.8842
 K16  done    0.8824
 K14  done    0.8762
-K17  done    0.8249
+K17  done    0.8224
 K18  done    0.8052
 K19  done    0.8120
 K20  done    0.8816
 K21  done    0.8185
-K23  done    0.8249
-K24  done    0.8850
+K23  done    0.8224
+K24  done    0.8842
 K22  done    0.8472
-NOTE offline metadata refresh: scores carried forward from the prior COMPLETE run; live System One rescoring did not run for this merged claim text.
-CLAIMTEXT 4f58717e4ef50a8ff48e9d024925ed1158d2f1b3a808b640b4c441518d99c03b closed 24/24
+CLAIMTEXT f7e25ad991947fded6b20fc6e0bb548efc56871fa02e56fc04c110993623544a closed 24/24
 AGGREGATE 0.8574 mean over 24 closed claims, min 0.8052, open 0
 VERDICT COMPLETE 24/24

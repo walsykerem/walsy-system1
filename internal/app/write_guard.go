@@ -245,12 +245,15 @@ func (g *writeGuard) inspect(tool string, args json.RawMessage) guardCheck {
 	var seenCommit func()
 	if n, ok := g.seen[key]; ok {
 		n++
+		// Sticky: keep the entry so an unchanged call stays refused. Deleting it
+		// here would reset the count and relay the ninth call of every cycle;
+		// the refusal message tells the client to change the arguments.
+		seenCommit = func() {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			g.seen[key] = n
+		}
 		if n > guardRepeatLimit {
-			seenCommit = func() {
-				g.mu.Lock()
-				defer g.mu.Unlock()
-				delete(g.seen, key)
-			}
 			return guardCheck{
 				reason: "repeated identical call " + strconv.Itoa(guardRepeatLimit) +
 					" times: change the arguments or say why it must repeat",
@@ -258,17 +261,19 @@ func (g *writeGuard) inspect(tool string, args json.RawMessage) guardCheck {
 				commit:  seenCommit,
 			}
 		}
-		seenCommit = func() {
-			g.mu.Lock()
-			defer g.mu.Unlock()
-			g.seen[key] = n
-		}
 	} else {
 		var evict string
 		if len(g.seen) >= guardMaxPaths {
-			for old := range g.seen {
-				evict = old
-				break
+			// Evict the counter least likely to catch a loop (lowest count) and
+			// never the key this call is guarding.
+			lowest := 0
+			for old, count := range g.seen {
+				if old == key {
+					continue
+				}
+				if evict == "" || count < lowest {
+					evict, lowest = old, count
+				}
 			}
 		}
 		seenCommit = func() {
@@ -992,7 +997,7 @@ func commandDestinationPath(raw string) string {
 }
 
 var commandWrappers = stringKeySet("sudo", "env", "command", "nice", "time", "nohup", "exec",
-	"setsid", "unbuffer", "stdbuf", "chrt", "ionice", "taskset", "timeout", "doas")
+	"setsid", "unbuffer", "stdbuf", "chrt", "ionice", "taskset", "timeout", "doas", "busybox")
 
 // commandName walks wrappers (sudo/env/nice/time), their options and leading
 // NAME=value assignments so a writer hidden behind any of them is still judged.
@@ -1448,6 +1453,32 @@ func awkOnly(_ string, args []shellWord) ([]string, bool) {
 
 func failClosed(_ string, _ []shellWord) ([]string, bool) { return nil, false }
 
+// sqlite3 opens its first file operand as the database. Any statement can
+// write it, so the file needs a read license; :memory: writes no file. The
+// -readonly flag is judged as a write too, which over-blocks and never under.
+func sqliteTargets(_ string, args []shellWord) ([]string, bool) {
+	valueOpts := opts("-init", "-cmd", "-separator", "-nullvalue", "-mmap", "-vfs")
+	for i := 0; i < len(args); i++ {
+		w := args[i].text
+		if w == "" {
+			continue
+		}
+		if strings.HasPrefix(w, "-") {
+			if valueOpts.has(optionName(w)) && !strings.Contains(w, "=") {
+				i++
+			}
+			continue
+		}
+		if w == ":memory:" {
+			return nil, true
+		}
+		if p := rawPath(w); p != "" {
+			return []string{p}, true
+		}
+	}
+	return nil, true
+}
+
 // commandWriteExtractors is the tool registry. Related tools share one
 // extractor; a command absent from the table writes no file by itself.
 var commandWriteExtractors = map[string]writeExtractor{
@@ -1463,9 +1494,25 @@ var commandWriteExtractors = map[string]writeExtractor{
 	"sed": fromArgs(sedInPlaceTargets), "curl": fromArgs(curlTargets), "wget": fromArgs(wgetTargets),
 	"rsync": fromPaths(rsyncTargets), "tar": fromArgs(tarTargets), "unzip": fromArgs(unzipTargets),
 	"openssl": fromPaths(opensslTargets), "git": fromArgs(gitWriteTargets),
-	"gzip": compressionTargets, "gunzip": compressionTargets, "bzip2": compressionTargets,
+	"sqlite3": sqliteTargets,
+	"gzip":    compressionTargets, "gunzip": compressionTargets, "bzip2": compressionTargets,
 	"bunzip2": compressionTargets, "xz": compressionTargets, "unxz": compressionTargets, "zip": compressionTargets,
 	"xargs": failClosed, "awk": awkOnly, "gawk": awkOnly,
+}
+
+// writeExtractorFor resolves a GNU-prefixed binary (gsed, gcp, ginstall) to the
+// name it mirrors. The exact lookup runs first so gzip and gawk keep their own
+// extractors, and a name whose stripped form is no writer (git, go, grep) is
+// still unknown.
+func writeExtractorFor(name string) (writeExtractor, bool) {
+	if extract, ok := commandWriteExtractors[name]; ok {
+		return extract, true
+	}
+	if strings.HasPrefix(name, "g") {
+		extract, ok := commandWriteExtractors[name[1:]]
+		return extract, ok
+	}
+	return nil, false
 }
 
 // commandWriteTargets names files written by shell commands that carry no
@@ -1489,7 +1536,7 @@ func commandWriteTargets(cmd string) ([]string, bool) {
 		for end < len(words) && !words[end].sep {
 			end++
 		}
-		if extract, ok := commandWriteExtractors[name]; ok {
+		if extract, ok := writeExtractorFor(name); ok {
 			targets, ok := extract(name, words[i+1:end])
 			if !ok {
 				return nil, false

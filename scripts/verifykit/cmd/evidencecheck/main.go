@@ -104,6 +104,9 @@ func checkCurrent(path string, claims []verifykit.Claim, fp string) error {
 		if err != nil || confidence < 0 || confidence > 1 {
 			return fmt.Errorf("%s records out-of-range confidence %s for K%s", path, hit[2], hit[1])
 		}
+		if confidence < 0.8 {
+			return fmt.Errorf("%s records confidence %s for K%s below the 0.8 close threshold", path, hit[2], hit[1])
+		}
 		seen["K"+hit[1]] = true
 	}
 	for _, c := range claims {

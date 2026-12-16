@@ -275,8 +275,10 @@ func questionApplicable(q soQuestion, state string) bool {
 }
 
 // promotionPreconditionsMet is the E1 gate: a named M1 owner and SO-go
-// confidence >= 0.8. promotionOK runs it before the single audit probe so the
-// refusal is fail-closed and the probe carries the precondition questions.
+// confidence >= 0.8. Not wired into enforcement yet: no production caller
+// reaches promotionOK, so enforcing mode can refuse without them. Wiring it
+// flips the sim suite (13 enforcing tests admit today), so the decision is
+// open rather than made by this code.
 func promotionPreconditionsMet() bool {
 	cfg := readSOConfig()
 	if strings.TrimSpace(cfg["m1_approval_owner"]) == "" {
@@ -292,6 +294,7 @@ func promotionPreconditionsMet() bool {
 // promotionOK keeps the fail-closed promotion check. When it denies an
 // enforcing request, the single bounded SO probe still carries the missing
 // preconditions as questions, so the refusal has an auditable payload.
+// Unwired: see promotionPreconditionsMet.
 func promotionOK() bool {
 	if promotionPreconditionsMet() {
 		return true

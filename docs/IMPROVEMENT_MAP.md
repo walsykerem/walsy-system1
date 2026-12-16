@@ -20,13 +20,13 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 | Boot ve transport | 6 dosya | `main.go`, `bootstrap.go`, stdio, unix socket, HTTP, dashboard | 4/5 |
 | Karar hattı | `decision_bridge.go` 1825 satır, 86 sembol | Frame decode, rule gate, advisory ve enforcing kararları | 4/5 |
 | SO entegrasyonu | 12 dosya | Endpoint pinning, strict decode, registry, cache, combo, flight, metrik | 4/5 |
-| Guard katmanı | 8 dosya, `write_guard.go` 2514 satır | Yazma, diff, destructive, attempt, admit rate, preflight | 4/5 güvenlik, 2/5 sadeleştirme |
+| Guard katmanı | 8 dosya, `write_guard.go` 2561 satır | Yazma, diff, destructive, attempt, admit rate, preflight | 4/5 güvenlik, 2/5 sadeleştirme |
 | Durum ve güvenlik | 7 dosya | 0700/0600 state, anahtar redaction, receipt zinciri, upgrade | 5/5 |
 | Dashboard ve UI | 5 dosya | Web UI, süreç başlatma, tek sahiplik claim dosyası | 4/5 |
 | Doğrulama araçları | 5 CLI, 14 CI workflow, 24 finalgate claim | Digest pinleme, transcript, sürüm kapıları | 5/5 disiplin, 3/5 maliyet |
-| Testler | 134 dosya, 46.781 satır | 1000 test fonksiyonu, 845 app testi | 4/5 kapsam, 2/5 bakım |
+| Testler | 134 dosya, 46.919 satır | 1003 test fonksiyonu, 848 app testi | 4/5 kapsam, 2/5 bakım |
 
-Üretim kodu 21.984 satır. Test kodu 46.781 satır. Oran 2.1 test satırı karşılığı 1 üretim satırı.
+Üretim kodu 22.030 satır. Test kodu 46.919 satır. Oran 2.1 test satırı karşılığı 1 üretim satırı.
 
 ## Güçlü yönler
 

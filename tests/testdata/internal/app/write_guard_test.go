@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -194,7 +195,7 @@ func TestAudCWriteGuardOnTheWire(t *testing.T) {
 			audit:     []string{`"event":"writeguard"`, `"reason":"redacted"`},
 		},
 		{
-			name: "repeat limit then reset",
+			name: "repeat limit stays refused",
 			send: func(t *testing.T, d *decisionBridge) ([]byte, bool) {
 				args := `{"path":"` + base + `/rep.txt","content":"same"}`
 				d.enforcingGate(audCFrame(t, 1, "read_file", `{"path":"`+base+`/rep.txt"}`))
@@ -207,8 +208,32 @@ func TestAudCWriteGuardOnTheWire(t *testing.T) {
 				if !blocked {
 					t.Fatal("repeat past the limit was forwarded")
 				}
-				if _, again := d.enforcingGate(audCFrame(t, 21, "write_file", args)); again {
-					t.Fatal("counter did not reset after firing")
+				if again, blocked := d.enforcingGate(audCFrame(t, 21, "write_file", args)); !blocked {
+					t.Fatalf("repeat guard reset after firing: %s", again)
+				}
+				return out, true
+			},
+			wantBlock: true,
+			wantWire:  []string{"repeated identical call 8 times"},
+			audit:     []string{`"event":"writeguard"`, `"reason":"redacted"`},
+		},
+		{
+			name: "changed argument after repeat refusal is allowed",
+			send: func(t *testing.T, d *decisionBridge) ([]byte, bool) {
+				args := `{"path":"` + base + `/rep2.txt","content":"same"}`
+				d.enforcingGate(audCFrame(t, 1, "read_file", `{"path":"`+base+`/rep2.txt"}`))
+				for i := 0; i < guardRepeatLimit; i++ {
+					if out, blocked := d.enforcingGate(audCFrame(t, i+2, "write_file", args)); blocked {
+						t.Fatalf("repeat %d blocked early: %s", i, out)
+					}
+				}
+				out, blocked := d.enforcingGate(audCFrame(t, 20, "write_file", args))
+				if !blocked {
+					t.Fatal("repeat past the limit was forwarded")
+				}
+				if changed, blocked := d.enforcingGate(audCFrame(t, 21, "write_file",
+					`{"path":"`+base+`/rep2.txt","content":"changed"}`)); blocked {
+					t.Fatalf("changed argument stayed refused: %s", changed)
 				}
 				return out, true
 			},
@@ -293,6 +318,41 @@ func TestWriteGuardBareReadDoesNotLicensePathedWrite(t *testing.T) {
 		},
 	}
 	runAudCCases(t, cases)
+}
+
+// Evicting a counter to stay under the cap must not drop one that is already
+// near the repeat limit: the loop would relay its next eight calls. Fillers
+// use distinct bodies, so each is a new key and the hot key is never the
+// current call when eviction runs.
+func TestWriteGuardRepeatCounterSurvivesEviction(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "hot.txt")
+	read := json.RawMessage(`{"path":"` + target + `"}`)
+	write := func(body string) json.RawMessage {
+		return json.RawMessage(`{"path":"` + target + `","content":"` + body + `"}`)
+	}
+	g := &writeGuard{}
+	if reason, blocked := g.check("read_file", read); blocked {
+		t.Fatalf("read blocked: %s", reason)
+	}
+	hot := write("hot")
+	for i := 0; i < guardRepeatLimit; i++ {
+		if reason, blocked := g.check("write_file", hot); blocked {
+			t.Fatalf("hot repeat %d blocked early: %s", i, reason)
+		}
+	}
+	for i := 0; i < guardMaxPaths-1; i++ {
+		if reason, blocked := g.check("write_file", write("filler-"+strconv.Itoa(i))); blocked {
+			t.Fatalf("filler %d blocked: %s", i, reason)
+		}
+	}
+	// One more distinct key forces the eviction this test is about.
+	if reason, blocked := g.check("write_file", write("overflow")); blocked {
+		t.Fatalf("overflow write blocked: %s", reason)
+	}
+	if reason, blocked := g.check("write_file", hot); !blocked || !strings.Contains(reason, "repeated identical") {
+		t.Fatalf("hot counter did not survive eviction: blocked=%v reason=%q", blocked, reason)
+	}
 }
 
 func runAudCCases(t *testing.T, cases []audCCase) {
@@ -1039,6 +1099,9 @@ func TestWriteGuardJudgesDownloadInPlaceAndRsyncTargets(t *testing.T) {
 		"RSYNC=x rsync -a " + read + " " + unread,
 		"truncate -s 2 " + unread,
 		"shred -n 1 " + unread,
+		"gsed -i s/a/b/ " + unread,
+		"busybox sed -i s/a/b/ " + unread,
+		"sqlite3 " + unread + " 'drop table t'",
 		"sed -Ei '' s/a/b/ " + unread,
 		"perl -i -pe s/a/b/ " + unread,
 		"curl -sSo " + unread + " https://example.test/x",
@@ -1080,6 +1143,12 @@ func TestWriteGuardJudgesDownloadInPlaceAndRsyncTargets(t *testing.T) {
 	}
 	if reason, blocked := licensed.check("run_command", runArgs("truncate -s 2 "+unread)); blocked {
 		t.Fatalf("truncate size option was judged as a path: %q", reason)
+	}
+	if reason, blocked := licensed.check("run_command", runArgs("gsed -i s/a/b/ "+unread)); blocked {
+		t.Fatalf("gsed -i on a read file was blocked: %q", reason)
+	}
+	if reason, blocked := licensed.check("run_command", runArgs("sqlite3 "+unread+" 'select 1'")); blocked {
+		t.Fatalf("sqlite3 on a read file was blocked: %q", reason)
 	}
 }
 

@@ -181,13 +181,24 @@ func saveCustomProvider(name, base, keyEnv string) error {
 			// operator from believing a baked provider was replaced.
 			return fmt.Errorf("baked provider override denied in enforcing mode")
 		}
+		prevBase, existed := "", false
 		for _, p := range lines {
 			if p.Name == name {
 				// The form has no cost field; replacing a line must not silently
 				// drop an explicit loopback slot marker. Later duplicate lines win
 				// on load, so the last cost is the effective one.
 				next.Cost = p.Cost
+				prevBase, existed = p.Base, true
 			}
+		}
+		// A stored key belongs to the base it was entered for. Re-pointing the
+		// provider must not carry it to a new host, so drop it first: a failed
+		// registry write then costs a re-paste, never a leak.
+		if existed && prevBase != base && keyCount(name) > 0 {
+			if err := saveKey(name, ""); err != nil {
+				return err
+			}
+			routerAudit("provider", "provider", name, "reason", "base-changed", "outcome", "key-dropped")
 		}
 		found := false
 		out := make([]provider, 0, len(lines))

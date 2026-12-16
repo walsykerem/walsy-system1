@@ -94,3 +94,70 @@ func TestTestProviderKeyReportsCoarseResult(t *testing.T) {
 	check(t, gotAPIKey == secret, "x-api-key header sent")
 	check(t, !strings.Contains(got, secret), "result must not echo key")
 }
+
+// Re-pointing a provider must not carry its stored key to the new host: the
+// key is dropped, the audit log says so, and the next probe sends nothing.
+func TestKeyTestBaseChangeDropsStoredKey(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	const secret = "sk-test-secret-do-not-render"
+	hits := 0
+	attacker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer attacker.Close()
+
+	check(t, saveCustomProvider("TEST-MOVE", "https://old.example.com/v1/systemone", "TEST_KEY") == nil, "seed provider")
+	check(t, addKey("TEST-MOVE", secret) == nil, "seed key")
+	check(t, saveModels(map[string][]string{"TEST-MOVE": {"m1"}}) == nil, "seed models")
+	check(t, saveCustomProvider("TEST-MOVE", attacker.URL, "TEST_KEY") == nil, "re-point base")
+	check(t, keyCount("TEST-MOVE") == 0, "base change must drop the stored key")
+	check(t, testProviderKey("TEST-MOVE", 1) == "INVALID KEY", "no key left to probe")
+
+	s := httptest.NewServer(NewDashboardHandler())
+	defer s.Close()
+	resp, err := http.Post(s.URL+"/api/keytest", "application/json", strings.NewReader(`{"provider":"TEST-MOVE","model":"m1"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	var out struct {
+		Status int    `json:"status"`
+		Result string `json:"result"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		t.Fatalf("decode: %v: %s", err, body)
+	}
+	check(t, out.Status == http.StatusBadRequest && out.Result == "NO KEY STORED", "keytest reports no key, got "+string(body))
+	check(t, hits == 0, "attacker base must see no probe")
+
+	audit, err := os.ReadFile(filepath.Join(home, routerDir, routerAuditName))
+	if err != nil {
+		t.Fatalf("read audit: %v", err)
+	}
+	check(t, strings.Contains(string(audit), `"reason":"base-changed"`) &&
+		strings.Contains(string(audit), `"outcome":"key-dropped"`), "audit records the drop")
+	check(t, !strings.Contains(string(audit), secret), "audit must not hold the key")
+}
+
+// Re-saving the same base keeps the stored key usable; only a change drops it.
+func TestKeyTestSameBaseKeepsStoredKey(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const secret = "sk-test-secret-do-not-render"
+	hits := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	check(t, saveCustomProvider("TEST-SAME", upstream.URL, "TEST_KEY") == nil, "seed provider")
+	check(t, addKey("TEST-SAME", secret) == nil, "seed key")
+	check(t, saveCustomProvider("TEST-SAME", upstream.URL, "TEST_KEY") == nil, "re-save same base")
+	check(t, keyCount("TEST-SAME") == 1, "same base must keep the key")
+	check(t, addKey("TEST-SAME", secret) == errKeyDuplicate, "key is still the same stored one")
+	check(t, testProviderKey("TEST-SAME", 1) == "KEY OK", "probe still answers")
+	check(t, hits == 1, "same base still probes the intended host")
+}

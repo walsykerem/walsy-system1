@@ -192,24 +192,6 @@ func routerBudgetOK() bool {
 	return spent
 }
 
-// routerBudgetSpendLatency spends one extra retry token when an observed SO
-// call exceeds the latency threshold. It is additive to routerBudgetSpend.
-//
-// Nothing in the production decision path calls this: an oracle's latency is
-// the oracle's problem, and charging it here let three slow SO answers refuse
-// the agent's next tools/call with "router tool budget spent". Only the
-// concurrency-invariant test still exercises it.
-func routerBudgetSpendLatency(latency time.Duration) (left, max int, spent bool) {
-	routerMu.Lock()
-	defer routerMu.Unlock()
-	routerInitLocked()
-	if latency <= 0 || latency <= routerState.latencyThreshold || routerState.budgetLeft <= 0 {
-		return routerState.budgetLeft, routerState.budgetMax, false
-	}
-	routerState.budgetLeft--
-	return routerState.budgetLeft, routerState.budgetMax, true
-}
-
 // latencyMedian is the median of the samples currently in the rolling ring.
 func (b *routerBreaker) latencyMedian() time.Duration {
 	if b.latencyCount <= 0 {

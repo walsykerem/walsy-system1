@@ -1,9 +1,31 @@
-app test functions: 845
-lrecon digest: 0e3cc49f1f5288f55110e780df76150bac69d9a14852910b3245cdf69a5396da
+== 1/10 gofmt ==
+== 2/10 go vet ==
+== 3/10 go build ==
+== 4/10 go test -race ==
+?   	walsy-system1/cmd/walsy-system1	[no test files]
+ok  	walsy-system1/internal/app	355.065s
+ok  	walsy-system1/scripts	83.368s
+ok  	walsy-system1/scripts/asciiscan	3.152s
+ok  	walsy-system1/scripts/finalgate	18.997s
+ok  	walsy-system1/scripts/recondigest	5.614s
+ok  	walsy-system1/scripts/relay56	12.390s
+ok  	walsy-system1/scripts/releasegate	8.622s
+ok  	walsy-system1/scripts/verifykit	2.618s
+ok  	walsy-system1/scripts/verifykit/cmd/evidencecheck	3.040s
+ok  	walsy-system1/internal/app	152.862s
+app test functions: 848
+== 5/10 lrecon digest ==
+lrecon digest: 8fb5cec96de8dc80a66223de0e57c065c0ae02ef45d90ffba54c8d880fc43986
 lrecon kind: macho
 lrecon digest matches manifest
+== 6/10 non-ascii scan ==
 ascii clean: 203 files
+== 7/10 subpackage vet ==
+== 8/10 decision_items checksum ==
 internal/app/decision_items.json: OK
+evidence pins: OK (24 claims, fingerprint f7e25ad991947fded6b20fc6e0bb548efc56871fa02e56fc04c110993623544a)
+== 9/10 release gate ==
 SKIP 9/10: set WALSY_VERIFY_RELEASE=1 with RELEASE_APPROVAL and a config m1_approval_owner (compiled default endpoint also needs EVREN_API_KEY; validated override is keyless; M1 approval is pending)
-PASS 9/10, skipped: 9
+== 10/10 verdict ==
+PASS 9/10, skipped:  9
 EXIT=0

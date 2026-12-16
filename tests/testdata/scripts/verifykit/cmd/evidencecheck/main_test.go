@@ -36,4 +36,11 @@ func TestCheckCurrentRejectsOutOfRangeConfidence(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "out-of-range confidence 1.0001") {
 		t.Fatalf("out-of-range error = %v, want a clear confidence message", err)
 	}
+	body = fmt.Sprintf("CLAIMTEXT %s closed 1/1\nK1   done    0.7900\n", fp)
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkCurrent(path, claims, fp); err == nil || !strings.Contains(err.Error(), "below the 0.8 close threshold") {
+		t.Fatalf("low-confidence error = %v, want a threshold message", err)
+	}
 }
