@@ -2118,7 +2118,7 @@ func TestFix5_07_SOStateReadersOriginGate(t *testing.T) {
 	}
 }
 
-func TestFix509ReceiptDirFsyncOnCreationOnly(t *testing.T) {
+func TestFix509ReceiptDirFsyncOnCreationAndHeadReplace(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	real := syncReceiptDir
 	calls := 0
@@ -2142,14 +2142,15 @@ func TestFix509ReceiptDirFsyncOnCreationOnly(t *testing.T) {
 	if calls != 3 {
 		t.Fatalf("first append dir fsync calls = %d, want 3 (store, evidence, head)", calls)
 	}
-	if _, err := c.appendReceipt(receipt{Event: "test"}); err != nil {
+	head, err := c.appendReceipt(receipt{Event: "test"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if calls != 3 {
-		t.Fatalf("after second append dir fsync calls = %d, want 3 (no steady-state sync)", calls)
+	if calls != 4 {
+		t.Fatalf("after second append dir fsync calls = %d, want 4 (head replacement)", calls)
 	}
-	if got := loadReceiptChain(); got == nil || got.seq != 2 {
-		t.Fatalf("chain after two appends = %#v, want seq 2", got)
+	if got := loadReceiptChain(); got == nil || got.seq != 2 || hex.EncodeToString(got.head) != head {
+		t.Fatalf("chain after two appends = %#v, want seq 2 and head %q", got, head)
 	}
 }
 
@@ -2210,7 +2211,7 @@ func TestFix5GlobalSimulation(t *testing.T) {
 		{"05_typed_tool_error", TestToolsDecideInapplicableQuestionIsTyped},
 		{"06_low_then_high_reask", TestSimFix506LowThenHighPromotesSameLabel},
 		{"07_reader_origin_gate", TestFix5_07_SOStateReadersOriginGate},
-		{"09_receipt_dir_fsync_creation_only", TestFix509ReceiptDirFsyncOnCreationOnly},
+		{"09_receipt_dir_fsync_creation_and_head_replace", TestFix509ReceiptDirFsyncOnCreationAndHeadReplace},
 		{"10_retry_after_http_date", TestFix5_10RetryAfterHTTPDate},
 		{"115_version_cleanup_upgrade", TestUpgradePackageVersionCleanup},
 		{"117_version_invalidates_binary", TestBuildVersionInvalidatesInstalledBinary},

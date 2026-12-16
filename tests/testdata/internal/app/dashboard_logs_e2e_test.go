@@ -5,6 +5,7 @@ package app
 // log surface; no live endpoint, key or browser is involved.
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -52,18 +53,20 @@ func TestE2ERunComboAndMCPDecisionReachDashboardLogs(t *testing.T) {
 		"reason", "so-go", "source", "mcp")
 
 	api := feGet(t, c, srv, "/api/logs")
-	if api.code != http.StatusOK {
-		t.Fatalf("GET /api/logs = %d", api.code)
+	var rows []auditRow
+	if api.code != http.StatusOK || json.Unmarshal([]byte(api.body), &rows) != nil {
+		t.Fatalf("GET /api/logs = %d: %s", api.code, api.body)
 	}
-	for _, want := range []string{
-		`"method":"combo"`, `"event":"gate"`, `"tool":"system1_decide"`,
-		`"decision":"admit"`, `"reason":"so-go"`, `"source":"mcp"`,
-	} {
-		if !strings.Contains(api.body, want) {
-			t.Errorf("/api/logs missing %s: %s", want, api.body)
-		}
+	combo, gate := false, false
+	for _, row := range rows {
+		combo = combo || (row.Event == "call" && row.Method == "combo")
+		gate = gate || (row.Event == "gate" && row.Tool == "system1_decide" &&
+			row.Decision == "admit" && row.Reason == "so-go" && row.Source == "mcp")
 	}
-	if strings.Contains(strings.ToLower(api.body), "E2E_DUMMY_KEY") {
+	if !combo || !gate {
+		t.Errorf("/api/logs missing complete rows (combo=%t, gate=%t): %s", combo, gate, api.body)
+	}
+	if strings.Contains(strings.ToLower(api.body), "e2e_dummy_key") {
 		t.Error("/api/logs leaked the probe key")
 	}
 
@@ -73,10 +76,17 @@ func TestE2ERunComboAndMCPDecisionReachDashboardLogs(t *testing.T) {
 	if ui.code != http.StatusOK {
 		t.Fatalf("GET /ui/logs = %d", ui.code)
 	}
-	for _, want := range []string{"combo", "system1_decide", "admit", "so-go"} {
-		if !strings.Contains(ui.body, want) {
-			t.Errorf("/ui/logs missing %q", want)
+	combo, gate = false, false
+	for _, row := range strings.Split(ui.body, "</tr>") {
+		if !strings.Contains(row, `class="log-usage"`) {
+			continue
 		}
+		combo = combo || strings.Contains(row, "<td>combo</td>")
+		gate = gate || (strings.Contains(row, "<td>gate</td>") && strings.Contains(row, "system1_decide") &&
+			strings.Contains(row, "admit") && strings.Contains(row, "so-go") && strings.Contains(row, "mcp"))
+	}
+	if !combo || !gate {
+		t.Errorf("/ui/logs missing complete rows (combo=%t, gate=%t)", combo, gate)
 	}
 }
 
