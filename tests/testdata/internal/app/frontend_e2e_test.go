@@ -441,8 +441,19 @@ func TestE2EFrontendPromptsTaskBoardAndJSONAdd(t *testing.T) {
 		t.Error("POST /api/prompts/add missing Cache-Control: no-store")
 	}
 	list := feGet(t, c, srv, "/api/prompts")
-	if list.code != http.StatusOK || !strings.Contains(list.body, "E2E-JSON") {
-		t.Errorf("GET /api/prompts = %d %s, missing JSON-added prompt", list.code, list.body)
+	var prompts []Prompt
+	if list.code != http.StatusOK || json.Unmarshal([]byte(list.body), &prompts) != nil {
+		t.Fatalf("GET /api/prompts = %d %s, want prompt list", list.code, list.body)
+	}
+	found := false
+	for _, p := range prompts {
+		if p.Name == "E2E-FORM" {
+			t.Error("removed prompt still in list")
+		}
+		found = found || p == (Prompt{Name: "E2E-JSON", Text: "json task body"})
+	}
+	if !found {
+		t.Error("JSON-added prompt missing or text changed")
 	}
 
 	for _, bad := range []string{
