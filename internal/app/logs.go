@@ -90,15 +90,25 @@ func clearLogs() error {
 	if err != nil {
 		return err
 	}
-	if _, err := os.Lstat(path); err == nil {
-		if err := writeStateFile(path, nil); err != nil {
+	if _, err := stateRootIfSafe(filepath.Dir(path)); err != nil {
+		return err
+	}
+	// Share the append lock so rotation cannot replace the file during clear.
+	lf, err := lockAuditFile(path)
+	if err == nil {
+		defer unlockAuditFile(lf)
+		if _, err := os.Lstat(path); err == nil {
+			if err := writeStateFile(path, nil); err != nil {
+				return err
+			}
+		} else if !os.IsNotExist(err) {
 			return err
 		}
+		// The rotated tail is best effort once the live file is clear.
+		_ = os.Remove(path + ".1")
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	// The rotated tail is best effort once the live file is clear.
-	_ = os.Remove(path + ".1")
 	logRing = nil
 	logCalls, logReqB, logRespB, logCredits = 0, 0, 0, 0
 	logSince = time.Now()

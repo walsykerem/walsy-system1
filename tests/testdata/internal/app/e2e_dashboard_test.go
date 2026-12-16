@@ -211,6 +211,21 @@ func TestDshClearDropsRotatedAuditTail(t *testing.T) {
 		t.Fatalf("rotation precondition failed: %v", err)
 	}
 
+	lf, err := lockAuditFile(live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		defer unlockAuditFile(lf)
+		blocked := feReq(t, c, http.MethodPost, srv.URL+"/api/logs/clear", nil, "")
+		if blocked.code != http.StatusBadRequest {
+			t.Fatalf("clear while audit lock is held = %d %s, want 400", blocked.code, blocked.body)
+		}
+	}()
+	if st, err := os.Stat(live + ".1"); err != nil || st.Size() != routerAuditMaxBytes+1 {
+		t.Fatalf("locked clear changed rotated audit tail: %v", err)
+	}
+
 	cleared := feReq(t, c, http.MethodPost, srv.URL+"/api/logs/clear", nil, "")
 	if cleared.code != http.StatusOK {
 		t.Fatalf("POST /api/logs/clear = %d %s", cleared.code, cleared.body)
