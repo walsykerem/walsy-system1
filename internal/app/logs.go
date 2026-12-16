@@ -84,28 +84,25 @@ var (
 // redacted audit file. A missing file is already clear; an existing one is
 // replaced atomically so a concurrent reader never sees a half-truncated JSONL.
 func clearLogs() error {
-	// Hold the lock through both clears: a concurrent logCall must not append
-	// to the ring after it was emptied but before the audit file is truncated.
 	logMu.Lock()
 	defer logMu.Unlock()
-	logRing = nil
-	logCalls, logReqB, logRespB, logCredits = 0, 0, 0, 0
-	logSince = time.Now()
 	path, err := auditLogPath()
 	if err != nil {
 		return err
 	}
-	// The rotated tail is up to 8 MiB of the same history; leaving it behind
-	// would keep past calls on disk after CLEAR LOGS. Best effort: the live
-	// file is already cleared, so a locked tail must not fail the request.
-	_ = os.Remove(path + ".1")
-	if _, err := os.Lstat(path); err != nil {
-		if os.IsNotExist(err) {
-			return nil
+	if _, err := os.Lstat(path); err == nil {
+		if err := writeStateFile(path, nil); err != nil {
+			return err
 		}
+	} else if !os.IsNotExist(err) {
 		return err
 	}
-	return writeStateFile(path, nil)
+	// The rotated tail is best effort once the live file is clear.
+	_ = os.Remove(path + ".1")
+	logRing = nil
+	logCalls, logReqB, logRespB, logCredits = 0, 0, 0, 0
+	logSince = time.Now()
+	return nil
 }
 
 // usageCredits returns numeric credits from an SO usage object, if present.

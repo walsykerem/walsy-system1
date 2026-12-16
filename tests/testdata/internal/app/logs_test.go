@@ -18,6 +18,30 @@ func resetLogs() {
 	logMu.Unlock()
 }
 
+func TestClearLogsKeepsHistoryOnDiskFailure(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	resetLogs()
+	t.Cleanup(resetLogs)
+	logCall("systemone", "ok", time.Millisecond, 5, 7, nil)
+	path, err := auditLogPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, path+".1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := clearLogs(); err == nil {
+		t.Fatal("clear accepted a directory in place of the audit file")
+	}
+	totals, entries := logsView()
+	if _, err := os.Stat(path + ".1"); err != nil || totals.Calls != 1 || len(entries) != 1 {
+		t.Fatalf("failed clear lost history: calls=%d, entries=%d, rotated file error=%v", totals.Calls, len(entries), err)
+	}
+}
+
 func TestLogsSheetAuditTailBounded(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
