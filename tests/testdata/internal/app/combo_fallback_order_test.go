@@ -69,7 +69,17 @@ func TestComboDecisionFallbackOrder(t *testing.T) {
 }
 
 func TestComboDecisionFallbackSameEndpoint(t *testing.T) {
+	t.Run("combo", func(t *testing.T) { testComboDecisionSharedEndpoint(t, false) })
+	t.Run("backstop", func(t *testing.T) { testComboDecisionSharedEndpoint(t, true) })
+}
+
+func testComboDecisionSharedEndpoint(t *testing.T, backstop bool) {
+	t.Helper()
 	simGapPoolEnv(t, "advisory")
+	winner := "model-two"
+	if backstop {
+		winner = soProbeModel
+	}
 	oldTimeout := soTimeout
 	soTimeout = 2 * time.Second
 	t.Cleanup(func() { soTimeout = oldTimeout })
@@ -86,7 +96,7 @@ func TestComboDecisionFallbackSameEndpoint(t *testing.T) {
 		mu.Lock()
 		order = append(order, req.Model)
 		mu.Unlock()
-		if req.Model != "model-two" {
+		if req.Model != winner {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
@@ -94,13 +104,23 @@ func TestComboDecisionFallbackSameEndpoint(t *testing.T) {
 		_, _ = w.Write([]byte(`{"answers":{"gate":{"type":"choice","choice":"yes","confidence":0.95}}}`))
 	}))
 	t.Cleanup(srv.Close)
-	simGapPoolCombo(t, []provider{{Name: "One", Base: srv.URL + "/v1/systemone", KeyEnv: "FIX11_ONE_KEY"}}, "One\tmodel-one\nOne\tmodel-one\nOne\tmodel-two\n")
+	base := srv.URL + "/v1/systemone"
+	steps := "One\tmodel-one\nOne\tmodel-one\n"
+	if backstop {
+		oldBase := soEndpointDefaultBase
+		soEndpointDefaultBase, soEndpoint = base, base
+		t.Cleanup(func() { soEndpointDefaultBase = oldBase })
+		t.Setenv("EVREN_API_KEY", "fixture-key")
+	} else {
+		steps += "One\tmodel-two\n"
+	}
+	simGapPoolCombo(t, []provider{{Name: "One", Base: base, KeyEnv: "FIX11_ONE_KEY"}}, steps)
 
 	d := askSO("combo fallback probe")
 	mu.Lock()
 	got := slices.Clone(order)
 	mu.Unlock()
-	if want := []string{"model-one", "model-two"}; !slices.Equal(got, want) {
+	if want := []string{"model-one", winner}; !slices.Equal(got, want) {
 		t.Fatalf("requested models = %v, want %v", got, want)
 	}
 	if d.Choice != "yes" || d.Conf != 0.95 {

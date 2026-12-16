@@ -623,7 +623,7 @@ func soPool() []soCandidate {
 	back := soCandidate{Name: "systemone", Base: soEndpoint, Key: soAPIKey(), Model: soProbeModel}
 	if back.Key != "" && baseRejectReason(back.Base) == "" {
 		for _, c := range out {
-			if c.Base == back.Base {
+			if c.Base == back.Base && c.Model == back.Model {
 				return out
 			}
 		}
