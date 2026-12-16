@@ -224,6 +224,24 @@ func TestDshClearDropsRotatedAuditTail(t *testing.T) {
 	if st, err := os.Stat(live); err == nil && st.Size() != 0 {
 		t.Errorf("live audit size after clear = %d, want 0", st.Size())
 	}
+
+	t.Run("failed clear preserves history", func(t *testing.T) {
+		logCall("dsh", "OK", time.Millisecond, 7, 9, nil)
+		if err := os.Rename(live, live+".1"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(live, 0700); err != nil {
+			t.Fatal(err)
+		}
+		failed := feReq(t, c, http.MethodPost, srv.URL+"/api/logs/clear", nil, "")
+		if failed.code != http.StatusBadRequest {
+			t.Fatalf("failed clear = %d %s, want 400", failed.code, failed.body)
+		}
+		totals, entries := logsView()
+		if _, err := os.Stat(live + ".1"); err != nil || totals.Calls != 1 || len(entries) != 1 {
+			t.Fatalf("failed clear lost history: calls=%d, entries=%d, rotated file error=%v", totals.Calls, len(entries), err)
+		}
+	})
 }
 
 // TestDshPromptAddCapBoundary: the byte caps are inclusive; one byte over is
