@@ -7,7 +7,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 ## Yöntem
 
 - grepika ile 312 dosya indekslendi. 64 üretim Go dosyasının sembol haritası çıkarıldı.
-- Güncel ağaçta 65 üretim Go dosyasının toplamı 22.575 satır. The current tree has 65 production Go files.
+- Güncel ağaçta 65 üretim Go dosyasının toplamı 22.711 satır. The current tree has 65 production Go files.
 - Embedding modeli `qwen/qwen3-embedding-8b`, 256 boyut.
 - Rerank modeli `qwen/qwen3-vl-reranker-8b`. Her bulgu için en yüksek rerank skoru kaydedildi.
 - System One modeli `clef`. Her madde için sınıflandırma, öncelik ve efor ayrı `choice` sorularıyla onaylandı.
@@ -25,9 +25,9 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 | Durum ve güvenlik | 6 dosya | 0700/0600 state, anahtar redaction, receipt zinciri | 5/5 |
 | Dashboard ve UI | 5 dosya | Web UI, süreç başlatma, tek sahiplik claim dosyası | 4/5 |
 | Doğrulama araçları | 5 CLI, 14 CI workflow, 24 finalgate claim | Digest pinleme, transcript, sürüm kapıları | 5/5 disiplin, 3/5 maliyet |
-| Testler | 141 dosya, 48.175 satır | 1020 test fonksiyonu, 865 app testi | 4/5 kapsam, 2/5 bakım |
+| Testler | 141 dosya, 48.323 satır | 1023 test fonksiyonu, 865 app testi | 4/5 kapsam, 2/5 bakım |
 
-Üretim kodu 22.575 satır. Test kodu 48.175 satır. Oran 2.1 test satırı karşılığı 1 üretim satırı.
+Üretim kodu 22.711 satır. Test kodu 48.323 satır. Oran 2.1 test satırı karşılığı 1 üretim satırı.
 
 ## Güçlü yönler
 
@@ -61,7 +61,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 
 ### F01 Test accretion dominates the tree
 
-- Kanıt: 133 Go test files and 46499 test LOC versus 64 production Go files and 21705 LOC. 2 sim_* files are 84 LOC and 8 fix* files are 366 LOC.
+- Kanıt: 141 Go test files and 48323 test LOC versus 65 production Go files and 22711 LOC. 2 sim_* files are 84 LOC and 8 fix* files are 372 LOC.
 - Sınıf: overengineering (`answer_confidence=0.8440`, `confidence=0.3754`, `p=0.8440`)
 - Öncelik: P1 (`answer_confidence=0.8266`, `confidence=0.3345`, `p=0.8266`)
 - Efor: medium (`answer_confidence=0.9556`, `confidence=0.7380`, `p=0.9556`)
