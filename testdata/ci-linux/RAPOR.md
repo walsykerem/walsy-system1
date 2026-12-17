@@ -5,7 +5,7 @@ No live SO call was made while producing this report.
 
 ## Binary identity
 
-- Artifact: the CI linux fixture, an ELF `linux/amd64` build (`CGO_ENABLED=0`, `go1.26.5 linux/amd64 trimpath`, `-buildvcs=false`). Its sha256 `9e03b1b3fd1379dbd358d96ad7a8472b4997dca287ff077ae1ff78f782217d05` and size (14974766 bytes) are recorded in the sibling `walsy-system1.digest.json`; the full digest is kept there and not reproduced in this map.
+- Artifact: the CI linux fixture, an ELF `linux/amd64` build (`CGO_ENABLED=0`, `go1.26.5 linux/amd64 trimpath`, `-buildvcs=false`). Its sha256 `78818e4c26e3a79b23ec1b0a8481a32e1f3b43da0d1104b0dbdcc4bd1f4e3336` and size (14974595 bytes) are recorded in the sibling `walsy-system1.digest.json`; the full digest is kept there and not reproduced in this map.
 - Build metadata carries no `vcs.modified=true`: the fixture is built with `-buildvcs=false`, so there are no `vcs.*` lines to report.
 
 | ID | Area | Static finding |

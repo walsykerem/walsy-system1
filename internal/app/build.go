@@ -29,8 +29,7 @@ var buildTargets = map[string][2]string{
 }
 
 const (
-	buildTargetFile  = "build-target.txt"
-	buildVersionFile = "build-version.txt"
+	buildTargetFile = "build-target.txt"
 	maxBuildTail     = 4096
 	errSourceDir     = "source directory not found; run the dashboard from the repo root"
 )
@@ -113,24 +112,24 @@ func releaseVersion(sourceDir string) string {
 	return line
 }
 
-func installedBuildVersion() string {
+func installedBuildVersion(goos, goarch string) string {
 	dir, err := stateDir()
 	if err != nil {
 		return ""
 	}
-	data, err := readStateFile(filepath.Join(dir, buildVersionFile))
+	data, err := readStateFile(filepath.Join(dir, "build-version-"+goos+"-"+goarch+".txt"))
 	if err != nil {
 		return ""
 	}
 	return strings.TrimSpace(string(data))
 }
 
-func saveInstalledBuildVersion(version string) error {
+func saveInstalledBuildVersion(goos, goarch, version string) error {
 	dir, err := stateDir()
 	if err != nil {
 		return err
 	}
-	return writeStateFile(filepath.Join(dir, buildVersionFile), []byte(version+"\n"))
+	return writeStateFile(filepath.Join(dir, "build-version-"+goos+"-"+goarch+".txt"), []byte(version+"\n"))
 }
 
 func effectiveBuildTarget() (string, string) {
@@ -338,7 +337,7 @@ func handleUIBuild(w http.ResponseWriter, r *http.Request, sourceDir string) {
 		return
 	}
 	version := releaseVersion(sourceDir)
-	installed := installedBuildVersion()
+	installed := installedBuildVersion(goos, goarch)
 	ctx, cancel := context.WithTimeout(r.Context(), buildTimeout)
 	defer cancel()
 	// vet and tests run on the working tree while the binary is built from a
@@ -414,7 +413,7 @@ func handleUIBuild(w http.ResponseWriter, r *http.Request, sourceDir string) {
 			return
 		}
 		if version != "" {
-			if err := saveInstalledBuildVersionFn(version); err != nil {
+			if err := saveInstalledBuildVersionFn(goos, goarch, version); err != nil {
 				// The swap succeeded but the version write failed: keep the old
 				// binary live, never leave rel missing with only .prev behind.
 				prev := filepath.Join(sourceDir, rel+".prev")

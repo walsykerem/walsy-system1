@@ -325,10 +325,10 @@ func checkGEBuildVersion(t *testing.T) {
 	if goos, goarch := effectiveBuildTarget(); goos != "linux" || goarch != "arm64" {
 		t.Fatalf("effectiveBuildTarget = %q/%q", goos, goarch)
 	}
-	if err := saveInstalledBuildVersion("v1.2.3"); err != nil {
+	if err := saveInstalledBuildVersion("linux", "arm64", "v1.2.3"); err != nil {
 		t.Fatal(err)
 	}
-	if got := installedBuildVersion(); got != "v1.2.3" {
+	if got := installedBuildVersion("linux", "arm64"); got != "v1.2.3" {
 		t.Fatalf("installedBuildVersion = %q", got)
 	}
 	long := strings.Repeat("x", maxBuildTail+100)

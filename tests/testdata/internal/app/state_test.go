@@ -457,10 +457,19 @@ func TestSheetModelReplacementPrunesCombo(t *testing.T) {
 		t.Fatalf("combo before prune = %v (%v)", combo, err)
 	}
 
-	if code := postJSONTest(t, s.URL+"/api/providers/sheet", sheetProviderRequest{
-		Name: "Evren System One", Models: []string{"m1"},
-	}, nil); code != http.StatusOK {
-		t.Fatalf("sheet replace: %d", code)
+	_, _, comboPath, _ := statePaths(t)
+	if err := os.Chmod(comboPath, 0644); err != nil {
+		t.Fatal(err)
+	}
+	replace := sheetProviderRequest{Name: "Evren System One", Models: []string{"m1"}}
+	if code := postJSONTest(t, s.URL+"/api/providers/sheet", replace, nil); code != http.StatusBadRequest {
+		t.Fatalf("sheet replace with unavailable combo: %d", code)
+	}
+	if err := os.Chmod(comboPath, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if code := postJSONTest(t, s.URL+"/api/providers/sheet", replace, nil); code != http.StatusOK {
+		t.Fatalf("sheet replace retry: %d", code)
 	}
 	combo, err := loadCombo()
 	if err != nil {

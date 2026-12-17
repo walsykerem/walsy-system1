@@ -158,17 +158,24 @@ func TestBuildVersionInvalidatesInstalledBinary(t *testing.T) {
 		t.Fatalf("unchanged version rebuilt: builds=%d binary=%q", builds, readBinary())
 	}
 
-	// Simulate an update shipped over an installed binary, then rebuild.
-	if err := os.WriteFile(filepath.Join(dir, rel), []byte("stale-1.0.0"), 0755); err != nil {
+	setVersion("1.1.1")
+	other := "linux/amd64"
+	if runtime.GOOS == "linux" && runtime.GOARCH == "amd64" {
+		other = "darwin/arm64"
+	}
+	if err := saveBuildTarget(other); err != nil {
 		t.Fatal(err)
 	}
-	setVersion("1.1.1")
 	build()
-	if builds != 2 || readBinary() != "built-2" {
-		t.Fatalf("version change did not rebuild: builds=%d binary=%q", builds, readBinary())
+	if err := saveBuildTarget("native"); err != nil {
+		t.Fatal(err)
 	}
 	build()
-	if builds != 2 || readBinary() != "built-2" {
+	if builds != 3 || readBinary() != "built-3" {
+		t.Fatalf("native target reused stale binary: builds=%d binary=%q", builds, readBinary())
+	}
+	build()
+	if builds != 3 || readBinary() != "built-3" {
 		t.Fatalf("new version not cached: builds=%d binary=%q", builds, readBinary())
 	}
 }
@@ -297,7 +304,7 @@ func TestVersionWriteFailureRestoresPrevBinary(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "release.tag"), []byte("0.1.0\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := saveInstalledBuildVersion("0.1.0"); err != nil {
+	if err := saveInstalledBuildVersion(runtime.GOOS, runtime.GOARCH, "0.1.0"); err != nil {
 		t.Fatal(err)
 	}
 	origBuild, origVet, origTest, origSave := runGoBuild, runGoVet, runGoTest, saveInstalledBuildVersionFn
@@ -312,7 +319,7 @@ func TestVersionWriteFailureRestoresPrevBinary(t *testing.T) {
 		return nil, nil
 	}
 	runGoTest = func(context.Context, string) ([]byte, error) { return nil, nil }
-	saveInstalledBuildVersionFn = func(string) error { return errors.New("disk full") }
+	saveInstalledBuildVersionFn = func(string, string, string) error { return errors.New("disk full") }
 	rec := httptest.NewRecorder()
 	handleUIBuild(rec, dashRequest(http.MethodPost, "/ui/build", nil), dir)
 	body := rec.Body.String()
@@ -551,7 +558,7 @@ func TestBuildRefusesUncommittedWorkingTree(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "release.tag"), []byte("9.9.9\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := saveInstalledBuildVersion("9.9.9"); err != nil {
+	if err := saveInstalledBuildVersion(runtime.GOOS, runtime.GOARCH, "9.9.9"); err != nil {
 		t.Fatal(err)
 	}
 	rel := filepath.Join("dist", "walsy-system1-"+runtime.GOOS+"-"+runtime.GOARCH)

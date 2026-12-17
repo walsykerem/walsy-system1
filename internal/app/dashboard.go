@@ -497,9 +497,7 @@ func applyProviderSheet(req sheetProviderRequest, preserveModels bool) error {
 		}
 	}
 	if !preserveModels {
-		var previous []string
 		err := updateModels(func(all map[string][]string) error {
-			previous = all[req.Name]
 			all[req.Name] = models
 			return nil
 		})
@@ -509,18 +507,23 @@ func applyProviderSheet(req sheetProviderRequest, preserveModels bool) error {
 		if err != nil {
 			return errStateWriteFailed
 		}
-		// A model the sheet dropped must leave the combo too, exactly as the
-		// form path prunes on remove (uiProviderModel).
 		kept := make(map[string]bool, len(models))
 		for _, m := range models {
 			kept[m] = true
 		}
-		for _, m := range previous {
-			if !kept[m] {
-				if err := pruneCombo(req.Name, m); err != nil {
-					return errStateWriteFailed
+		if err := updateCombo(func(steps []stateStep) ([]stateStep, error) {
+			next := steps[:0]
+			for _, s := range steps {
+				if s.Provider != req.Name || s.Model == "" || kept[s.Model] {
+					next = append(next, s)
 				}
 			}
+			if len(next) == len(steps) {
+				return steps, errNoComboChange
+			}
+			return next, nil
+		}); err != nil {
+			return errStateWriteFailed
 		}
 	}
 	return nil
