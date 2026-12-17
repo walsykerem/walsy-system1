@@ -1271,6 +1271,40 @@ func TestGapDefaultPromptMirrorsLegacyStore(t *testing.T) {
 	}
 }
 
+// Removing "default" saves prompts.json, then deletes the legacy file. When
+// that second step fails the rollback must restore the original prompt set,
+// not the already-filtered slice aliased by the in-place delete.
+func TestGapRemoveDefaultPromptRollbackKeepsOriginalSet(t *testing.T) {
+	home := sti_home(t)
+	for _, p := range []Prompt{{Name: "default", Text: "one"}, {Name: "alpha", Text: "two"}, {Name: "beta", Text: "three"}} {
+		if err := addPrompt(p.Name, p.Text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := loadPrompts()
+	if len(before) != 3 {
+		t.Fatalf("precondition prompts = %+v, want 3", before)
+	}
+
+	spath := filepath.Join(home, stateDirName, systemPromptFile)
+	if err := os.Remove(spath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(spath, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(spath, "blocker"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := removePrompt("default"); err == nil {
+		t.Fatal("removePrompt(default) succeeded with legacy path blocked")
+	}
+	if got := loadPrompts(); !reflect.DeepEqual(got, before) {
+		t.Fatalf("rollback persisted %+v, want original %+v", got, before)
+	}
+}
+
 func TestGapPromptNameDelimiterTokensRejected(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

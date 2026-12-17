@@ -19,9 +19,12 @@ import (
 	"syscall"
 )
 
-// receiptStoreReadBytes counts bytes read from the store by the loaders. The
-// tail-cache test uses it to prove an incremental append reads only the new
-// suffix; production code never reads it.
+// receiptStoreReadBytes counts bytes read from the store by the loaders. A
+// focused test uses it to prove an oversized store is rejected without reading
+// past the cap. Production code never reads it. There is no tail cache: every
+// append reloads and re-verifies the whole chain under the lock, because a
+// cached head cannot prove that bytes this process already wrote were not
+// edited in place at the same size and mtime.
 var receiptStoreReadBytes atomic.Int64
 
 // receipt is the minimal, redacted audit record. It carries no prompt, key,

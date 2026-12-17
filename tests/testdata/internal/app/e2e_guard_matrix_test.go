@@ -232,7 +232,6 @@ func TestGrdWriteGuardMatrix(t *testing.T) {
 	grdRunCases(t, cases)
 	t.Run("GE write guard", checkGEWriteGuard)
 	t.Run("GE diff guard", checkGEDiffGuard)
-	t.Run("GE destructive approval", checkGEDestructive)
 	t.Run("GE final audit", checkGEFinalAudit)
 	t.Run("GE preflight", checkGEPreflight)
 	t.Run("GE dashboard", checkGEDashboard)

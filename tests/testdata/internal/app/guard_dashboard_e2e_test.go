@@ -5,10 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -99,88 +97,6 @@ func checkGEDiffGuard(t *testing.T) {
 	}
 	if added, removed := diffLines("a\n", "a\nb\n"); len(added) != 1 || added[0] != "b" || len(removed) != 0 {
 		t.Fatalf("diffLines = %q %q", added, removed)
-	}
-}
-
-func checkGEDestructive(t *testing.T) {
-	intent := destructiveIntent{Action: "force push", Target: "origin/fix4", Reason: "redo audit", Undo: "restore old ref"}
-	first := destructiveQuestion(1, false)
-	if !strings.Contains(first.Instructions, "Independent decision 1 of 3.") {
-		t.Fatalf("first question = %q", first.Instructions)
-	}
-	if len(first.Criteria) != 2 || first.Criteria["approve"] == "" || first.Criteria["deny"] == "" {
-		t.Fatalf("first criteria = %v", first.Criteria)
-	}
-	second := destructiveQuestion(2, true)
-	if second.Instructions == first.Instructions || !strings.Contains(second.Instructions, "Tighter re-check") {
-		t.Fatalf("tightened question = %q", second.Instructions)
-	}
-	yes := func(id string) soDecision {
-		return soDecision{Choice: "approve", AnswerType: "choice", Conf: 0.9, ResponseID: id}
-	}
-	if destructiveFingerprint(yes("a")) == destructiveFingerprint(yes("b")) {
-		t.Fatal("distinct response ids must have distinct fingerprints")
-	}
-	if destructiveFingerprint(yes("a")) != destructiveFingerprint(yes("a")) {
-		t.Fatal("same verdict must fingerprint the same")
-	}
-	if destructiveApproved(soDecision{Choice: "approve", Conf: 0.79}) {
-		t.Fatal("0.79 confidence must not approve")
-	}
-	if destructiveApproved(soDecision{Choice: "approve", Conf: 0.9, TimedOut: true}) {
-		t.Fatal("timed-out verdict must not approve")
-	}
-	runCalls := 0
-	rollbacks := 0
-	votes := 0
-	out := approveDestructive(destructiveRequest{
-		Intent: intent,
-		Ask: func(_ string, q soQuestion) soDecision {
-			votes++
-			return yes("vote-" + strconv.Itoa(votes))
-		},
-		Run:      func() error { runCalls++; return nil },
-		Rollback: func() { rollbacks++ },
-	})
-	if !out.Approved || out.Reason != "" || out.Calls != 3 || len(out.Verdicts) != 3 {
-		t.Fatalf("approval = %+v", out)
-	}
-	if runCalls != 1 || rollbacks != 0 {
-		t.Fatalf("run=%d rollback=%d, want 1/0", runCalls, rollbacks)
-	}
-	for i, v := range out.Verdicts {
-		if v.Slot != i+1 || v.Label != "approve" || v.Confidence != 0.9 || v.StateDigest == "" || v.Fingerprint == "" || v.Retried {
-			t.Fatalf("verdict %d = %+v", i, v)
-		}
-	}
-	same := approveDestructive(destructiveRequest{
-		Intent:   intent,
-		Ask:      func(string, soQuestion) soDecision { return yes("same") },
-		Run:      func() error { t.Fatal("must not run on duplicate verdict"); return nil },
-		Rollback: func() { rollbacks++ },
-	})
-	if same.Approved || same.Reason != "duplicate-verdict" || len(same.Verdicts) != 2 {
-		t.Fatalf("duplicate approval = %+v", same)
-	}
-	if rollbacks != 1 {
-		t.Fatalf("rollback calls = %d, want 1", rollbacks)
-	}
-	weak := approveDestructive(destructiveRequest{
-		Intent: intent,
-		Ask: func(_ string, q soQuestion) soDecision {
-			if strings.Contains(q.Instructions, "Tighter re-check") {
-				return soDecision{Choice: "deny", Conf: 0.9, ResponseID: "no"}
-			}
-			return soDecision{Choice: "approve", Conf: 0.5, ResponseID: "weak"}
-		},
-		Run: func() error { t.Fatal("must not run after cancelled approval"); return nil },
-	})
-	if weak.Approved || weak.Reason != "approval-cancelled" || weak.Calls != 2 || !weak.Verdicts[0].Retried {
-		t.Fatalf("weak approval = %+v", weak)
-	}
-	invalid := approveDestructive(destructiveRequest{Intent: destructiveIntent{Target: "x"}})
-	if invalid.Reason != "invalid-request" || invalid.Calls != 0 {
-		t.Fatalf("invalid request = %+v", invalid)
 	}
 }
 
@@ -415,14 +331,6 @@ func checkGEBuildVersion(t *testing.T) {
 	if got := installedBuildVersion(); got != "v1.2.3" {
 		t.Fatalf("installedBuildVersion = %q", got)
 	}
-	versionPath := filepath.Join(t.TempDir(), "build-version.txt")
-	if err := writeVersionAtomic(versionPath, "linux/arm64"); err != nil {
-		t.Fatal(err)
-	}
-	versionData, err := os.ReadFile(versionPath)
-	if err != nil || string(versionData) != "linux/arm64\n" {
-		t.Fatalf("writeVersionAtomic = %q %v", versionData, err)
-	}
 	long := strings.Repeat("x", maxBuildTail+100)
 	tail := buildOutputTail([]byte(long))
 	if len(tail) != maxBuildTail || tail != long[100:] {
@@ -463,9 +371,6 @@ func checkGEAttempts(t *testing.T) {
 	if blocked, steer := g.fail("  "); blocked || steer != "" {
 		t.Fatalf("blank failure = %v %q", blocked, steer)
 	}
-	if got := g.attempts("  "); got != 0 {
-		t.Fatalf("blank failure attempts = %d", got)
-	}
 	sig := "TestX: got 1"
 	for i := 0; i < 2; i++ {
 		if blocked, _ := g.fail(sig); blocked {
@@ -476,15 +381,8 @@ func checkGEAttempts(t *testing.T) {
 	if blocked, steer := g.fail(sig); !blocked || steer != want {
 		t.Fatalf("third failure = %v %q, want true %q", blocked, steer, want)
 	}
-	if got := g.attempts(sig); got != 0 {
-		t.Fatalf("attempts after revert = %d, want 0", got)
-	}
-	if blocked, _ := g.fail(sig); blocked || g.attempts(sig) != 1 {
-		t.Fatalf("fourth failure = %v %d, want false 1", blocked, g.attempts(sig))
-	}
-	g.ok(sig)
-	if got := g.attempts(sig); got != 0 {
-		t.Fatalf("attempts after ok = %d, want 0", got)
+	if blocked, _ := g.fail(sig); blocked {
+		t.Fatal("fourth failure blocked; the revert did not reset the counter")
 	}
 	if got := shortSignature(strings.Repeat("q", 30)); got != strings.Repeat("q", 16) {
 		t.Fatalf("shortSignature = %q", got)

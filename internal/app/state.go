@@ -1245,6 +1245,7 @@ func removePromptLocked(name string) error {
 	_ = loadPromptsLocked() // run one-time legacy migration outside the file lock
 	return withStateFileLock(path, 2*time.Second, func() error {
 		ps := loadPromptsNoMigrateLocked()
+		old := append([]Prompt(nil), ps...)
 		out := ps[:0]
 		found := false
 		for _, p := range ps {
@@ -1257,7 +1258,6 @@ func removePromptLocked(name string) error {
 		if !found {
 			return fmt.Errorf("prompt not found")
 		}
-		old := append([]Prompt(nil), ps...)
 		if err := savePromptsFileLocked(out); err != nil {
 			return err
 		}

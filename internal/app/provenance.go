@@ -54,6 +54,10 @@ func recordDecisionReason(reason string) {
 
 var healthBuildSHA = buildInfoValue("vcs.revision")
 
+// decisionItemsDigest is the static registry digest. decisionItemsJSON is
+// embedded, so the value is derived once at init instead of per receipt.
+var decisionItemsDigest = sha256.Sum256(decisionItemsJSON)
+
 // healthFingerprint is the reproducible provenance surface. It never carries
 // a key, raw prompt text, raw confidence or full endpoint credentials.
 func healthFingerprint() map[string]any {
@@ -66,7 +70,7 @@ func healthFingerprint() map[string]any {
 // healthFingerprintWithEndpoint lets async receipt writers use an endpoint
 // captured at bridge construction instead of racing cleanup of the global.
 func healthFingerprintWithEndpoint(endpoint string) map[string]any {
-	items := sha256.Sum256(decisionItemsJSON)
+	items := decisionItemsDigest
 	h := sha256.New()
 	_, _ = h.Write(decisionItemsJSON)
 	for _, p := range loadPrompts() {

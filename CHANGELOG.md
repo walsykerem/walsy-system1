@@ -1,5 +1,13 @@
 # Changelog
 
+## fix17 (2026-12-17) - unreleased (M1 approval pending)
+
+- Removed dead code with no production caller: `destructive_approval.go`, `so_request_template.go`, `version_upgrade.go`, `archive_legacy_test.go` and their tests (-900 lines).
+- Write-guard and e2e state-io tests cover the remaining guard paths; `attempt_guard`, `decision_bridge`, `lemma` log/receipt/provenance paths tightened.
+- `scripts/releasegate` accepts a default `verify.sh` transcript that records `SKIP 5/10` for opt-in lrecon instead of a digest line; a digest line, when present, still has to match the manifest.
+- Rebuilt the local Mach-O binary: digest `8c2704e620c9d347ee88a2a9262020a535250925d21283ba46fbf47070f25654` (size `14367682`, `pclntab:11553`). `walsy-system1.digest.json` updated.
+- Live finalgate rescore of the current claim text: `CLAIMTEXT 62b3d48d5ba6099ecf9e242df286c9b913abc859c719db63e251f57b0ec856aa closed 24/24`, `AGGREGATE 0.8563 mean over 24 closed claims, min 0.8025, open 0` / `VERDICT COMPLETE 24/24`.
+
 ## fix16 (2026-12-17) - unreleased (M1 approval pending)
 
 - Read-license guard closed the two bypasses the edge audit found: GNU-prefixed binaries (`gsed`, `gcp`, `ginstall`) resolve to the command they mirror, `busybox` is unwrapped like the other wrappers, and `sqlite3` opens its first file operand as a write target, so each needs a read license before it mutates a path. Regressions in `internal/app/write_guard_test.go`.

@@ -209,44 +209,6 @@ func TestRtsInvalidSOProbabilities(t *testing.T) {
 	t.Logf("probabilities: rejected=%d accepted=%d of %d", rejected, accepted, len(cases))
 }
 
-// TestRtsTemplateDeterministicAndCredentialFree: same state -> byte-identical
-// body, and the credential env value never appears in the exported body.
-func TestRtsTemplateDeterministicAndCredentialFree(t *testing.T) {
-	t.Setenv("EVREN_API_KEY", "rts-key-not-a-real-credential")
-	st := soTemplateState{
-		Intent:      "classify the request",
-		Constraints: []string{"b constraint", "a constraint"},
-		Evidence:    []string{"ev-1", "ev-2"},
-		WorkDone:    []string{"did the thing"},
-	}
-	choice := map[string]soTemplateQuestion{"gate": {
-		Type: "choice", Instructions: "pick one",
-		Criteria: map[string]string{"yes": "y", "no": "n", "other": "o"},
-	}}
-	score := map[string]soTemplateQuestion{"probe": {
-		Type: "score", Instructions: "rate",
-		Criteria: []soScoreCriterion{{Label: "a", Description: "first"}, {Label: "b", Description: "second"}},
-	}}
-	for _, q := range []map[string]soTemplateQuestion{choice, score} {
-		first, err := soRequestTemplate("clef", st, q)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for i := 0; i < 50; i++ {
-			again, err := soRequestTemplate("clef", st, q)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !bytes.Equal(first, again) {
-				t.Fatalf("template is not deterministic:\n%s\n%s", first, again)
-			}
-		}
-		if bytes.Contains(first, []byte("rts-key-not-a-real-credential")) {
-			t.Fatalf("credential env leaked into the SO body: %s", first)
-		}
-	}
-}
-
 // TestRtsScopePhaseNormalization: camelCase/underscore hook names past the
 // decision point must stay out of scope, so no model call fires after the tool.
 func TestRtsScopePhaseNormalization(t *testing.T) {

@@ -40,9 +40,11 @@ rm -f walsy-system1
 GOFLAGS='-tags=' CGO_ENABLED=0 go build -trimpath -buildvcs=false -o walsy-system1 ./cmd/walsy-system1
 
 echo "== 4/10 go test -race =="
-# The race detector needs cgo; do not inherit an ambient CGO_ENABLED=0.
-CGO_ENABLED=1 go test -race -count=1 -timeout 60m ./...
-go test -tags archive ./internal/app -count=1
+# The race detector needs cgo; do not inherit an ambient CGO_ENABLED=0. Stage 3
+# pins the tag set, so these do too: an ambient -tags would test a different
+# file set than the binary just built.
+CGO_ENABLED=1 GOFLAGS='-tags=' go test -race -count=1 -timeout 60m ./...
+GOFLAGS='-tags=' go test -tags archive ./internal/app -count=1
 # The root package test count, so the evidence file can carry the number a
 # claim quotes instead of the claim counting test functions on its own.
 app_tests="$(grep -h '^func Test' internal/app/*_test.go | wc -l | tr -d ' ')"
@@ -115,7 +117,8 @@ done
 go run ./scripts/asciiscan "${files[@]}"
 
 echo "== 7/10 subpackage vet =="
-CGO_ENABLED=0 go vet ./scripts/...
+# Same tag pin as stages 3 and 4: vet must see the files the build sees.
+CGO_ENABLED=0 GOFLAGS='-tags=' go vet ./scripts/...
 
 echo "== 8/10 decision_items checksum =="
 if command -v sha256sum >/dev/null 2>&1; then sha256sum -c decision_items.json.sha256.sig; else shasum -a 256 -c decision_items.json.sha256.sig; fi
@@ -137,6 +140,9 @@ fi
 echo "== 10/10 verdict =="
 # Name the skips next to the verdict: a bare PASS read as 10/10 hid two
 # opt-in stages that a fresh clone never runs.
+# The denominator is every stage that ran, the verdict stage included, so
+# PASS 8/10 with two skips means eight of ten stages passed, not eight checks:
+# verifykit.VerifyVerdict enforces passed+skips == 10 as an identity.
 count=0
 for s in $skipped; do count=$((count+1)); done
 if [ "$count" -gt 0 ]; then

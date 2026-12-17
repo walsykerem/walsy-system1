@@ -41,17 +41,6 @@ func (g *attemptGuard) fail(signature string) (revert bool, steer string) {
 	return true, "revert: " + strconv.Itoa(attemptRevertAt) + " fix attempts failed on the same failure (" + shortSignature(sig) + "); restore the last known-good state and change approach, do not resend the same patch."
 }
 
-// ok clears a signature after a pass, so an unrelated later failure does not
-// inherit old attempts.
-func (g *attemptGuard) ok(signature string) {
-	delete(g.counts, strings.TrimSpace(signature))
-}
-
-// attempts reports the count for one signature; tests and audit use it.
-func (g *attemptGuard) attempts(signature string) int {
-	return g.counts[strings.TrimSpace(signature)]
-}
-
 func shortSignature(sig string) string {
 	const n = 16
 	if len(sig) <= n {

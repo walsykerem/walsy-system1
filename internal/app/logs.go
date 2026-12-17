@@ -146,7 +146,6 @@ func logCall(kind, outcome string, d time.Duration, reqB, respB int, usage map[s
 		Credits: credits,
 	}
 	logMu.Lock()
-	defer logMu.Unlock()
 	logCalls++
 	logReqB += int64(reqB)
 	logRespB += int64(respB)
@@ -155,6 +154,11 @@ func logCall(kind, outcome string, d time.Duration, reqB, respB int, usage map[s
 	if len(logRing) > logRingSize {
 		logRing = logRing[len(logRing)-logRingSize:]
 	}
+	logMu.Unlock()
+	// The audit append takes a flock, opens, stats, rotates and writes; holding
+	// logMu across it queued every caller behind this row's disk I/O.
+	// appendAuditLine serialises the line under auditFileMu, so a released logMu
+	// cannot interleave two partial lines.
 	creditStr := strconv.FormatFloat(credits, 'f', -1, 64) // numeric amount only; never the usage object, key or answer
 	// Same source as relayLog: only coarse labels and numeric totals reach disk.
 	kv := []string{"method", kind, "status", outcome, "count", strconv.Itoa(reqB),

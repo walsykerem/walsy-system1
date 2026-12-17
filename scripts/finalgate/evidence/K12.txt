@@ -13,13 +13,13 @@ ok  	walsy-system1/scripts/releasegate	8.622s
 ok  	walsy-system1/scripts/verifykit	2.618s
 ok  	walsy-system1/scripts/verifykit/cmd/evidencecheck	3.040s
 ok  	walsy-system1/internal/app	152.862s
-app test functions: 848
+app test functions: 844
 == 5/10 lrecon digest ==
-lrecon digest: 8fb5cec96de8dc80a66223de0e57c065c0ae02ef45d90ffba54c8d880fc43986
+lrecon digest: 8c2704e620c9d347ee88a2a9262020a535250925d21283ba46fbf47070f25654
 lrecon kind: macho
 lrecon digest matches manifest
 == 6/10 non-ascii scan ==
-ascii clean: 203 files
+ascii clean: 200 files
 == 7/10 subpackage vet ==
 == 8/10 decision_items checksum ==
 internal/app/decision_items.json: OK

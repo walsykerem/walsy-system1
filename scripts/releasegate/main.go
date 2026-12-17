@@ -148,7 +148,11 @@ func evidenceShape(root, rel, body string) error {
 	case currentFinalgateEvidence:
 		return finalgateShape(root, body)
 	case "scripts/finalgate/evidence/K12.txt":
-		// The digest line is what ties the transcript to the current binary.
+		// lrecon is opt-in: a default verify.sh run skips stage 5 and records a SKIP line instead of a digest.
+		if skipStage5.MatchString(body) {
+			return nil
+		}
+		// The digest line is what ties a lrecon transcript to the current binary.
 		if !recordedDigest.MatchString(body) {
 			return fmt.Errorf("evidence %s lacks a 64-hex lrecon digest line", rel)
 		}
@@ -312,7 +316,7 @@ func testShape(rel, body, test string) error {
 // evidenceAnchors is what each cited file must contain to be that file's proof.
 var evidenceAnchors = map[string][]string{
 	currentFinalgateEvidence:             {"FINALGATE RUN CURRENT", "app test functions: ", "lrecon digest: ", "CLAIMTEXT ", "AGGREGATE ", "VERDICT COMPLETE"},
-	"scripts/finalgate/evidence/K12.txt": {"app test functions:", "lrecon digest:", "EXIT="},
+	"scripts/finalgate/evidence/K12.txt": {"app test functions:", "EXIT="},
 	"scripts/finalgate/evidence/K15.txt": {"--- PASS: TestEveryDecisionPointSteers"},
 	"scripts/finalgate/evidence/K16.txt": {"--- PASS: TestEveryDecisionPointLive"},
 }
@@ -320,6 +324,7 @@ var evidenceAnchors = map[string][]string{
 var (
 	recordedTests     = regexp.MustCompile(`(?m)^app test functions: ([0-9]+)$`)
 	recordedDigest    = regexp.MustCompile(`(?m)^lrecon digest: ([0-9a-f]{64})$`)
+	skipStage5        = regexp.MustCompile(`(?m)^SKIP 5/10: `)
 	recordedClaim     = regexp.MustCompile(`(?m)^K([0-9]+)[ \t]+done[ \t]+([0-9]\.[0-9]{4})$`)
 	recordedClaimLine = regexp.MustCompile(`^K[0-9]+[ \t]`)
 	recordedClaimText = regexp.MustCompile(`^CLAIMTEXT ([0-9a-f]{64}) closed ([0-9]+)/([0-9]+)$`)

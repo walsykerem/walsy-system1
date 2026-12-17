@@ -415,6 +415,80 @@ func TestWriteGuardAmbiguousUnknownBodies(t *testing.T) {
 	}
 }
 
+// Editor tools dispatch on a command key and carry their body under a
+// sub-command-specific key. A known sub-command must not read as an unknown
+// body; an unrecognised one must still fail closed.
+func TestWriteGuardEditorDispatchArgs(t *testing.T) {
+	cases := []struct {
+		name string
+		args string
+		want bool
+	}{
+		{"str_replace", `{"command":"str_replace","path":"/tmp/f.txt","old_str":"a","new_str":"b"}`, false},
+		{"create", `{"command":"create","path":"/tmp/f.txt","file_text":"hello"}`, false},
+		{"insert", `{"command":"insert","path":"/tmp/f.txt","insert_line":1,"new_str":"x"}`, false},
+		{"unrecognised sub-command", `{"command":"move","path":"/tmp/f.txt","new_str":"x"}`, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := ambiguousWriteArgsForTool("str_replace_editor", json.RawMessage(c.args)); got != c.want {
+				t.Fatalf("ambiguousWriteArgsForTool(str_replace_editor,%s) = %v, want %v", c.args, got, c.want)
+			}
+		})
+	}
+}
+
+func TestWriteGuardEditorSubCommandBody(t *testing.T) {
+	cases := []struct {
+		name string
+		args string
+		want string
+		ok   bool
+	}{
+		{"create", `{"command":"create","path":"/tmp/f.txt","file_text":"hello"}`, "hello", true},
+		{"str_replace", `{"command":"str_replace","path":"/tmp/f.txt","old_str":"a","new_str":"b"}`, "b", true},
+		{"insert", `{"command":"insert","path":"/tmp/f.txt","insert_line":1,"new_str":"x"}`, "x", true},
+		{"view has no body", `{"command":"view","path":"/tmp/f.txt"}`, "", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			body, ok := writeContentForTool("str_replace_editor", json.RawMessage(c.args))
+			if body != c.want || ok != c.ok {
+				t.Fatalf("writeContentForTool(%s) = (%q,%v), want (%q,%v)", c.args, body, ok, c.want, c.ok)
+			}
+		})
+	}
+}
+
+// A command tool may pass its words as argv instead of one command string. A
+// redirect inside argv is still a write; a plain listing is still a read.
+func TestWriteGuardCommandArgvTargets(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "guard-out.txt")
+	args, err := json.Marshal(map[string]any{
+		"argv": []string{"sh", "-c", "echo x > " + target},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, writes := writePathsForTool("run_command", json.RawMessage(args))
+	if !writes || len(paths) == 0 || paths[0] != target {
+		t.Fatalf("writePathsForTool(argv redirect) = (%q,%v), want [%q] true", paths, writes, target)
+	}
+	g := &writeGuard{}
+	if reason, blocked := g.check("run_command", json.RawMessage(args)); !blocked || !strings.Contains(reason, "never touched") {
+		t.Fatalf("untouched argv redirect: blocked=%v reason=%q", blocked, reason)
+	}
+	plain := json.RawMessage(`{"argv":["ls","-la"]}`)
+	if got, writes := writePathsForTool("run_command", plain); writes || len(got) > 0 {
+		t.Fatalf("plain argv listing judged a write: paths=%q writes=%v", got, writes)
+	}
+	licensed := &writeGuard{}
+	licensed.check("read_file", json.RawMessage(`{"path":"`+target+`"}`))
+	if reason, blocked := licensed.check("run_command", json.RawMessage(args)); blocked {
+		t.Fatalf("argv write to a read path was blocked: %s", reason)
+	}
+}
+
 func TestWriteGuardPathAliases(t *testing.T) {
 	got := argumentPaths([]byte(`{"path":"/a","new_path":"/b","old_path":"/c","from":"/d","to":"/e"}`))
 	want := []string{"/a", "/b", "/c", "/d", "/e"}

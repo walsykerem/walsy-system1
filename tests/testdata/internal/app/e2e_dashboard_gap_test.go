@@ -429,8 +429,19 @@ func TestB2DTTransportRefuseRedirect(t *testing.T) {
 func TestB2DTRunUnixTransparentNoOp(t *testing.T) {
 	b2dtHome(t)
 	path := gapMainSocketPath(t, "b2dt-run.sock")
-
-	go runUnix(path, "")
+	l, err := listenUnix(path)
+	if err != nil {
+		t.Fatalf("listen unix socket: %v", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		serveUnix(l, nil)
+	}()
+	t.Cleanup(func() {
+		_ = l.Close()
+		<-done
+	})
 
 	c := b2dtDialUnix(t, path)
 	frame := `{"jsonrpc":"2.0","id":1,"method":"tools/list"}` + "\n"
@@ -483,7 +494,19 @@ func TestB2DTRunUnixDialsUpstream(t *testing.T) {
 	})
 
 	downPath := gapMainSocketPath(t, "b2dt-down.sock")
-	go runUnix(downPath, upPath)
+	dl, err := listenUnix(downPath)
+	if err != nil {
+		t.Fatalf("listen down unix socket: %v", err)
+	}
+	downDone := make(chan struct{})
+	go func() {
+		defer close(downDone)
+		serveUnix(dl, func() (net.Conn, error) { return net.DialTimeout("unix", upPath, unixDialTimeout) })
+	}()
+	t.Cleanup(func() {
+		_ = dl.Close()
+		<-downDone
+	})
 
 	c := b2dtDialUnix(t, downPath)
 	defer c.Close()
@@ -693,7 +716,19 @@ func TestGapMainRunHTTPEchoes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	go runHTTP(addr, "")
+	l, err := listenHTTP(addr)
+	if err != nil {
+		t.Fatalf("listen http: %v", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = serveHTTP(l)
+	}()
+	t.Cleanup(func() {
+		_ = l.Close()
+		<-done
+	})
 
 	client := &http.Client{Timeout: time.Second}
 	frame := `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`

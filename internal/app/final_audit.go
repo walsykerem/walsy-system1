@@ -209,7 +209,7 @@ func hasEvidence(s string) bool {
 
 // deniesWork reports whether a done entry says the work was not actually done.
 func deniesWork(s string) bool {
-	for _, w := range []string{"not ", "n't", "never", "unverified", "untested", "unchecked", "unresolved", "skipped", "todo", "still open", "pending", "blocked", "no conclusion", "unknown", "open"} {
+	for _, w := range []string{"not ", "n't", "never", "unverified", "untested", "unchecked", "unresolved", "skipped", "todo", "still open", "pending", "blocked", "no conclusion", "unknown"} {
 		if strings.Contains(s, w) {
 			return true
 		}

@@ -486,6 +486,17 @@ func TestCheckEvidenceRejectsSummaries(t *testing.T) {
 			t.Fatalf("checkEvidence(no digest) = %v, want refusal", err)
 		}
 	})
+	t.Run("verify transcript skips lrecon stage", func(t *testing.T) {
+		root := t.TempDir()
+		writeEvidence(t, root)
+		noLrecon := "app test functions: 0\nSKIP 5/10: lrecon opt-in\nSKIP 9/10: M1 approval pending\nPASS 8/10, skipped: 5 9\nEXIT=0\n"
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(evidenceFiles[1])), []byte(noLrecon), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkEvidence(root); err != nil {
+			t.Fatalf("checkEvidence(skipped lrecon) = %v, want nil", err)
+		}
+	})
 }
 
 func writeConfig(t *testing.T, home, owner string) {

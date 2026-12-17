@@ -329,8 +329,15 @@ func guardReasonCode(reason string) string {
 // looks like a body must not ride past the scan because only the first known
 // key was picked. Unknown string metadata is refused rather than guessed.
 var baseContentArgs = []string{"content", "new_content", "newContent", "text", "data", "patch", "diff", "body", "new_string", "contents", "file_text"}
-var editorContentArgs = []string{"new_text"}
+var editorContentArgs = []string{"new_text", "new_str"}
 var contentArgs = append(append([]string{}, baseContentArgs...), editorContentArgs...)
+
+// editorSubCommands are the dispatch values an editor tool accepts. The body
+// key changes per sub-command, so the dispatch key and the editor-only keys are
+// metadata once the value is recognised. An unrecognised value stays unknown
+// and the call fails closed as ambiguous.
+var editorSubCommands = stringKeySet("view", "create", "str_replace", "insert", "undo_edit", "write")
+var editorDispatchArgs = []string{"command", "old_str", "old_string"}
 
 // writeMetaArgs are the non-body string keys a write tool may carry. Anything
 // else is an unrecognised body and fails closed when no known body exists.
@@ -339,7 +346,7 @@ var writeMetaArgs = []string{"mode", "encoding", "description", "reason", "expla
 // commandBodyArgs are the text payloads of command runners, not file bodies.
 // They must not turn an ordinary command into a write just because it has a
 // command string; shell redirects are judged separately from the command text.
-var commandBodyArgs = []string{"command", "cmd", "command_line", "script", "text", "code", "args", "input"}
+var commandBodyArgs = []string{"command", "cmd", "command_line", "script", "text", "code", "args", "argv", "input"}
 
 // ambiguousWriteArgs is the tool-agnostic wrapper; callers that know the tool
 // should use ambiguousWriteArgsForTool so non-write commands keep their args.
@@ -366,6 +373,11 @@ func ambiguousWriteArgsForTool(tool string, args json.RawMessage) bool {
 	// "text"/"new_text" are file bodies and must reach the diff precheck.
 	if isCommandTool(tool) {
 		metaArgs = append(append([]string{}, writeMetaArgs...), commandBodyArgs...)
+	}
+	// An editor dispatch key is metadata only when the value is a known
+	// sub-command; anything else stays unknown and the call fails closed.
+	if isEditorTool(tool) && editorSubCommands[strings.ToLower(stringField(m, "command"))] {
+		metaArgs = append(append([]string{}, metaArgs...), editorDispatchArgs...)
 	}
 	meta := stringKeySet(metaArgs...)
 	bodies, unknown := 0, 0
@@ -425,6 +437,36 @@ func writeContent(args json.RawMessage) (string, bool) {
 		return "", false
 	}
 	for _, k := range contentArgs {
+		if v, ok := m[k].(string); ok {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+// writeContentForTool picks the body an editor call would write, chosen by its
+// sub-command. str_replace and insert carry new_str; create carries file_text.
+func writeContentForTool(tool string, args json.RawMessage) (string, bool) {
+	if !isEditorTool(tool) {
+		return writeContent(args)
+	}
+	var m map[string]any
+	if json.Unmarshal(args, &m) != nil {
+		return "", false
+	}
+	var order []string
+	switch strings.ToLower(stringField(m, "command")) {
+	case "create", "write":
+		order = []string{"file_text", "new_str"}
+	case "str_replace", "insert":
+		// shortcut: only the new fragment reaches the precheck, so a reorder or
+		// a pure deletion inside an editor call is not judged. Upgrade when the
+		// precheck can reconstruct the prior body (old_str plus file_text).
+		order = []string{"new_str", "file_text"}
+	default:
+		return writeContent(args)
+	}
+	for _, k := range order {
 		if v, ok := m[k].(string); ok {
 			return v, true
 		}
