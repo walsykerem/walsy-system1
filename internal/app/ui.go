@@ -7,6 +7,7 @@ import (
 	"html/template"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -466,47 +467,87 @@ func uiProviderRemove(w http.ResponseWriter, r *http.Request) {
 		uiGo(w, r, "/", "BUILT IN PROVIDER")
 		return
 	}
-	all, err := loadModels()
+	dir, err := stateDir()
 	if err != nil {
 		uiGo(w, r, "/", "STATE UNAVAILABLE")
 		return
 	}
-	// A name with no registry line, no models and no keys is not a provider;
-	// refuse instead of reporting a removal that did nothing.
-	if view, err := providerView(); err != nil ||
-		(!providerExists(view, name) && len(all[name]) == 0 && keyCount(name) == 0) {
-		uiGo(w, r, "/", "INVALID PROVIDER")
-		return
-	}
-	// Order matters: remove the credential last, after every metadata write
-	// succeeds, so a failed combo/model/registry update cannot destroy the key.
-	if err := pruneCombo(name, ""); err != nil {
-		uiGo(w, r, "/", "STATE WRITE FAILED")
-		return
-	}
-	if _, has := all[name]; has {
-		err := updateModels(func(all map[string][]string) error {
-			delete(all, name)
-			return nil
-		})
-		if err != nil {
-			if errors.Is(err, errStateLoad) {
-				uiGo(w, r, "/", "STATE UNAVAILABLE")
-			} else {
-				uiGo(w, r, "/", "STATE WRITE FAILED")
-			}
-			return
-		}
-	}
-	if err := removeRegistryEntry(name); err != nil {
-		uiGo(w, r, "/", "PROVIDER REMOVE FAILED")
-		return
-	}
-	if err := saveKey(name, ""); err != nil {
+	keyPath, err := keyFilePath(name)
+	if err != nil {
 		uiGo(w, r, "/", "KEY REMOVE FAILED")
 		return
 	}
-	uiGo(w, r, "/", "PROVIDER REMOVED")
+	regPath, err := registryPath()
+	if err != nil {
+		uiGo(w, r, "/", "PROVIDER REMOVE FAILED")
+		return
+	}
+	comboPath := filepath.Join(dir, "combo.txt")
+	modelsPath := filepath.Join(dir, "models.txt")
+	keyListMu.Lock()
+	defer keyListMu.Unlock()
+	err = withStateFileLocks([]string{"combo.txt", "models.txt", "providers.txt", "key-" + filepath.Base(keyPath)}, func() error {
+		all, err := loadModels()
+		if err != nil {
+			return uiChoice("STATE UNAVAILABLE")
+		}
+		// A name with no registry line, no models and no keys is not a provider;
+		// refuse instead of reporting a removal that did nothing.
+		if view, err := providerView(); err != nil ||
+			(!providerExists(view, name) && len(all[name]) == 0 && keyCount(name) == 0) {
+			return uiChoice("INVALID PROVIDER")
+		}
+		snaps := make([]stateFileSnapshot, 0, 4)
+		rollback := func() {
+			for i := len(snaps) - 1; i >= 0; i-- {
+				_ = snaps[i].restore()
+			}
+		}
+		apply := func(path string, write func() error) error {
+			snap, err := snapshotStateFile(path)
+			if err != nil {
+				return err
+			}
+			snaps = append(snaps, snap)
+			return write()
+		}
+		steps, loadErr := loadCombo()
+		if loadErr != nil {
+			return uiChoice("STATE WRITE FAILED")
+		}
+		next := pruneComboSteps(steps, name, "")
+		if len(next) != len(steps) {
+			if err := apply(comboPath, func() error { return writeComboLocked(next) }); err != nil {
+				rollback()
+				return uiChoice("STATE WRITE FAILED")
+			}
+		}
+		if _, has := all[name]; has {
+			delete(all, name)
+			if err := apply(modelsPath, func() error { return writeModelsLocked(all) }); err != nil {
+				rollback()
+				return uiChoice("STATE WRITE FAILED")
+			}
+		}
+		if err := apply(regPath, func() error { return removeRegistryEntryLocked(name) }); err != nil {
+			rollback()
+			return uiChoice("PROVIDER REMOVE FAILED")
+		}
+		if err := apply(keyPath, func() error { return removeStateFile(keyPath) }); err != nil {
+			rollback()
+			return uiChoice("KEY REMOVE FAILED")
+		}
+		return nil
+	})
+	msg := "PROVIDER REMOVED"
+	if err != nil {
+		msg = "STATE WRITE FAILED"
+		var choice uiChoice
+		if errors.As(err, &choice) {
+			msg = string(choice)
+		}
+	}
+	uiGo(w, r, "/", msg)
 }
 
 func uiProviderModel(w http.ResponseWriter, r *http.Request) {

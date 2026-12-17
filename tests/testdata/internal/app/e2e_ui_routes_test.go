@@ -330,7 +330,9 @@ func TestUirProviderRemoveKeyFailure(t *testing.T) {
 	up := uirLoopback(t, http.StatusOK)
 	const name = "UIR-STUCK"
 	uirRedirect(t, uirForm(t, h, "/ui/providers", addProviderForm(name, up.URL, "K")), "PROVIDER SAVED")
+	uirRedirect(t, uirForm(t, h, "/ui/providers/models", url.Values{"name": {name}, "action": {"add"}, "model": {"m1"}}), "MODEL ADDED")
 	uirRedirect(t, uirForm(t, h, "/ui/providers/keys", url.Values{"name": {name}, "action": {"add"}, "key": {"k1"}}), "KEY ADDED")
+	uirRedirect(t, uirForm(t, h, "/ui/combo/add", url.Values{"provider": {name}, "model": {"m1"}}), "MODEL ADDED")
 	keysDir := filepath.Join(uirStateDir(t, home), "keys")
 	if err := os.Chmod(keysDir, 0500); err != nil {
 		t.Fatal(err)
@@ -342,6 +344,21 @@ func TestUirProviderRemoveKeyFailure(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(keysDir, keyFileName(name, t))); err != nil {
 		t.Fatalf("key file vanished despite the refusal: %v", err)
+	}
+	if view, err := providerView(); err != nil || !providerExists(view, name) {
+		t.Fatalf("failed removal lost provider registry: err=%v", err)
+	}
+	models, err := loadModels()
+	if err != nil || len(models[name]) != 1 || models[name][0] != "m1" {
+		t.Fatalf("failed removal lost models: models=%v err=%v", models, err)
+	}
+	steps, err := loadCombo()
+	if err != nil || len(steps) != 1 || steps[0].Provider != name || steps[0].Model != "m1" {
+		t.Fatalf("failed removal lost combo step: steps=%v err=%v", steps, err)
+	}
+	uirRedirect(t, uirForm(t, h, "/ui/providers/remove", url.Values{"name": {name}}), "PROVIDER REMOVED")
+	if _, err := os.Stat(filepath.Join(keysDir, keyFileName(name, t))); !os.IsNotExist(err) {
+		t.Fatalf("key survived successful removal: %v", err)
 	}
 }
 
