@@ -109,13 +109,18 @@ func gapSOStub(t *testing.T, status int, body, redirect string) (*httptest.Serve
 	return srv, &key, &sent
 }
 
+type gapRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f gapRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 func TestGapSoReleaseComplete(t *testing.T) {
 	oldEndpoint, oldClient := soEndpoint, soClient
 	t.Cleanup(func() { soEndpoint, soClient = oldEndpoint, oldClient })
+	t.Setenv("HOME", t.TempDir())
 	t.Setenv("WALSY_SO_MODE", "")
 	t.Setenv("EVREN_API_KEY", "gap-test-key")
 
-	// Empty / non-loopback plain-http / missing key all fail closed.
+	// Empty / non-loopback plain-http all fail closed.
 	soEndpoint, soClient = "", nil
 	if soReleaseComplete() {
 		t.Fatal("empty endpoint accepted")
@@ -132,8 +137,8 @@ func TestGapSoReleaseComplete(t *testing.T) {
 	if !soReleaseComplete() {
 		t.Fatal("typed complete verdict not honored")
 	}
-	if *key != "gap-test-key" {
-		t.Fatalf("x-api-key not sent: %q", *key)
+	if *key != "" {
+		t.Fatalf("loopback must not receive x-api-key: %q", *key)
 	}
 	var req struct {
 		Model     string `json:"model"`
@@ -146,6 +151,38 @@ func TestGapSoReleaseComplete(t *testing.T) {
 	}
 	if req.Model != "clef" || req.Questions["release"].Criteria["complete"] == "" {
 		t.Fatalf("probe body wrong: %q", *sent)
+	}
+
+	// A non-loopback endpoint still receives its stored key.
+	const remoteBase = "https://so.example.test/v1/systemone"
+	const remoteKey = "remote-secret-key"
+	check(t, saveCustomProvider("REMOTE-SO", remoteBase, "REMOTE_KEY") == nil, "seed remote provider")
+	check(t, addKey("REMOTE-SO", remoteKey) == nil, "seed remote key")
+	var remoteSent string
+	soEndpoint = remoteBase
+	soClient = &http.Client{Transport: gapRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		remoteSent = r.Header.Get("x-api-key")
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(complete)),
+		}, nil
+	})}
+	if !soReleaseComplete() {
+		t.Fatal("remote complete verdict not honored")
+	}
+	if remoteSent != remoteKey {
+		t.Fatalf("remote x-api-key = %q, want stored key", remoteSent)
+	}
+
+	// Loopback works without any key and sends no x-api-key header.
+	t.Setenv("EVREN_API_KEY", "")
+	soEndpoint, soClient = srv.URL, srv.Client()
+	if !soReleaseComplete() {
+		t.Fatal("keyless loopback verdict not honored")
+	}
+	if *key != "" {
+		t.Fatalf("keyless loopback must not receive x-api-key: %q", *key)
 	}
 
 	// A nil client must fall back to the default client, not skip the probe.

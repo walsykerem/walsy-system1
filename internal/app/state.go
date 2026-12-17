@@ -781,11 +781,10 @@ func soConfigSecurityError() error {
 	}
 	seen := map[string]bool{}
 	for _, line := range strings.Split(raw, "\n") {
-		line = strings.TrimSuffix(line, "\r")
+		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
 		if strings.HasPrefix(line, "\ufeff") {
 			return fmt.Errorf("config BOM rejected")
 		}
-		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
@@ -800,6 +799,9 @@ func soConfigSecurityError() error {
 			}
 			if seen[key] {
 				return fmt.Errorf("duplicate %s", key)
+			}
+			if key == "so_mode" && !validSOMode(strings.ToLower(strings.TrimSpace(line[i+1:]))) {
+				return fmt.Errorf("WALSY_SO_MODE unset or invalid: invalid so_mode value")
 			}
 			seen[key] = true
 			continue

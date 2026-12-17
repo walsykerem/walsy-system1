@@ -85,7 +85,7 @@ func rawPath(p string) string {
 		}
 		return home + p[1:]
 	}
-	return p
+	return rawPathReject(p)
 }
 
 func normalizedPath(p string) string {
@@ -619,7 +619,7 @@ func shellWriteTargets(body string) ([]string, bool) {
 }
 
 func shellWriteTargetsChecked(body string, checkScripts bool) ([]string, bool) {
-	if shellExpansion(body) {
+	if shellExpansion(body) || shellGuardExpansion(body) {
 		// The shell resolves the real operand, so no static path is trustworthy.
 		return nil, false
 	}
@@ -864,7 +864,7 @@ func embeddedWriteTargetsDepth(body string, depth int) ([]string, bool) {
 		}
 		// The inner body is another shell command: it expands its own variables
 		// at run time, so a literal path primed by a read cannot license it.
-		if shellExpansion(inner) {
+		if shellExpansion(inner) || shellGuardExpansion(inner) {
 			return nil, false
 		}
 		redirects, ok := redirectTargetsChecked(inner)
@@ -1536,7 +1536,7 @@ var commandWriteExtractors = map[string]writeExtractor{
 	"sed": fromArgs(sedInPlaceTargets), "curl": fromArgs(curlTargets), "wget": fromArgs(wgetTargets),
 	"rsync": fromPaths(rsyncTargets), "tar": fromArgs(tarTargets), "unzip": fromArgs(unzipTargets),
 	"openssl": fromPaths(opensslTargets), "git": fromArgs(gitWriteTargets),
-	"sqlite3": sqliteTargets,
+	"sqlite3": sqliteGuardedTargets,
 	"gzip":    compressionTargets, "gunzip": compressionTargets, "bzip2": compressionTargets,
 	"bunzip2": compressionTargets, "xz": compressionTargets, "unxz": compressionTargets, "zip": compressionTargets,
 	"xargs": failClosed, "awk": awkOnly, "gawk": awkOnly,
@@ -2601,3 +2601,90 @@ var commandVerbs = []string{
 
 func isEditorTool(tool string) bool  { return hasVerb(tool, editorVerbs) }
 func isCommandTool(tool string) bool { return hasVerb(tool, commandVerbs) }
+
+// rawPathReject refuses ~user paths the shell expands to another account's home.
+func rawPathReject(p string) string {
+	if strings.HasPrefix(p, "~") && p != "~" && !strings.HasPrefix(p, "~/") {
+		return ""
+	}
+	return p
+}
+
+// shellGuardExpansion fails closed on unquoted globs and ~user tilde expansion,
+// which resolve to files the guard cannot name statically.
+func shellGuardExpansion(body string) bool {
+	single, double, escaped := false, false, false
+	wordStart := true
+	for i := 0; i < len(body); i++ {
+		c := body[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if c == '\\' && !single {
+			escaped = true
+			wordStart = false
+			continue
+		}
+		if c == '\'' {
+			single = !single
+			wordStart = false
+			continue
+		}
+		if single {
+			continue
+		}
+		if c == '"' {
+			double = !double
+			wordStart = false
+			continue
+		}
+		if double {
+			continue
+		}
+		switch c {
+		case ' ', '\t', '\n', ';', '|', '&', '(', ')':
+			wordStart = true
+			continue
+		case '*', '?', '[':
+			return true
+		case '~':
+			if wordStart && i+1 < len(body) {
+				n := body[i+1]
+				if n != '/' && n != ' ' && n != '\t' && n != '\n' && n != ';' && n != '&' && n != '|' && n != ')' {
+					return true
+				}
+			}
+		}
+		wordStart = false
+	}
+	return false
+}
+
+func sqliteGuardedTargets(cmd string, args []shellWord) ([]string, bool) {
+	for _, w := range args {
+		if sqliteInlineWrite(w.text) {
+			return nil, false
+		}
+	}
+	return sqliteTargets(cmd, args)
+}
+
+func sqliteInlineWrite(arg string) bool {
+	low := strings.ToLower(strings.TrimSpace(arg))
+	if strings.HasPrefix(low, ".") {
+		switch {
+		case strings.HasPrefix(low, ".output"), strings.HasPrefix(low, ".once"),
+			strings.HasPrefix(low, ".save"), strings.HasPrefix(low, ".shell"),
+			strings.HasPrefix(low, ".system"), strings.HasPrefix(low, ".read"),
+			strings.HasPrefix(low, ".import"), strings.HasPrefix(low, ".load"):
+			return true
+		}
+	}
+	for _, kw := range []string{"vacuum", "attach ", "create ", "insert ", "update ", "delete ", "drop ", "alter ", "replace "} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
+}

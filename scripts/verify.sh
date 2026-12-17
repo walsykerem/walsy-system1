@@ -34,10 +34,11 @@ echo "== 3/10 go build =="
 # An ambient -tags (e.g. sqlite_fts5) rewrites build info and changes the bytes
 # the digest pins. Empty GOFLAGS does not clear a go env -w value, so force an
 # empty tag set here.
-# macOS caches an ad-hoc code signature by inode; rewriting the existing file
-# in place makes the just-built binary get SIGKILL before it can run.
-rm -f walsy-system1
-GOFLAGS='-tags=' CGO_ENABLED=0 go build -trimpath -buildvcs=false -o walsy-system1 ./cmd/walsy-system1
+# Verification must not overwrite the shipped walsy-system1 artifact: its
+# sha256 is pinned by walsy-system1.digest.json and the K13 evidence.
+build_bin="$(mktemp "${TMPDIR:-/tmp}/walsy-system1-build.XXXXXX")"
+GOFLAGS='-tags=' CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$build_bin" ./cmd/walsy-system1
+rm -f "$build_bin"
 
 echo "== 4/10 go test -race =="
 # The race detector needs cgo; do not inherit an ambient CGO_ENABLED=0. Stage 3

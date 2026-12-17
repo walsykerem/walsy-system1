@@ -1008,6 +1008,39 @@ func TestGapStateSOModeStartupRefusals(t *testing.T) {
 			}
 		})
 	}
+	t.Run("config value rejected", checkGapStateSOModeConfigValueRejected)
+}
+
+func checkGapStateSOModeConfigValueRejected(t *testing.T) {
+	for _, bad := range []string{
+		"so_mode=enforcing # comment\n",
+		"so_mode=bogus\n",
+		"  \ufeffso_mode=enforcing\n",
+	} {
+		t.Run(strings.TrimSpace(bad), func(t *testing.T) {
+			home := gapStateHome(t)
+			gapStateWriteState(t, filepath.Join(home, ".walsy-system1", "config.txt"), []byte(bad))
+			t.Setenv("WALSY_SO_MODE", "")
+			t.Setenv("WALSY_SO_APPROVER", "Operator")
+			if err := soConfigSecurityError(); err == nil {
+				t.Fatal("invalid so_mode config accepted")
+			}
+			if err := soModeStartupError(); err == nil {
+				t.Fatal("invalid so_mode config started")
+			}
+		})
+	}
+	home := gapStateHome(t)
+	gapStateWriteState(t, filepath.Join(home, ".walsy-system1", "config.txt"),
+		[]byte("so_mode=enforcing\napprover=Operator\n"))
+	t.Setenv("WALSY_SO_MODE", "")
+	t.Setenv("WALSY_SO_APPROVER", "")
+	if err := soModeStartupError(); err != nil {
+		t.Fatalf("valid enforcing config refused: %v", err)
+	}
+	if mode := soMode(); mode != soModeEnforcing {
+		t.Fatalf("valid enforcing config mode = %q", mode)
+	}
 }
 
 // Config parsing must ignore junk without turning it into a key, and must not

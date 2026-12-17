@@ -181,20 +181,20 @@ func saveCustomProvider(name, base, keyEnv string) error {
 			// operator from believing a baked provider was replaced.
 			return fmt.Errorf("baked provider override denied in enforcing mode")
 		}
-		prevBase, existed := "", false
+		prevBase := bakedBase(name)
 		for _, p := range lines {
 			if p.Name == name {
 				// The form has no cost field; replacing a line must not silently
 				// drop an explicit loopback slot marker. Later duplicate lines win
 				// on load, so the last cost is the effective one.
 				next.Cost = p.Cost
-				prevBase, existed = p.Base, true
+				prevBase = p.Base
 			}
 		}
 		// A stored key belongs to the base it was entered for. Re-pointing the
 		// provider must not carry it to a new host, so drop it first: a failed
 		// registry write then costs a re-paste, never a leak.
-		if existed && prevBase != base && keyCount(name) > 0 {
+		if prevBase != base && keyCount(name) > 0 {
 			if err := saveKey(name, ""); err != nil {
 				return err
 			}
@@ -275,11 +275,31 @@ func uiProviderEndpointReset(w http.ResponseWriter, r *http.Request) {
 		uiGo(w, r, target, "INVALID PROVIDER")
 		return
 	}
-	if bakedBase(name) == "" {
+	defaultBase := bakedBase(name)
+	if defaultBase == "" {
 		// A custom slot has no default: resetting it used to delete the provider
 		// and leave its stored key behind on disk.
 		uiGo(w, r, target, "NO DEFAULT ENDPOINT TO RESET")
 		return
+	}
+	list, err := loadRegistry()
+	if err != nil {
+		uiGo(w, r, target, "ENDPOINT RESET FAILED")
+		return
+	}
+	currentBase := ""
+	for _, p := range list {
+		if p.Name == name {
+			currentBase = p.Base
+			break
+		}
+	}
+	if currentBase != "" && currentBase != defaultBase && keyCount(name) > 0 {
+		if err := saveKey(name, ""); err != nil {
+			uiGo(w, r, target, "ENDPOINT RESET FAILED")
+			return
+		}
+		routerAudit("provider", "provider", name, "reason", "base-changed", "outcome", "key-dropped")
 	}
 	if err := removeRegistryEntry(name); err != nil {
 		uiGo(w, r, target, "ENDPOINT RESET FAILED")
@@ -569,10 +589,22 @@ func handleComboRun(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, "too many steps")
 		return
 	}
+	view, steps, keys, errMsg := comboRunSnapshot(req)
+	if errMsg != "" {
+		writeAPIError(w, errMsg)
+		return
+	}
+	writeJSON(w, http.StatusOK, RunCombo(toComboStepsWithKeys(view, steps, keys), 0))
+}
+
+// comboRunSnapshot validates steps and captures bases plus stored keys under
+// stateMu, so the network run uses one consistent credential/base pair.
+func comboRunSnapshot(req comboRequest) (providersResponse, []stateStep, map[string][]string, string) {
+	stateMu.Lock()
+	defer stateMu.Unlock()
 	view, err := providerView()
 	if err != nil {
-		writeAPIError(w, "state unavailable")
-		return
+		return providersResponse{}, nil, nil, "state unavailable"
 	}
 	steps := make([]stateStep, 0)
 	switch {
@@ -580,33 +612,59 @@ func handleComboRun(w http.ResponseWriter, r *http.Request) {
 		for _, s := range *req.Steps {
 			if s.Provider == "" || isDemoName(s.Provider) || !providerExists(view, s.Provider) ||
 				(s.Model != "" && !validModel(s.Model)) {
-				writeAPIError(w, "invalid step")
-				return
+				return providersResponse{}, nil, nil, "invalid step"
 			}
 			steps = append(steps, stateStep{Provider: s.Provider, Model: s.Model, Weight: s.Weight})
 		}
 	case len(req.Names) > 0:
 		for _, name := range req.Names {
 			if name == "" || !providerExists(view, name) {
-				writeAPIError(w, "invalid name")
-				return
+				return providersResponse{}, nil, nil, "invalid name"
 			}
 			steps = append(steps, stateStep{Provider: name})
 		}
 	default:
 		stored, err := loadCombo()
 		if err != nil {
-			writeAPIError(w, "state unavailable")
-			return
+			return providersResponse{}, nil, nil, "state unavailable"
 		}
 		steps = append(steps, stored...)
 	}
-	writeJSON(w, http.StatusOK, runComboSteps(view, steps))
+	names := make([]string, 0, len(steps))
+	for _, s := range steps {
+		names = append(names, s.Provider)
+	}
+	return view, steps, snapshotKeysLocked(names), ""
+}
+
+// snapshotKeysLocked reads the first stored keys while stateMu is held.
+func snapshotKeysLocked(names []string) map[string][]string {
+	keys := make(map[string][]string, len(names))
+	for _, name := range names {
+		if _, ok := keys[name]; ok {
+			continue
+		}
+		if ks, err := loadKeys(name); err == nil {
+			keys[name] = ks
+		}
+	}
+	return keys
 }
 
 // toComboSteps maps stored steps onto probe steps; separated from the run so
 // ordering can be asserted without a network call.
 func toComboSteps(view providersResponse, steps []stateStep) []ComboStep {
+	names := make([]string, 0, len(steps))
+	for _, s := range steps {
+		names = append(names, s.Provider)
+	}
+	stateMu.Lock()
+	keys := snapshotKeysLocked(names)
+	stateMu.Unlock()
+	return toComboStepsWithKeys(view, steps, keys)
+}
+
+func toComboStepsWithKeys(view providersResponse, steps []stateStep, keys map[string][]string) []ComboStep {
 	runSteps := make([]ComboStep, 0, len(steps))
 	for _, s := range steps {
 		name := s.Provider
@@ -616,8 +674,8 @@ func toComboSteps(view providersResponse, steps []stateStep) []ComboStep {
 		step := ComboStep{Name: name, Base: providerBase(view, s.Provider), Weight: s.Weight, Cost: providerCost(view, s.Provider), Model: s.Model}
 		// First stored key of the provider; a rejected key then fails over to the
 		// next step instead of being reported as a reachable winner.
-		if keys, err := loadKeys(s.Provider); err == nil && len(keys) > 0 {
-			step.Key = keys[0]
+		if ks := keys[s.Provider]; len(ks) > 0 {
+			step.Key = ks[0]
 		}
 		runSteps = append(runSteps, step)
 	}
@@ -625,7 +683,19 @@ func toComboSteps(view providersResponse, steps []stateStep) []ComboStep {
 }
 
 func runComboSteps(view providersResponse, steps []stateStep) ComboOutcome {
-	return RunCombo(toComboSteps(view, steps), 0)
+	names := make([]string, 0, len(steps))
+	for _, s := range steps {
+		names = append(names, s.Provider)
+	}
+	stateMu.Lock()
+	freshView, err := providerView()
+	if err != nil {
+		stateMu.Unlock()
+		return RunCombo(toComboStepsWithKeys(view, steps, nil), 0)
+	}
+	keys := snapshotKeysLocked(names)
+	stateMu.Unlock()
+	return RunCombo(toComboStepsWithKeys(freshView, steps, keys), 0)
 }
 
 // soReleaseComplete asks the same SO endpoint the decision hub uses for a
@@ -640,7 +710,8 @@ func soReleaseComplete() bool {
 	if endpoint == "" || baseRejectReason(endpoint) != "" {
 		return false
 	}
-	if key == "" {
+	loopback := isLoopbackBase(endpoint)
+	if !loopback && key == "" {
 		return false
 	}
 	if client == nil {
@@ -676,7 +747,9 @@ func soReleaseComplete() bool {
 		return false
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("x-api-key", key)
+	if !loopback && key != "" {
+		req.Header.Set("x-api-key", key)
+	}
 	resp, err := probe.Do(req)
 	if err != nil {
 		return false
@@ -793,12 +866,15 @@ func NewDashboardHandler() http.Handler {
 				writeAPIError(w, "invalid request")
 				return
 			}
+			stateMu.Lock()
 			models, err := loadModels()
+			keys, keyErr := loadKeys(req.Provider)
+			view, viewErr := providerView()
+			stateMu.Unlock()
 			if err != nil || len(models[req.Provider]) == 0 {
 				writeJSON(w, http.StatusOK, map[string]any{"status": 400, "result": "NO MODEL CONFIGURED", "winner": ""})
 				return
 			}
-			keys, keyErr := loadKeys(req.Provider)
 			if keyErr != nil {
 				writeJSON(w, http.StatusOK, map[string]any{"status": 500, "result": "STATE UNAVAILABLE", "winner": ""})
 				return
@@ -829,8 +905,7 @@ func NewDashboardHandler() http.Handler {
 			// itself (400/404/422/429/5xx) ends it: another key would not change it.
 			// A 429 is quota, not the credential: back off once, audit it, and
 			// retry the same key before giving up.
-			view, err := providerView()
-			if err != nil {
+			if viewErr != nil {
 				writeJSON(w, http.StatusOK, map[string]any{"status": 0, "result": keyTestResult(0), "winner": ""})
 				return
 			}

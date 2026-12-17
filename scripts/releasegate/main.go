@@ -322,15 +322,16 @@ var evidenceAnchors = map[string][]string{
 }
 
 var (
-	recordedTests     = regexp.MustCompile(`(?m)^app test functions: ([0-9]+)$`)
-	recordedDigest    = regexp.MustCompile(`(?m)^lrecon digest: ([0-9a-f]{64})$`)
-	skipStage5        = regexp.MustCompile(`(?m)^SKIP 5/10: `)
-	recordedClaim     = regexp.MustCompile(`(?m)^K([0-9]+)[ \t]+done[ \t]+([0-9]\.[0-9]{4})$`)
-	recordedClaimLine = regexp.MustCompile(`^K[0-9]+[ \t]`)
-	recordedClaimText = regexp.MustCompile(`^CLAIMTEXT ([0-9a-f]{64}) closed ([0-9]+)/([0-9]+)$`)
-	recordedVerdict   = regexp.MustCompile(`(?m)^VERDICT COMPLETE ([0-9]+)/([0-9]+)$`)
-	recordedAggregate = regexp.MustCompile(`(?m)^AGGREGATE .* open ([0-9]+)$`)
-	recordedOK        = regexp.MustCompile(`(?m)^ok\s+\S+\s+\S+$`)
+	recordedTests        = regexp.MustCompile(`(?m)^app test functions: ([0-9]+)$`)
+	recordedDigest       = regexp.MustCompile(`(?m)^lrecon digest: ([0-9a-f]{64})$`)
+	skipStage5           = regexp.MustCompile(`(?m)^SKIP 5/10: `)
+	recordedClaim        = regexp.MustCompile(`(?m)^K([0-9]+)[ \t]+done[ \t]+([0-9]\.[0-9]{4})$`)
+	recordedClaimLine    = regexp.MustCompile(`^K[0-9]+[ \t]`)
+	recordedClaimText    = regexp.MustCompile(`^CLAIMTEXT ([0-9a-f]{64}) closed ([0-9]+)/([0-9]+)$`)
+	recordedVerdict      = regexp.MustCompile(`(?m)^VERDICT COMPLETE ([0-9]+)/([0-9]+)$`)
+	recordedAggregate    = regexp.MustCompile(`(?m)^AGGREGATE .* open ([0-9]+)$`)
+	recordedEvidencePins = regexp.MustCompile(`(?m)^evidence pins: OK \(([0-9]+) claims, fingerprint ([0-9a-f]{64})\)$`)
+	recordedOK           = regexp.MustCompile(`(?m)^ok\s+\S+\s+\S+$`)
 )
 
 // transcriptVerdict checks the lines verify.sh prints about itself: the last
@@ -371,6 +372,7 @@ func freshEvidence(root, rel, body string) error {
 	}{
 		{"app test functions:", recordedTests},
 		{"lrecon digest:", recordedDigest},
+		{"evidence pins:", recordedEvidencePins},
 	} {
 		found := 0
 		for _, text := range strings.Split(body, "\n") {
@@ -393,6 +395,22 @@ func freshEvidence(root, rel, body string) error {
 		}
 		if m[1] != strconv.Itoa(live) {
 			return fmt.Errorf("evidence stale: %s records %s app test functions, tree has %d", rel, m[1], live)
+		}
+	}
+	if m := recordedEvidencePins.FindStringSubmatch(body); m != nil {
+		claimIDs, err := finalgateClaimIDs(root)
+		if err != nil {
+			return fmt.Errorf("evidence %s: cannot read claim ids: %w", rel, err)
+		}
+		if m[1] != strconv.Itoa(len(claimIDs)) {
+			return fmt.Errorf("evidence stale: %s pins %s claims, final gate has %d", rel, m[1], len(claimIDs))
+		}
+		fp, err := claimTextFingerprint(root)
+		if err != nil {
+			return fmt.Errorf("evidence %s: cannot fingerprint claim text: %w", rel, err)
+		}
+		if m[2] != fp {
+			return fmt.Errorf("evidence stale: %s pins claim fingerprint %s, current claim text hashes to %s", rel, m[2], fp)
 		}
 	}
 	if m := recordedDigest.FindStringSubmatch(body); m != nil {

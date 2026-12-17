@@ -1541,4 +1541,67 @@ func TestWriteGuardDoubleQuoteBackslash(t *testing.T) {
 	if len(gotEscaped) != 1 || gotEscaped[0] != `/tmp/a"b` {
 		t.Errorf("redirectTargets escaped quote = %v, want [/tmp/a\"b]", gotEscaped)
 	}
+	t.Run("sqlite write commands fail closed", checkWriteGuardSQLiteWriteCommandsFailClosed)
+	t.Run("unquoted glob and tilde user fail closed", checkWriteGuardUnquotedGlobAndTildeUserFailClosed)
+}
+
+func checkWriteGuardSQLiteWriteCommandsFailClosed(t *testing.T) {
+	runArgs := func(cmd string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	cases := []string{
+		`sqlite3 :memory: ".output /tmp/pwn" "select 1"`,
+		`sqlite3 :memory: ".once /tmp/pwn" "select 1"`,
+		`sqlite3 :memory: ".save /tmp/pwn"`,
+		`sqlite3 :memory: ".shell touch /tmp/pwn"`,
+		`sqlite3 :memory: "VACUUM INTO '/tmp/pwn'"`,
+		`sqlite3 :memory: "ATTACH DATABASE '/tmp/pwn' AS x"`,
+		`sqlite3 -cmd ".output /tmp/pwn" :memory: "select 1"`,
+	}
+	for _, cmd := range cases {
+		g := newWriteGuard()
+		if reason, blocked := g.check("run_command", runArgs(cmd)); !blocked {
+			t.Fatalf("%q allowed unchecked: reason=%q", cmd, reason)
+		}
+	}
+	g := newWriteGuard()
+	if reason, blocked := g.check("run_command", runArgs(`sqlite3 :memory: "select 1"`)); blocked {
+		t.Fatalf("read-only in-memory sqlite3 blocked: %q", reason)
+	}
+}
+
+func checkWriteGuardUnquotedGlobAndTildeUserFailClosed(t *testing.T) {
+	readArgs := func(path string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"path": path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	runArgs := func(cmd string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for _, c := range []struct{ read, cmd string }{
+		{"/tmp/*", "tee /tmp/*"},
+		{"/tmp/file?", "tee /tmp/file?"},
+		{"/tmp/[ab]", "tee /tmp/[ab]"},
+		{"~root/x", "tee ~root/x"},
+	} {
+		g := newWriteGuard()
+		g.check("read_file", readArgs(c.read))
+		if reason, blocked := g.check("run_command", runArgs(c.cmd)); !blocked {
+			t.Fatalf("read %q + %q allowed unchecked: reason=%q", c.read, c.cmd, reason)
+		}
+	}
+	if p := rawPath("~root/x"); p != "" {
+		t.Fatalf("~user path licensed as %q", p)
+	}
 }

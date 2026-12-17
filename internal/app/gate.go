@@ -486,7 +486,7 @@ func askSOQ(state string, q soQuestion) soDecision {
 	routerAudit("gate", "reason", "so-attempt", "count", fmt.Sprintf("%d", n))
 	// Typed parser rejections are dropped answers, not SO health failures;
 	// transport errors and timeouts still open the breaker.
-	shapeOK := d.Choice != "" || d.Reason == "so-degraded" || d.Reason == "invalid-response" || d.Reason == "invalid_probabilities"
+	shapeOK := d.AnswerType == "noul" || d.Choice != "" || d.Reason == "so-degraded" || d.Reason == "invalid-response" || d.Reason == "invalid_probabilities"
 	routerRecord("systemone", shapeOK && !d.TimedOut, time.Since(start))
 	return d
 }
@@ -837,12 +837,18 @@ func soAskCandidate(ctx context.Context, cand soCandidate, state string, q soQue
 	d := soDecision{Choice: a.Choice, Conf: a.Confidence, AnswerType: a.Type,
 		Score: a.Score, Probabilities: a.Probabilities,
 		LatencyMS: time.Since(start).Milliseconds(), ResponseID: "none"}
-	d.Trace = rankingTrace(d, "")
-	if a.Noul {
+	if d.AnswerType == "noul" || a.Noul {
 		d.AnswerType = "noul" // explicit abstain, typed for FA11
+		d.Choice = ""
+		d.Conf = 0
+		d.Score = 0
+		d.Probabilities = nil
+		d.Margin, d.MarginKnown = 0, false
+		d.Trace = rankingTrace(d, "")
 		outcome, usable = "ok", true
 		return d, true
 	}
+	d.Trace = rankingTrace(d, "")
 	if len(a.Probabilities) >= 2 {
 		d.Margin, d.MarginKnown = answerMargin(a.Probabilities)
 	}
@@ -926,6 +932,12 @@ func validSOAnswer(a soAnswer, q soQuestion) (soAnswer, string, bool) {
 	a.Type = at
 	a.Choice = strings.ToLower(strings.TrimSpace(a.Choice))
 	if at == "noul" || a.Noul {
+		a.Type = "noul"
+		a.Choice = ""
+		a.Confidence = 0
+		a.Noul = true
+		a.Score = 0
+		a.Probabilities = nil
 		return a, "", true
 	}
 	if a.Choice == "" {

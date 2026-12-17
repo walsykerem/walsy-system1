@@ -23,7 +23,7 @@ ascii clean: 200 files
 == 7/10 subpackage vet ==
 == 8/10 decision_items checksum ==
 internal/app/decision_items.json: OK
-evidence pins: OK (24 claims, fingerprint f7e25ad991947fded6b20fc6e0bb548efc56871fa02e56fc04c110993623544a)
+evidence pins: OK (24 claims, fingerprint 62b3d48d5ba6099ecf9e242df286c9b913abc859c719db63e251f57b0ec856aa)
 == 9/10 release gate ==
 SKIP 9/10: set WALSY_VERIFY_RELEASE=1 with RELEASE_APPROVAL and a config m1_approval_owner (compiled default endpoint also needs EVREN_API_KEY; validated override is keyless; M1 approval is pending)
 == 10/10 verdict ==

@@ -389,7 +389,7 @@ func toolsDecideWithBridge(item, state, phase string, strict bool, bridge *decis
 	if d.TimedOut {
 		return toolsError("model timeout")
 	}
-	if d.Choice == "" {
+	if d.AnswerType == "noul" || d.Choice == "" {
 		if d.Reason == "no-applicable-question" {
 			return toolsError("question inapplicable: missing required state fields")
 		}
