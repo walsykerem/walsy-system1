@@ -125,6 +125,19 @@ func providerExists(view providersResponse, name string) bool {
 	return false
 }
 
+func registryProviderExists(name string) (bool, error) {
+	list, err := loadRegistry()
+	if err != nil {
+		return false, err
+	}
+	for _, p := range list {
+		if p.Name == name {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func providerBase(view providersResponse, name string) string {
 	for _, p := range view.Providers {
 		if p.Name == name {
@@ -163,7 +176,11 @@ func saveCustomProvider(name, base, keyEnv string) error {
 	default:
 		return fmt.Errorf("base rejected: %s", baseRejectReason(base))
 	}
-	return withStateFileNamedLock("providers.txt", func() error {
+	keyPath, err := keyFilePath(name)
+	if err != nil {
+		return err
+	}
+	return withStateFileLocks([]string{"providers.txt", keyLockName(keyPath)}, func() error {
 		path, err := registryPath()
 		if err != nil {
 			return err
@@ -196,7 +213,7 @@ func saveCustomProvider(name, base, keyEnv string) error {
 		// provider must not carry it to a new host, so drop it first: a failed
 		// registry write then costs a re-paste, never a leak.
 		if prevBase != base {
-			if err := dropKeyForBaseChange(name); err != nil {
+			if err := dropKeyForBaseChangeLocked(name, keyPath); err != nil {
 				return err
 			}
 		}
@@ -219,12 +236,12 @@ func saveCustomProvider(name, base, keyEnv string) error {
 	})
 }
 
-func dropKeyForBaseChange(name string) error {
+func dropKeyForBaseChangeLocked(name, keyPath string) error {
 	count, err := keyCountErr(name)
 	if err != nil || count == 0 {
 		return err
 	}
-	if err := saveKey(name, ""); err != nil {
+	if err := saveKeyLocked(keyPath, ""); err != nil {
 		return err
 	}
 	routerAudit("provider", "provider", name, "reason", "base-changed", "outcome", "key-dropped")
@@ -294,25 +311,31 @@ func uiProviderEndpointReset(w http.ResponseWriter, r *http.Request) {
 		uiGo(w, r, target, "NO DEFAULT ENDPOINT TO RESET")
 		return
 	}
-	list, err := loadRegistry()
+	keyPath, err := keyFilePath(name)
 	if err != nil {
 		uiGo(w, r, target, "ENDPOINT RESET FAILED")
 		return
 	}
-	currentBase := ""
-	for _, p := range list {
-		if p.Name == name {
-			currentBase = p.Base
-			break
+	err = withStateFileLocks([]string{"providers.txt", keyLockName(keyPath)}, func() error {
+		list, loadErr := loadRegistry()
+		if loadErr != nil {
+			return loadErr
 		}
-	}
-	if currentBase != "" && currentBase != defaultBase {
-		if err := dropKeyForBaseChange(name); err != nil {
-			uiGo(w, r, target, "ENDPOINT RESET FAILED")
-			return
+		currentBase := ""
+		for _, p := range list {
+			if p.Name == name {
+				currentBase = p.Base
+				break
+			}
 		}
-	}
-	if err := removeRegistryEntry(name); err != nil {
+		if currentBase != "" && currentBase != defaultBase {
+			if err := dropKeyForBaseChangeLocked(name, keyPath); err != nil {
+				return err
+			}
+		}
+		return removeRegistryEntryLocked(name)
+	})
+	if err != nil {
 		uiGo(w, r, target, "ENDPOINT RESET FAILED")
 		return
 	}
@@ -456,17 +479,21 @@ var (
 	errInvalidProvider  = errors.New("invalid provider")
 	errInvalidField     = errors.New("invalid field")
 	errInvalidModel     = errors.New("invalid model")
+	errInvalidStep      = errors.New("invalid step")
 	errStateWriteFailed = errors.New("state write failed")
 )
 
 // applyProviderSheet is the single trust boundary for both JSON and form saves.
 // preserveModels=true keeps the stored model list (form posts only edit the key).
 func applyProviderSheet(req sheetProviderRequest, preserveModels bool) error {
-	view, err := providerView()
+	if req.Name == "" || isDemoName(req.Name) {
+		return errInvalidProvider
+	}
+	exists, err := registryProviderExists(req.Name)
 	if err != nil {
 		return errStateUnavailable
 	}
-	if req.Name == "" || isDemoName(req.Name) || !providerExists(view, req.Name) {
+	if !exists {
 		return errInvalidProvider
 	}
 	// An empty key field means "keep", so only a non-empty one is validated.
@@ -494,18 +521,22 @@ func applyProviderSheet(req sheetProviderRequest, preserveModels bool) error {
 	if err != nil {
 		return errStateUnavailable
 	}
-	locks := make([]string, 0, 3)
+	locks := make([]string, 0, 4)
+	locks = append(locks, "providers.txt")
 	if keyAction {
-		locks = append(locks, "key-"+filepath.Base(keyPath))
+		locks = append(locks, keyLockName(keyPath))
 	}
 	if needModels {
 		locks = append(locks, "combo.txt", "models.txt")
 	}
-	if keyAction {
-		keyListMu.Lock()
-		defer keyListMu.Unlock()
-	}
 	return withStateFileLocks(locks, func() error {
+		exists, err := registryProviderExists(req.Name)
+		if err != nil {
+			return errStateUnavailable
+		}
+		if !exists {
+			return errInvalidProvider
+		}
 		var keys []string
 		if keyAction {
 			var loadErr error
@@ -642,21 +673,29 @@ func handleComboSave(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, "too many steps")
 		return
 	}
-	view, err := providerView()
-	if err != nil {
+	err := withStateFileLocks([]string{"combo.txt", "providers.txt"}, func() error {
+		view, err := providerView()
+		if err != nil {
+			return errStateUnavailable
+		}
+		steps := make([]stateStep, 0, len(*req.Steps))
+		for _, s := range *req.Steps {
+			if s.Provider == "" || isDemoName(s.Provider) || !providerExists(view, s.Provider) ||
+				(s.Model != "" && !validModel(s.Model)) {
+				return errInvalidStep
+			}
+			steps = append(steps, stateStep{Provider: s.Provider, Model: s.Model, Weight: s.Weight})
+		}
+		return writeComboLocked(steps)
+	})
+	switch {
+	case errors.Is(err, errStateUnavailable):
 		writeAPIError(w, "state unavailable")
 		return
-	}
-	steps := make([]stateStep, 0, len(*req.Steps))
-	for _, s := range *req.Steps {
-		if s.Provider == "" || isDemoName(s.Provider) || !providerExists(view, s.Provider) ||
-			(s.Model != "" && !validModel(s.Model)) {
-			writeAPIError(w, "invalid step")
-			return
-		}
-		steps = append(steps, stateStep{Provider: s.Provider, Model: s.Model, Weight: s.Weight})
-	}
-	if err := saveCombo(steps); err != nil {
+	case errors.Is(err, errInvalidStep):
+		writeAPIError(w, "invalid step")
+		return
+	case err != nil:
 		writeAPIError(w, "state write failed")
 		return
 	}

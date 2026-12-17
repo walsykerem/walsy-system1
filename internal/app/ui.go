@@ -356,6 +356,19 @@ func providerSheetPage(r *http.Request) (uiPage, bool) {
 	}, true
 }
 
+func withProviderKeyLock(name string, fn func(keyPath string) error) error {
+	keyPath, err := keyFilePath(name)
+	if err != nil {
+		return err
+	}
+	return withStateFileLocks([]string{"providers.txt", keyLockName(keyPath)}, func() error {
+		if view, err := providerView(); err != nil || !providerExists(view, name) {
+			return uiChoice("INVALID PROVIDER")
+		}
+		return fn(keyPath)
+	})
+}
+
 func uiProviderKey(w http.ResponseWriter, r *http.Request) {
 	form, ok := uiForm(w, r)
 	if !ok {
@@ -383,7 +396,13 @@ func uiProviderKey(w http.ResponseWriter, r *http.Request) {
 	}
 	switch action {
 	case "add":
-		err := addKey(name, form.Get("key"))
+		key := form.Get("key")
+		err := withProviderKeyLock(name, func(string) error { return addKeyLocked(name, key) })
+		var choice uiChoice
+		if errors.As(err, &choice) {
+			uiGo(w, r, target, string(choice))
+			return
+		}
 		switch {
 		case errors.Is(err, errKeyDuplicate):
 			uiGo(w, r, target, "KEY ALREADY SAVED")
@@ -421,7 +440,12 @@ func uiProviderKey(w http.ResponseWriter, r *http.Request) {
 			uiGo(w, r, target, "INVALID KEY")
 			return
 		}
-		removeErr := removeKeyAt(name, index-1)
+		removeErr := withProviderKeyLock(name, func(string) error { return removeKeyAtLocked(name, index-1) })
+		var choice uiChoice
+		if errors.As(removeErr, &choice) {
+			uiGo(w, r, target, string(choice))
+			return
+		}
 		// A storage failure is not a bad index: only "invalid key index" is the
 		// operator's mistake. Anything else gets the same load-probe the add
 		// branch uses, so a failed write never reads as "INVALID KEY".
@@ -439,7 +463,12 @@ func uiProviderKey(w http.ResponseWriter, r *http.Request) {
 		}
 		uiGo(w, r, target, "KEY REMOVED")
 	case "clear":
-		err := saveKey(name, "")
+		err := withProviderKeyLock(name, func(keyPath string) error { return saveKeyLocked(keyPath, "") })
+		var choice uiChoice
+		if errors.As(err, &choice) {
+			uiGo(w, r, target, string(choice))
+			return
+		}
 		if err != nil {
 			uiGo(w, r, target, "STATE WRITE FAILED")
 			return
@@ -484,9 +513,7 @@ func uiProviderRemove(w http.ResponseWriter, r *http.Request) {
 	}
 	comboPath := filepath.Join(dir, "combo.txt")
 	modelsPath := filepath.Join(dir, "models.txt")
-	keyListMu.Lock()
-	defer keyListMu.Unlock()
-	err = withStateFileLocks([]string{"combo.txt", "models.txt", "providers.txt", "key-" + filepath.Base(keyPath)}, func() error {
+	err = withStateFileLocks([]string{"combo.txt", "models.txt", "providers.txt", keyLockName(keyPath)}, func() error {
 		all, err := loadModels()
 		if err != nil {
 			return uiChoice("STATE UNAVAILABLE")
@@ -581,7 +608,10 @@ func uiProviderModel(w http.ResponseWriter, r *http.Request) {
 	var err error
 	if action == "remove" {
 		msg = "MODEL REMOVED"
-		err = withStateFileLocks([]string{"combo.txt", "models.txt"}, func() error {
+		err = withStateFileLocks([]string{"combo.txt", "models.txt", "providers.txt"}, func() error {
+			if view, err := providerView(); err != nil || !providerExists(view, name) {
+				return uiChoice("INVALID PROVIDER")
+			}
 			all, loadErr := loadModels()
 			if loadErr != nil {
 				return fmt.Errorf("%w: %v", errStateLoad, loadErr)
@@ -611,7 +641,14 @@ func uiProviderModel(w http.ResponseWriter, r *http.Request) {
 			return writeModelsLocked(all)
 		})
 	} else {
-		err = updateModels(func(all map[string][]string) error {
+		err = withStateFileLocks([]string{"models.txt", "providers.txt"}, func() error {
+			if view, err := providerView(); err != nil || !providerExists(view, name) {
+				return uiChoice("INVALID PROVIDER")
+			}
+			all, loadErr := loadModels()
+			if loadErr != nil {
+				return fmt.Errorf("%w: %v", errStateLoad, loadErr)
+			}
 			list := all[name]
 			for _, m := range list {
 				if m == model {
@@ -622,7 +659,7 @@ func uiProviderModel(w http.ResponseWriter, r *http.Request) {
 				return uiChoice("MODELS FULL")
 			}
 			all[name] = append(list, model)
-			return nil
+			return writeModelsLocked(all)
 		})
 	}
 	var choice uiChoice
@@ -717,36 +754,38 @@ func uiComboAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	provider, model := form.Get("provider"), strings.TrimSpace(form.Get("model"))
-	view, err := providerView()
-	models, err2 := loadModels()
-	if err != nil || err2 != nil || isDemoName(provider) || !providerExists(view, provider) || !validModel(model) {
-		uiGo(w, r, target, "INVALID FIELD")
-		return
-	}
-	ok = false
-	for _, m := range models[provider] {
-		if m == model {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		uiGo(w, r, target, "INVALID FIELD")
-		return
-	}
 	step := stateStep{Provider: provider, Model: model}
-	err = updateCombo(func(steps []stateStep) ([]stateStep, error) {
+	err := withStateFileLocks([]string{"combo.txt", "models.txt", "providers.txt"}, func() error {
+		view, viewErr := providerView()
+		models, modelsErr := loadModels()
+		if viewErr != nil || modelsErr != nil || isDemoName(provider) || !providerExists(view, provider) || !validModel(model) {
+			return uiChoice("INVALID FIELD")
+		}
+		ok = false
+		for _, m := range models[provider] {
+			if m == model {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return uiChoice("INVALID FIELD")
+		}
+		steps, loadErr := loadCombo()
+		if loadErr != nil {
+			return fmt.Errorf("%w: %v", errStateLoad, loadErr)
+		}
 		// Identity is the provider/model pair; Weight is only a priority hint, so
 		// a weighted stored step must still block a duplicate add.
 		for _, s := range steps {
 			if s.Provider == step.Provider && s.Model == step.Model {
-				return nil, uiChoice("MODEL ALREADY IN COMBO")
+				return uiChoice("MODEL ALREADY IN COMBO")
 			}
 		}
 		if len(steps) >= maxComboSteps {
-			return nil, uiChoice("COMBO FULL")
+			return uiChoice("COMBO FULL")
 		}
-		return append(steps, step), nil
+		return writeComboLocked(append(steps, step))
 	})
 	var choice uiChoice
 	if errors.As(err, &choice) {

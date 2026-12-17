@@ -543,10 +543,6 @@ func writeComboLocked(steps []stateStep) error {
 	return writeStateFile(filepath.Join(dir, "combo.txt"), []byte(b.String()))
 }
 
-// keyListMu serializes read-modify-write key edits; writeStateFile only makes
-// each individual write atomic.
-var keyListMu sync.Mutex
-
 func keyFilePath(name string) (string, error) {
 	dir, err := stateDir()
 	if err != nil {
@@ -556,31 +552,38 @@ func keyFilePath(name string) (string, error) {
 	return filepath.Join(dir, "keys", hex.EncodeToString(sum[:8])), nil
 }
 
+func keyLockName(path string) string {
+	return "key-" + filepath.Base(path)
+}
+
 func withKeyWriteLock(name string, fn func(path string) error) error {
 	path, err := keyFilePath(name)
 	if err != nil {
 		return err
 	}
-	return withStateFileNamedLock("key-"+filepath.Base(path), func() error {
+	return withStateFileNamedLock(keyLockName(path), func() error {
 		return fn(path)
 	})
 }
 
-func saveKey(name, key string) error {
-	keyListMu.Lock()
-	defer keyListMu.Unlock()
+func saveKeyLocked(path, key string) error {
 	if key != "" && !validKey(key) {
 		return fmt.Errorf("invalid key")
 	}
-	return withKeyWriteLock(name, func(path string) error {
-		if key == "" {
-			if err := removeStateFile(path); err != nil {
-				return fmt.Errorf("key remove failed")
-			}
-			return nil
+	if key == "" {
+		if err := removeStateFile(path); err != nil {
+			return fmt.Errorf("key remove failed")
 		}
-		return writeStateFile(path, []byte(key))
-	})
+		return nil
+	}
+	return writeStateFile(path, []byte(key))
+}
+
+func saveKey(name, key string) error {
+	if key != "" && !validKey(key) {
+		return fmt.Errorf("invalid key")
+	}
+	return withKeyWriteLock(name, func(path string) error { return saveKeyLocked(path, key) })
 }
 
 // loadKeys reads stored keys without ever returning them to callers that log
@@ -637,43 +640,46 @@ var (
 	errKeyLimit     = errors.New("key limit reached")
 )
 
-func addKey(name, key string) error {
-	keyListMu.Lock()
-	defer keyListMu.Unlock()
+func addKeyLocked(name, key string) error {
 	if key == "" || !validKey(key) {
 		return fmt.Errorf("invalid key")
 	}
-	return withKeyWriteLock(name, func(string) error {
-		keys, err := loadKeys(name)
-		if err != nil {
-			return err
+	keys, err := loadKeys(name)
+	if err != nil {
+		return err
+	}
+	for _, existing := range keys {
+		if existing == key {
+			return errKeyDuplicate
 		}
-		for _, existing := range keys {
-			if existing == key {
-				return errKeyDuplicate
-			}
-		}
-		if len(keys) >= maxKeysPerProvider {
-			return errKeyLimit
-		}
-		return writeKeyList(name, append(keys, key))
-	})
+	}
+	if len(keys) >= maxKeysPerProvider {
+		return errKeyLimit
+	}
+	return writeKeyList(name, append(keys, key))
+}
+
+func addKey(name, key string) error {
+	if key == "" || !validKey(key) {
+		return fmt.Errorf("invalid key")
+	}
+	return withKeyWriteLock(name, func(string) error { return addKeyLocked(name, key) })
+}
+
+func removeKeyAtLocked(name string, index int) error {
+	keys, err := loadKeys(name)
+	if err != nil {
+		return err
+	}
+	if index < 0 || index >= len(keys) {
+		return fmt.Errorf("invalid key index")
+	}
+	keys = append(keys[:index], keys[index+1:]...)
+	return writeKeyList(name, keys)
 }
 
 func removeKeyAt(name string, index int) error {
-	keyListMu.Lock()
-	defer keyListMu.Unlock()
-	return withKeyWriteLock(name, func(string) error {
-		keys, err := loadKeys(name)
-		if err != nil {
-			return err
-		}
-		if index < 0 || index >= len(keys) {
-			return fmt.Errorf("invalid key index")
-		}
-		keys = append(keys[:index], keys[index+1:]...)
-		return writeKeyList(name, keys)
-	})
+	return withKeyWriteLock(name, func(string) error { return removeKeyAtLocked(name, index) })
 }
 
 func writeKeyList(name string, keys []string) error {

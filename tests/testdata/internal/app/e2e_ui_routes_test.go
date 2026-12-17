@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -430,6 +431,150 @@ func TestUirKeyAddCannotResurrectRemovedProvider(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(uirStateDir(t, home), "keys", keyFileName(name, t))); !os.IsNotExist(err) {
 		t.Fatalf("orphan key survived provider removal: %v", err)
+	}
+}
+
+func TestUirKeyAddRechecksProviderUnderRegistryLock(t *testing.T) {
+	h, home := uirHandler(t)
+	up := uirLoopback(t, http.StatusOK)
+	const name = "UIR-KEY-REGISTRY-RACE"
+	uirRedirect(t, uirForm(t, h, "/ui/providers", addProviderForm(name, up.URL, "K")), "PROVIDER SAVED")
+
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	early := false
+	err := withStateFileNamedLock("providers.txt", func() error {
+		go func() {
+			defer close(done)
+			req := dashRequest(http.MethodPost, "/ui/providers/keys", strings.NewReader(url.Values{"name": {name}, "action": {"add"}, "key": {"late-key"}}.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			uiProviderKey(rec, req)
+		}()
+		select {
+		case <-done:
+			early = true
+		case <-time.After(100 * time.Millisecond):
+		}
+		return removeRegistryEntryLocked(name)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("key add did not finish after releasing providers.txt")
+	}
+	if early {
+		t.Fatal("key add bypassed providers.txt registry lock")
+	}
+	if got := uirMsg(t, rec); got != "INVALID PROVIDER" {
+		t.Fatalf("add after concurrent removal = %q, want INVALID PROVIDER", got)
+	}
+	if _, err := os.Stat(filepath.Join(uirStateDir(t, home), "keys", keyFileName(name, t))); !os.IsNotExist(err) {
+		t.Fatalf("orphan key survived concurrent provider removal: %v", err)
+	}
+}
+
+func TestProviderSheetRechecksProviderUnderRegistryLock(t *testing.T) {
+	h, _ := uirHandler(t)
+	up := uirLoopback(t, http.StatusOK)
+	const name = "UIR-SHEET-REGISTRY-RACE"
+	uirRedirect(t, uirForm(t, h, "/ui/providers", addProviderForm(name, up.URL, "K")), "PROVIDER SAVED")
+
+	done := make(chan error, 1)
+	early := false
+	err := withStateFileNamedLock("providers.txt", func() error {
+		go func() {
+			done <- applyProviderSheet(sheetProviderRequest{Name: name, Models: []string{"m1"}}, false)
+		}()
+		select {
+		case <-done:
+			early = true
+		case <-time.After(100 * time.Millisecond):
+		}
+		return removeRegistryEntryLocked(name)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sheetErr error
+	select {
+	case sheetErr = <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("provider sheet save did not finish after releasing providers.txt")
+	}
+	if early {
+		t.Fatal("provider sheet save bypassed providers.txt registry lock")
+	}
+	if !errors.Is(sheetErr, errInvalidProvider) {
+		t.Fatalf("sheet save after concurrent removal = %v, want invalid provider", sheetErr)
+	}
+	models, err := loadModels()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models[name]) != 0 {
+		t.Fatalf("orphan models survived concurrent provider removal: %v", models[name])
+	}
+}
+
+func TestProviderSaveAndRemoveDoNotInvertLocks(t *testing.T) {
+	h, _ := uirHandler(t)
+	up1 := uirLoopback(t, http.StatusOK)
+	up2 := uirLoopback(t, http.StatusOK)
+	const name = "UIR-LOCK-ORDER"
+	uirRedirect(t, uirForm(t, h, "/ui/providers", addProviderForm(name, up1.URL, "K")), "PROVIDER SAVED")
+	uirRedirect(t, uirForm(t, h, "/ui/providers/keys", url.Values{"name": {name}, "action": {"add"}, "key": {"k1"}}), "KEY ADDED")
+
+	keyPath, err := keyFilePath(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked := make(chan struct{})
+	release := make(chan struct{})
+	holdDone := make(chan error, 1)
+	go func() {
+		holdDone <- withStateFileNamedLock(keyLockName(keyPath), func() error {
+			close(locked)
+			<-release
+			return nil
+		})
+	}()
+	<-locked
+
+	saveDone := make(chan error, 1)
+	go func() { saveDone <- saveCustomProvider(name, up2.URL, "K") }()
+	time.Sleep(100 * time.Millisecond)
+
+	removeRec := httptest.NewRecorder()
+	removeDone := make(chan struct{})
+	go func() {
+		defer close(removeDone)
+		req := dashRequest(http.MethodPost, "/ui/providers/remove", strings.NewReader(url.Values{"name": {name}}.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		uiProviderRemove(removeRec, req)
+	}()
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+	if err := <-holdDone; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-saveDone:
+		if err != nil {
+			t.Fatalf("provider save failed: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("provider save deadlocked")
+	}
+	select {
+	case <-removeDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("provider remove deadlocked")
+	}
+	if got := uirMsg(t, removeRec); got != "PROVIDER REMOVED" {
+		t.Fatalf("provider remove = %q, want PROVIDER REMOVED", got)
 	}
 }
 
