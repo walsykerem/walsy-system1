@@ -602,7 +602,10 @@ func verifyReceiptSidecar(digests [][]byte, total int, hasHeader bool) bool {
 	case rec == hex.EncodeToString(prev):
 		return true
 	case len(digests) >= 2 && rec == hex.EncodeToString(digests[len(digests)-2]):
-		return true
+		// Crash window after the line was durable but before the sidecar
+		// advanced. Repair forward now so another failed advance cannot leave
+		// the sidecar two records behind on the next load.
+		return writeReceiptHead(hp, receiptHeadSum(prev)) == nil
 	default:
 		return false
 	}

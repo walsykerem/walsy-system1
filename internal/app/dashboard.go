@@ -595,11 +595,8 @@ func applyProviderSheet(req sheetProviderRequest, preserveModels bool) error {
 			if err != nil {
 				return err
 			}
-			if err := write(); err != nil {
-				return err
-			}
 			applied = append(applied, snap)
-			return nil
+			return write()
 		}
 		comboPath := filepath.Join(dir, "combo.txt")
 		modelsPath := filepath.Join(dir, "models.txt")
@@ -761,34 +758,44 @@ func comboRunSnapshot(req comboRequest) (providersResponse, []stateStep, map[str
 	for _, s := range steps {
 		names = append(names, s.Provider)
 	}
-	return view, steps, snapshotKeysLocked(names), ""
+	keys, err := snapshotKeysLocked(names)
+	if err != nil {
+		return providersResponse{}, nil, nil, "state unavailable"
+	}
+	return view, steps, keys, ""
 }
 
-// snapshotKeysLocked reads the first stored keys while stateMu is held.
-func snapshotKeysLocked(names []string) map[string][]string {
+// snapshotKeysLocked reads the first stored keys while stateMu is held. An
+// unreadable key store fails the run instead of degrading to a keyless probe.
+func snapshotKeysLocked(names []string) (map[string][]string, error) {
 	keys := make(map[string][]string, len(names))
 	for _, name := range names {
 		if _, ok := keys[name]; ok {
 			continue
 		}
-		if ks, err := loadKeys(name); err == nil {
-			keys[name] = ks
+		ks, err := loadKeys(name)
+		if err != nil {
+			return nil, err
 		}
+		keys[name] = ks
 	}
-	return keys
+	return keys, nil
 }
 
 // toComboSteps maps stored steps onto probe steps; separated from the run so
 // ordering can be asserted without a network call.
-func toComboSteps(view providersResponse, steps []stateStep) []ComboStep {
+func toComboSteps(view providersResponse, steps []stateStep) ([]ComboStep, error) {
 	names := make([]string, 0, len(steps))
 	for _, s := range steps {
 		names = append(names, s.Provider)
 	}
 	stateMu.Lock()
-	keys := snapshotKeysLocked(names)
+	keys, err := snapshotKeysLocked(names)
 	stateMu.Unlock()
-	return toComboStepsWithKeys(view, steps, keys)
+	if err != nil {
+		return nil, err
+	}
+	return toComboStepsWithKeys(view, steps, keys), nil
 }
 
 func toComboStepsWithKeys(view providersResponse, steps []stateStep, keys map[string][]string) []ComboStep {
@@ -809,7 +816,7 @@ func toComboStepsWithKeys(view providersResponse, steps []stateStep, keys map[st
 	return runSteps
 }
 
-func runComboSteps(view providersResponse, steps []stateStep) ComboOutcome {
+func runComboSteps(view providersResponse, steps []stateStep) (ComboOutcome, error) {
 	names := make([]string, 0, len(steps))
 	for _, s := range steps {
 		names = append(names, s.Provider)
@@ -818,11 +825,14 @@ func runComboSteps(view providersResponse, steps []stateStep) ComboOutcome {
 	freshView, err := providerView()
 	if err != nil {
 		stateMu.Unlock()
-		return RunCombo(toComboStepsWithKeys(view, steps, nil), 0)
+		return ComboOutcome{}, err
 	}
-	keys := snapshotKeysLocked(names)
+	keys, err := snapshotKeysLocked(names)
 	stateMu.Unlock()
-	return RunCombo(toComboStepsWithKeys(freshView, steps, keys), 0)
+	if err != nil {
+		return ComboOutcome{}, err
+	}
+	return RunCombo(toComboStepsWithKeys(freshView, steps, keys), 0), nil
 }
 
 // soReleaseComplete asks the same SO endpoint the decision hub uses for a

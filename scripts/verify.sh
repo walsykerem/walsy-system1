@@ -90,11 +90,7 @@ else
   rm -f "$RECON"
   got="$(printf '%s\n' "$report" | sed -n 's/^lrecon digest: //p' | head -1)"
   kind="$(printf '%s\n' "$report" | sed -n 's/^lrecon kind: //p' | head -1)"
-  want="$(tr -d ' \n' < walsy-system1.digest.json | sed -n 's/.*"file_sha256":"\([0-9a-f]\{64\}\)".*/\1/p')"
-  if [ -z "$want" ]; then
-    echo "no file_sha256 in walsy-system1.digest.json" >&2
-    exit 1
-  fi
+  want="$(go run ./scripts/recondigest --manifest walsy-system1.digest.json)"
   if [ "$got" != "$want" ]; then
     echo "lrecon digest $got != manifest $want" >&2
     exit 1
@@ -105,11 +101,10 @@ else
 fi
 
 echo "== 6/10 non-ascii scan =="
-scripts_go="$(git ls-files -s scripts | awk '$4 ~ /\.go$/ {print $4}')"
 scripts_go_files=()
-while IFS= read -r line; do
-  [ -n "$line" ] && scripts_go_files+=("$line")
-done <<< "$scripts_go"
+while IFS= read -r -d '' f; do
+  scripts_go_files+=("$f")
+done < <(find -L scripts -type f -name '*.go' -print0)
 files=()
 for f in internal/app/*.go internal/app/web/* cmd/*/*.go "${scripts_go_files[@]}"; do
   [ -e "$f" ] || { echo "scan source missing: $f" >&2; exit 1; }

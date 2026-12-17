@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -73,19 +74,22 @@ func maybeOpenDashboard(ctx context.Context, addr string) {
 		fmt.Fprintln(os.Stderr, "dashboard: auto-open skipped:", err)
 		return
 	}
-	if !claimDashboard(path, addr) {
+	claim, ok := claimDashboard(path, addr)
+	if !ok {
 		return
 	}
+	nonce := claim.Nonce
 	if ctx.Err() != nil {
-		releaseDashboardClaim(path, addr)
+		releaseDashboardClaim(path, addr, nonce)
 		return
 	}
 	if err := openDashboardURL(u); err != nil {
 		fmt.Fprintln(os.Stderr, "dashboard: auto-open failed:", err)
-		releaseDashboardClaim(path, addr)
+		releaseDashboardClaim(path, addr, nonce)
 		return
 	}
-	go watchDashboardClaim(ctx, path, addr)
+	dashboardClaimNonces.Store(addr, nonce)
+	go watchDashboardClaim(ctx, path, addr, nonce)
 }
 
 const (
@@ -95,7 +99,7 @@ const (
 
 // watchDashboardClaim releases the claim when its own dashboard stops serving.
 // A crashed process never runs this, so stale-claim recovery stays in place.
-func watchDashboardClaim(ctx context.Context, path, addr string) {
+func watchDashboardClaim(ctx context.Context, path, addr, nonce string) {
 	ticker := time.NewTicker(dashboardClaimPollInterval)
 	defer ticker.Stop()
 	seen := false
@@ -103,11 +107,11 @@ func watchDashboardClaim(ctx context.Context, path, addr string) {
 	for {
 		select {
 		case <-ctx.Done():
-			releaseDashboardClaim(path, addr)
+			releaseDashboardClaim(path, addr, nonce)
 			return
 		case <-ticker.C:
 		}
-		if !dashboardClaimMatches(path, addr) {
+		if !dashboardClaimMatches(path, addr, nonce) {
 			return
 		}
 		if dashboardReachable(addr) {
@@ -120,11 +124,13 @@ func watchDashboardClaim(ctx context.Context, path, addr string) {
 		}
 		misses++
 		if misses >= dashboardClaimMissLimit {
-			releaseDashboardClaim(path, addr)
+			releaseDashboardClaim(path, addr, nonce)
 			return
 		}
 	}
 }
+
+var dashboardClaimNonces sync.Map
 
 func releaseDashboardClaimForAddr(addr string) {
 	if addr == "" {
@@ -134,21 +140,26 @@ func releaseDashboardClaimForAddr(addr string) {
 	if err != nil {
 		return
 	}
-	releaseDashboardClaim(path, addr)
+	v, ok := dashboardClaimNonces.LoadAndDelete(addr)
+	if !ok {
+		return
+	}
+	releaseDashboardClaim(path, addr, v.(string))
 }
 
-func dashboardClaimMatches(path, addr string) bool {
+func dashboardClaimMatches(path, addr, nonce string) bool {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return false
 	}
 	var claim dashboardClaim
-	return json.Unmarshal(b, &claim) == nil && claim.PID == os.Getpid() && claim.Addr == addr
+	return json.Unmarshal(b, &claim) == nil && claim.PID == os.Getpid() &&
+		claim.Addr == addr && (nonce == "" || claim.Nonce == nonce)
 }
 
-func releaseDashboardClaim(path, addr string) {
+func releaseDashboardClaim(path, addr, nonce string) {
 	_ = withStateFileLock(path, 2*time.Second, func() error {
-		if !dashboardClaimMatches(path, addr) {
+		if !dashboardClaimMatches(path, addr, nonce) {
 			return nil
 		}
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
@@ -158,15 +169,15 @@ func releaseDashboardClaim(path, addr string) {
 	})
 }
 
-func claimDashboard(path, addr string) bool {
-	_, ok, err := claimOwner(path, dashboardClaim{PID: os.Getpid(), Addr: addr, ClaimedAt: time.Now().Unix()}, func(prev dashboardClaim) bool {
+func claimDashboard(path, addr string) (dashboardClaim, bool) {
+	claim, ok, err := claimOwner(path, dashboardClaim{PID: os.Getpid(), Addr: addr, ClaimedAt: time.Now().Unix()}, func(prev dashboardClaim) bool {
 		return processAlive(prev.PID) && dashboardReachable(prev.Addr)
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "dashboard: auto-open skipped:", err)
-		return false
+		return dashboardClaim{}, false
 	}
-	return ok
+	return claim, ok
 }
 
 func newClaimNonce() string {

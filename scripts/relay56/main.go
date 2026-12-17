@@ -306,8 +306,17 @@ func spawn(ep string) *client {
 		die(err)
 	}
 	cmd := exec.Command(resolveBin(), "cat")
-	cmd.Env = append(os.Environ(),
+	env := make([]string, 0, len(os.Environ())+7)
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if name == "WALSY_SO_ENDPOINTS" || strings.HasPrefix(name, "WALSY_ROUTER_") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	cmd.Env = append(env,
 		"HOME="+home,
+		"USERPROFILE="+home,
 		"WALSY_SO_ENDPOINT="+ep,
 		"EVREN_API_KEY=relay56-test-key",
 		"WALSY_SO_MODE=enforcing",

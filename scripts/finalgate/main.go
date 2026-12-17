@@ -67,7 +67,7 @@ var claims = []claim{
 	{"K16", "Historical live-SO evidence, not a current pass: TestEveryDecisionPointLive (scripts/finalgate/evidence/K16.txt) ran against the real System One endpoint with WALSY_LIVE=1, WALSY_SO_MODE=enforcing, WALSY_ROUTER_LATENCY_THRESHOLD_MS=10000 and no stub, and recorded 6 admitted, 24 refused, 25 low-conf, 0 degraded and 3 local points in that transcript; current runs need WALSY_LIVE=1, a live key and WALSY_SO_MODE=enforcing. The latency breaker threshold was relaxed for this transcript because live RTT exceeds the shipped 200ms default; no SO deadline was raised - soEnforcingTimeout stays 5s at internal/app/gate.go:34. The test asserts routing-branch, item-label and registry-steer contracts for all 55 gated items; it does not claim model answer correctness."},
 	{"K14", "A tool call with no file body is scanned at the argument level instead of skipping the secret check: the live relay refused a run_command carrying a PEM header redirected into /tmp/relay56-e.txt, printing 'PASS args-secret blocked: keep the secret in the environment or a key store and write a reference instead' and then 'PASS args-absent on disk: absent'. The code is argsSecretCheck in internal/app/diff_guard.go, reached from internal/app/decision_bridge.go for every tools/call with no content key, and TestArgsSecretCheck refuses the redirect while passing a plain go test command."},
 	{"K17", "The reason codes the relay can drive at runtime are asserted live and read back from the audit log, not inferred: scripts/relay56/TRANSCRIPT.txt:31-37 holds 'PASS so-no-audit audited reason=so-no', 'PASS so-other-audit audited reason=so-other', 'PASS no-state-audit audited reason=no-state' and 'PASS layer0-static-audit audited reason=layer0-static' inside a 28 PASS 0 FAIL RELAY-OK run, and TestCheckReasonReadsAuditField proves the reason reader fails on a missing code or a missing log. layer0-static reaches the Layer 0 short-circuit because internal/app/decision_bridge.go:426 prepends 'decide: ' only to a state that is neither label-shaped nor a static word, and the dead cache-abstain and negative-verdict refusal paths were deleted. Honest limit: the walsyrea pass read the binary statically (strings and pclntab) and never executed it, so this runtime proof is the relay harness alone."},
-	{"K18", "K18: Write guard licences are keyed by exact canonical path. internal/app/write_guard.go:105 samePath requires lexical and canonicalPath (internal/app/write_guard.go:130) equality; only isReadTool (internal/app/write_guard.go:2872) can add a licence. internal/app/write_guard.go:525 writePathsForTool checks shellWrites (:572), redirectTargetsChecked (:906), commandWriteTargets (:1657) and embeddedWriteTargets (:836). Four tests pin the arms: TestWriteGuardOnlyReadsLicense (internal/app/write_guard_test.go:644), TestWriteGuardPathAliases (internal/app/write_guard_test.go:492), TestWriteGuardDerivedWritesFailClosed (internal/app/write_guard_test.go:1407), TestGrdWriteGuardMatrix (internal/app/e2e_guard_matrix_test.go:105). Verified: go test ./internal/app passed."},
+	{"K18", "K18: Write guard licences are keyed by exact canonical path. internal/app/write_guard.go:105 samePath requires lexical and canonicalPath (internal/app/write_guard.go:130) equality; only isReadTool (internal/app/write_guard.go:2876) can add a licence. internal/app/write_guard.go:525 writePathsForTool checks shellWrites (:572), redirectTargetsChecked (:906), commandWriteTargets (:1657) and embeddedWriteTargets (:836). Four tests pin the arms: TestWriteGuardOnlyReadsLicense (internal/app/write_guard_test.go:644), TestWriteGuardPathAliases (internal/app/write_guard_test.go:492), TestWriteGuardDerivedWritesFailClosed (internal/app/write_guard_test.go:1407), TestGrdWriteGuardMatrix (internal/app/e2e_guard_matrix_test.go:105). Verified: go test ./internal/app passed."},
 	{"K19", "A destructive shell command with no file body is refused at the argument level and read back from the audit log: scripts/relay56/TRANSCRIPT.txt:22-23 holds 'PASS args-destructive blocked: this command deletes or overwrites files wholesale ...' and 'PASS args-destructive audited reason=diff-dangerous-command'. internal/app/diff_guard.go:39 destructiveCommand matches rm -rf / mkfs / dd of= / shred / truncate -s 0 only on a command tool (argsDestructiveCheck, internal/app/diff_guard.go:242; argsGuardCheck, internal/app/diff_guard.go:251), so an ordinary write whose body mentions rm is not refused; flattenArgStrings (internal/app/diff_guard.go:214) joins an array-shaped argv so [\"rm\",\"-rf\",\"/\"] reaches the same scan. TestArgsDestructiveCheck (internal/app/diff_guard_test.go:206) pins those five arms plus the three array-shaped ones: rm -rf, mkfs, dd of=, shred and truncate -s 0. Documented gap G4 is closed."},
 	{"K20", "The retry budget refill is bounded, so looping initialize cannot make the throttle unbounded: internal/app/router_policy.go:161 routerMaxRefills = 8, and routerBudgetReset (internal/app/router_policy.go:168) returns without refilling once budgetRefills reaches it. TestRouterBudgetRefillsAreBounded spends the budget under each of the first 8 refills and asserts the 9th refill is a no-op. Documented gap G2 is closed."},
 	{"K21", "The unix transport caps concurrent served connections: internal/app/transport_unix.go:126 const unixMaxConns = 64 is used as a buffered semaphore, with acquisition at internal/app/transport_unix.go:207-214 and internal/app/transport_unix.go:215-222 so closing the listener also interrupts a saturated queue; a burst of accepted sockets cannot spawn goroutines without bound and shutdown does not park. TestServeUnixConcurrencyCap dials 65 clients against a blocking upstream and asserts only 64 dials run at once and that freeing one slot admits the queued 65th; TestServeUnixCloseWithFullSemaphore closes a saturated listener and requires return within 3s. Documented gap G5 is closed for this limit."},
@@ -194,14 +194,19 @@ func splitCite(tok string) (string, int, int) {
 		return tok, 0, 0
 	}
 	path, span := tok[:i], tok[i+1:]
-	lo, hi := 0, 0
 	if j := strings.Index(span, "-"); j >= 0 {
-		lo, _ = strconv.Atoi(span[:j])
-		hi, _ = strconv.Atoi(span[j+1:])
-	} else {
-		lo, _ = strconv.Atoi(span)
+		lo, err1 := strconv.Atoi(span[:j])
+		hi, err2 := strconv.Atoi(span[j+1:])
+		if (err1 == nil && lo < 1) || (err2 == nil && hi < 1) {
+			return path, -1, -1
+		}
+		return path, lo, hi
 	}
-	return path, lo, hi
+	lo, err := strconv.Atoi(span)
+	if err == nil && lo < 1 {
+		return path, -1, -1
+	}
+	return path, lo, 0
 }
 
 // window reads the cited artifact and returns the bounded evidence a citation
@@ -214,6 +219,9 @@ func window(c citation) (start, end int, text string, err error) {
 		return 0, 0, "", fmt.Errorf("cited path %s does not exist: %w", c.path, err)
 	}
 	lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+	if c.from < 0 {
+		return 0, 0, "", fmt.Errorf("cited %s has a line number below 1", c.path)
+	}
 	if c.from == 0 {
 		return 1, len(lines), string(b), nil
 	}
@@ -247,6 +255,9 @@ func span(c citation) (string, error) {
 	b, err := os.ReadFile(c.path)
 	if err != nil {
 		return "", fmt.Errorf("cited path %s does not exist: %w", c.path, err)
+	}
+	if c.from < 0 {
+		return "", fmt.Errorf("cited %s has a line number below 1", c.path)
 	}
 	if c.from == 0 {
 		return string(b), nil
@@ -314,7 +325,7 @@ func resolve(c claim) error {
 		return fmt.Errorf("no citation: a claim must name a path[:line]")
 	}
 	digestChecked := false
-	if strings.Contains(c.text, "lrecon digest") && strings.Contains(c.text, "walsy-system1.digest.json:1") {
+	if c.id == "K12" || (strings.Contains(c.text, "lrecon digest") && strings.Contains(c.text, "walsy-system1.digest.json:1")) {
 		if err := checkK12Digest(cits); err != nil {
 			return err
 		}

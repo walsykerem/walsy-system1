@@ -649,7 +649,11 @@ func TestComboWeightRoundTrip(t *testing.T) {
 	if err != nil || len(stored) != 2 || stored[1].Weight != 10 {
 		t.Fatalf("weights not persisted: %+v, %v", stored, err)
 	}
-	order := comboOrder(toComboSteps(providersResponse{}, stored))
+	combo, err := toComboSteps(providersResponse{}, stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	order := comboOrder(combo)
 	if len(order) != 2 || order[0] != 1 {
 		t.Fatalf("weights do not order the combo: %v", order)
 	}

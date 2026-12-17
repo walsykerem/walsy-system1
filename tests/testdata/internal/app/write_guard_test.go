@@ -1526,6 +1526,7 @@ func TestWriteGuardDoubleQuoteBackslash(t *testing.T) {
 		{`tee "/tmp/a\"b"`, `/tmp/a"b`},
 		{`tee "/tmp/a\\b"`, `/tmp/a\b`},
 		{"tee \"/tmp/a\\\nb\"", "/tmp/ab"},
+		{"tee /tmp/a\\\nb", "/tmp/ab"},
 	}
 	for _, tc := range words {
 		got := shellWords(tc.cmd)

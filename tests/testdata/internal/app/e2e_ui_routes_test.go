@@ -768,7 +768,10 @@ func TestUirComboMoveBeatsStoredWeight(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		run := toComboSteps(view, steps)
+		run, err := toComboSteps(view, steps)
+		if err != nil {
+			t.Fatal(err)
+		}
 		order := comboOrder(run)
 		out := make([]string, 0, len(order))
 		for _, i := range order {
@@ -1248,6 +1251,11 @@ func TestUirKeySaveFailureIsNotBlamedOnTheKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	uirRedirect(t, uirForm(t, h, "/ui/providers/keys", url.Values{"name": {name}, "action": {"add"}, "key": {"k-good"}}), "STATE UNAVAILABLE")
+	// clear must still delete the unreadable key file.
+	uirRedirect(t, uirForm(t, h, "/ui/providers/keys", url.Values{"name": {name}, "action": {"clear"}}), "KEYS CLEARED")
+	if _, err := os.Stat(filepath.Join(keysDir, keyFileName(name, t))); !os.IsNotExist(err) {
+		t.Fatalf("clear left the unreadable key file: %v", err)
+	}
 }
 
 // cssBlock returns the declaration body of the first rule whose selector list

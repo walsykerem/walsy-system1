@@ -144,8 +144,19 @@ func TestDashboardOpenReleasesClaimAfterShutdown(t *testing.T) {
 	startDashboardWithMCP(ctx, "0")
 	waitForOpenedURLs(t, logPath, 1)
 	addr := mcpDashboardAddr.Load().(string)
-	if !dashboardClaimMatches(path, addr) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claim dashboardClaim
+	if err := json.Unmarshal(b, &claim); err != nil {
+		t.Fatal(err)
+	}
+	if !dashboardClaimMatches(path, addr, claim.Nonce) {
 		t.Fatal("claim file does not match live dashboard owner")
+	}
+	if dashboardClaimMatches(path, addr, claim.Nonce+"x") {
+		t.Fatal("stale nonce matched the live claim")
 	}
 	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0600 {
 		t.Fatalf("claim mode = %v, err = %v", st, err)

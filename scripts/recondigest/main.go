@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"walsy-system1/internal/app"
+	"walsy-system1/scripts/verifykit"
 )
 
 func main() {
@@ -19,8 +20,17 @@ func main() {
 // run returns the process exit status. A report without a digest is an error,
 // never an empty "lrecon digest:" line.
 func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 2 && args[0] == "--manifest" {
+		digest, err := verifykit.ManifestDigest(args[1])
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		fmt.Fprintln(stdout, digest)
+		return 0
+	}
 	if len(args) != 1 {
-		fmt.Fprintln(stderr, "usage: recondigest <report.json>")
+		fmt.Fprintln(stderr, "usage: recondigest <report.json> | --manifest <manifest.json>")
 		return 2
 	}
 	b, err := os.ReadFile(args[0])

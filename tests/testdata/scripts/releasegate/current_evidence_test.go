@@ -54,13 +54,14 @@ func mirrorRepoRoot(t *testing.T, currentBody string) string {
 	for _, rel := range []string{"scripts/finalgate/main.go", "walsy-system1.digest.json", "scripts/finalgate/evidence/K12.txt", "scripts/finalgate/evidence/K15.txt", "scripts/finalgate/evidence/K16.txt"} {
 		copyOne(rel)
 	}
-	names, err := filepath.Glob(filepath.Join(repo, "internal", "app", "*_test.go"))
+	names, err := filepath.Glob(filepath.Join(repo, "internal", "app", "*.go"))
 	if err != nil || len(names) == 0 {
-		t.Fatalf("cannot list app tests: %v", err)
+		t.Fatalf("cannot list app sources: %v", err)
 	}
 	for _, name := range names {
 		copyOne(filepath.ToSlash(strings.TrimPrefix(name, repo+string(os.PathSeparator))))
 	}
+	copyOne("internal/app/decision_items.json")
 	writeCurrentEvidence(t, root, currentBody)
 	return root
 }

@@ -5,6 +5,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -14,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -332,6 +335,7 @@ var (
 	recordedAggregate    = regexp.MustCompile(`(?m)^AGGREGATE .* open ([0-9]+)$`)
 	recordedEvidencePins = regexp.MustCompile(`(?m)^evidence pins: OK \(([0-9]+) claims, fingerprint ([0-9a-f]{64})\)$`)
 	recordedOK           = regexp.MustCompile(`(?m)^ok\s+\S+\s+\S+$`)
+	recordedInputs       = regexp.MustCompile(`(?m)^inputs sha256: ([0-9a-f]{64})$`)
 )
 
 // transcriptVerdict checks the lines verify.sh prints about itself: the last
@@ -373,6 +377,7 @@ func freshEvidence(root, rel, body string) error {
 		{"app test functions:", recordedTests},
 		{"lrecon digest:", recordedDigest},
 		{"evidence pins:", recordedEvidencePins},
+		{"inputs sha256:", recordedInputs},
 	} {
 		found := 0
 		for _, text := range strings.Split(body, "\n") {
@@ -423,7 +428,45 @@ func freshEvidence(root, rel, body string) error {
 			return fmt.Errorf("evidence stale: %s digest %s, manifest %s", rel, m[1], want)
 		}
 	}
+	if rel == "scripts/finalgate/evidence/K15.txt" || rel == "scripts/finalgate/evidence/K16.txt" {
+		m := recordedInputs.FindStringSubmatch(body)
+		if m == nil {
+			return fmt.Errorf("evidence %s lacks inputs sha256 line", rel)
+		}
+		want, err := appInputDigest(root)
+		if err != nil {
+			return fmt.Errorf("evidence %s: cannot hash app inputs: %w", rel, err)
+		}
+		if m[1] != want {
+			return fmt.Errorf("evidence stale: %s inputs sha256 %s, tree has %s", rel, m[1], want)
+		}
+	}
 	return nil
+}
+
+// appInputDigest binds the app test transcripts to the production and test
+// inputs in this checkout. Any source change invalidates them until rerun.
+func appInputDigest(root string) (string, error) {
+	dir := filepath.Join(root, "internal", "app")
+	paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	if err != nil {
+		return "", err
+	}
+	if len(paths) == 0 {
+		return "", errors.New("internal/app has no Go source files")
+	}
+	paths = append(paths, filepath.Join(dir, "decision_items.json"))
+	sort.Strings(paths)
+	h := sha256.New()
+	for _, path := range paths {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(h, "%s\x00%d\x00", filepath.Base(path), len(raw))
+		h.Write(raw)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func countAppTests(dir string) (int, error) {

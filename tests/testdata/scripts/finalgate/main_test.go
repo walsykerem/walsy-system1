@@ -63,6 +63,12 @@ func TestResolveFailsClosed(t *testing.T) {
 	if err := resolve(claim{"K", "see internal/app/decision_bridge.go:99999"}); err == nil {
 		t.Fatal("out-of-range cited line did not fail closed")
 	}
+	if err := resolve(claim{"K", "see internal/app/decision_bridge.go:0"}); err == nil {
+		t.Fatal("zero cited line did not fail closed")
+	}
+	if err := resolve(claim{"K", "see internal/app/decision_bridge.go:0-1"}); err == nil {
+		t.Fatal("zero-start cited range did not fail closed")
+	}
 	// A real file and a real line are not evidence: the window around the cited
 	// line has to name something the claim names. A blank window must fail.
 	dir := t.TempDir()

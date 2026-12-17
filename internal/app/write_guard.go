@@ -251,7 +251,7 @@ func (g *writeGuard) inspect(tool string, args json.RawMessage) guardCheck {
 		seenCommit = func() {
 			g.mu.Lock()
 			defer g.mu.Unlock()
-			g.seen[key] = n
+			g.seen[key]++
 		}
 		if n > guardRepeatLimit {
 			return guardCheck{
@@ -279,10 +279,10 @@ func (g *writeGuard) inspect(tool string, args json.RawMessage) guardCheck {
 		seenCommit = func() {
 			g.mu.Lock()
 			defer g.mu.Unlock()
-			if evict != "" {
+			if _, ok := g.seen[key]; !ok && evict != "" {
 				delete(g.seen, evict)
 			}
-			g.seen[key] = 1
+			g.seen[key]++
 		}
 	}
 	// Judge every path the call names: a rename whose dest was never read must
@@ -2766,6 +2766,10 @@ func shellWords(cmd string) []shellWord {
 		if escaped {
 			b.WriteByte(c)
 			escaped = false
+			continue
+		}
+		if c == '\\' && !single && !double && i+1 < len(cmd) && cmd[i+1] == '\n' {
+			i++
 			continue
 		}
 		if c == '\\' && !single {

@@ -536,7 +536,7 @@ func routeInner(state string, p *pin) routeResult {
 		// A local guard (open breaker, full POST cap, spent budget, unpinned
 		// endpoint) stays a refusal in enforcing: it never masquerades as an
 		// SO outage, and it never becomes a relayed pass.
-		if soMode() == soModeEnforcing && guardReason(d.Reason) {
+		if soMode() == soModeEnforcing && (guardReason(d.Reason) || d.Reason == "malformed_response" || d.Reason == "invalid_probabilities") {
 			r := routeResult{Decision: decDeny, Reason: d.Reason, Covered: true, Abstained: true}
 			r.Steer = withSteer("blocked", SteerText(d.Reason, ""))
 			return withRaw(r)

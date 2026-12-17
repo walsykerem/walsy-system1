@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -367,7 +368,7 @@ func TestGateCheckerAuditFailsOnVanishedName(t *testing.T) {
 	}
 }
 
-func TestVerifyStage6FailsWhenGitListFilesFails(t *testing.T) {
+func TestVerifyStage6ScansWorkingTreeGoFiles(t *testing.T) {
 	root := gate_repo(t)
 	lines := strings.Split(string(gate_scriptBody(t, "verify.sh")), "\n")
 	header := gate_headerLines(lines)
@@ -400,7 +401,7 @@ func TestVerifyStage6FailsWhenGitListFilesFails(t *testing.T) {
 
 	out, errOut, code := gate_exec(t, root, "bash", scriptPath)
 	if code != 0 || !strings.Contains(out, "STAGE6-REACHED") {
-		t.Fatalf("stage 6 with real git: code=%d stdout:\n%s\nstderr:\n%s", code, out, errOut)
+		t.Fatalf("stage 6: code=%d stdout:\n%s\nstderr:\n%s", code, out, errOut)
 	}
 	want := 0
 	for _, pattern := range []string{"internal/app/*.go", "internal/app/web/*", "cmd/*/*.go"} {
@@ -410,17 +411,21 @@ func TestVerifyStage6FailsWhenGitListFilesFails(t *testing.T) {
 		}
 		want += len(matches)
 	}
-	gitCmd := exec.Command("git", "ls-files", "-s", "scripts")
-	gitCmd.Dir = root
-	tracked, err := gitCmd.Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, line := range strings.Split(strings.TrimSpace(string(tracked)), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) == 4 && strings.HasSuffix(fields[3], ".go") {
+	err := filepath.WalkDir(filepath.Join(root, "scripts"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") {
+			return err
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		if info.Mode().IsRegular() {
 			want++
 		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	got := 0
 	for _, line := range strings.Split(out, "\n") {
@@ -445,14 +450,11 @@ func TestVerifyStage6FailsWhenGitListFilesFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, errOut, code = gate_execEnv(t, root, []string{"PATH=" + bin + ":" + filepath.Dir(goBin) + ":/usr/bin:/bin"}, "bash", scriptPath)
-	if code == 0 {
-		t.Fatalf("stage 6 passed with failing git: stdout:\n%s", out)
+	if code != 0 || !strings.Contains(out, "STAGE6-REACHED") {
+		t.Fatalf("stage 6 depended on git: code=%d stdout:\n%s\nstderr:\n%s", code, out, errOut)
 	}
-	if !strings.Contains(errOut, "injected-git-failure") {
-		t.Fatalf("stage 6 did not surface git failure: stderr:\n%s", errOut)
-	}
-	if strings.Contains(out, "STAGE6-REACHED") {
-		t.Fatalf("stage 6 continued after git failure: stdout:\n%s", out)
+	if strings.Contains(errOut, "injected-git-failure") {
+		t.Fatalf("stage 6 invoked git ls-files: stderr:\n%s", errOut)
 	}
 }
 

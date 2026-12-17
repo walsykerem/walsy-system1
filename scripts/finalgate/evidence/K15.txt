@@ -3,3 +3,4 @@
 --- PASS: TestEveryDecisionPointSteers (0.06s)
 PASS
 ok  	walsy-system1/internal/app	0.373s
+inputs sha256: ebfe8860fe98792c63fee05c7e47924249ccbca1e45307d9971239c4029d6dcd

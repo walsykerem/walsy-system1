@@ -126,9 +126,23 @@ func writeEvidence(t *testing.T, root string) {
 		[]byte("package main\n\nvar claims = []claim{\n"+src.String()+"}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	appDir := filepath.Join(root, "internal", "app")
+	if err := os.MkdirAll(appDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appDir, "app.go"), []byte("package app\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appDir, "decision_items.json"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	// Every cited file carries the anchors and the shape checkEvidence
 	// requires, so a fixture is a plausible transcript rather than a stub.
 	digest, err := claimTextFingerprint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputs, err := appInputDigest(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,8 +150,8 @@ func writeEvidence(t *testing.T, root string) {
 		currentRunMarker + "\napp test functions: 0\nlrecon digest: " + fixtureDigest + "\nCLAIMTEXT " + digest + " closed 24/24\n" +
 			transcript.String() + "AGGREGATE 0.9000 mean over 24 claims, min 0.9000, open 0\nVERDICT COMPLETE 24/24\n",
 		"== 1/10 gofmt ==\napp test functions: 0\nlrecon digest: " + fixtureDigest + "\nPASS 10/10\nEXIT=0\n",
-		"=== RUN   TestEveryDecisionPointSteers\n--- PASS: TestEveryDecisionPointSteers (0.12s)\nPASS\nok  \twalsy-system1\t0.513s\n",
-		"=== RUN   TestEveryDecisionPointLive\n--- PASS: TestEveryDecisionPointLive (10.02s)\nPASS\nok  \twalsy-system1\t10.430s\n",
+		"=== RUN   TestEveryDecisionPointSteers\n--- PASS: TestEveryDecisionPointSteers (0.12s)\nPASS\nok  \twalsy-system1\t0.513s\ninputs sha256: " + inputs + "\n",
+		"=== RUN   TestEveryDecisionPointLive\n--- PASS: TestEveryDecisionPointLive (10.02s)\nPASS\nok  \twalsy-system1\t10.430s\ninputs sha256: " + inputs + "\n",
 	}
 	for i, rel := range evidenceFiles {
 		body := bodies[i]
@@ -223,6 +237,42 @@ func TestFinalgateEvidenceFreshness(t *testing.T) {
 				t.Fatalf("checkEvidence(stale %s) = %v, want evidence stale", tc.name, err)
 			}
 		})
+	}
+}
+
+func TestAppEvidenceFreshnessBindsInputs(t *testing.T) {
+	root := t.TempDir()
+	writeEvidence(t, root)
+	rel := filepath.Join(root, filepath.FromSlash("scripts/finalgate/evidence/K15.txt"))
+	raw, err := os.ReadFile(rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(raw)
+	old := "inputs sha256: "
+	i := strings.Index(body, old)
+	if i < 0 {
+		t.Fatalf("fixture lacks %q", old)
+	}
+	stale := body[:i] + "inputs sha256: " + strings.Repeat("b", 64) + "\n"
+	if err := os.WriteFile(rel, []byte(stale), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "evidence stale") {
+		t.Fatalf("checkEvidence(stale app inputs) = %v, want evidence stale", err)
+	}
+	if err := os.WriteFile(rel, []byte(body[:i]), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "lacks inputs sha256") {
+		t.Fatalf("checkEvidence(missing app inputs) = %v, want missing inputs sha256", err)
+	}
+	writeEvidence(t, root)
+	if err := os.WriteFile(filepath.Join(root, "internal", "app", "app.go"), []byte("package app\n// changed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "evidence stale") {
+		t.Fatalf("checkEvidence(changed app source) = %v, want evidence stale", err)
 	}
 }
 
@@ -332,6 +382,25 @@ func TestCheckEvidenceRejectsStaleTranscript(t *testing.T) {
 		root := t.TempDir()
 		writeEvidence(t, root)
 		staleTree(t, root)
+		inputs, err := appInputDigest(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, rel := range []string{"scripts/finalgate/evidence/K15.txt", "scripts/finalgate/evidence/K16.txt"} {
+			path := filepath.Join(root, filepath.FromSlash(rel))
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := string(raw)
+			i := strings.LastIndex(body, "inputs sha256: ")
+			if i < 0 {
+				t.Fatalf("fixture %s lacks inputs sha256 line", rel)
+			}
+			if err := os.WriteFile(path, []byte(body[:i]+"inputs sha256: "+inputs+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
 		setFinalgateAnchors(t, root, "2", fixtureDigest)
 		k12(t, root, k12Body("app test functions: 1\nlrecon digest: "+fixtureDigest+""))
 		if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "evidence stale") {

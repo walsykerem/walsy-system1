@@ -369,6 +369,24 @@ func withProviderKeyLock(name string, fn func(keyPath string) error) error {
 	})
 }
 
+// clear must not depend on reading the key store it is about to delete.
+func withProviderKeyClearLock(name string, fn func(keyPath string) error) error {
+	keyPath, err := keyFilePath(name)
+	if err != nil {
+		return err
+	}
+	return withStateFileLocks([]string{"providers.txt", keyLockName(keyPath)}, func() error {
+		exists, err := registryProviderExists(name)
+		if err != nil {
+			return uiChoice("STATE UNAVAILABLE")
+		}
+		if !exists {
+			return uiChoice("INVALID PROVIDER")
+		}
+		return fn(keyPath)
+	})
+}
+
 func uiProviderKey(w http.ResponseWriter, r *http.Request) {
 	form, ok := uiForm(w, r)
 	if !ok {
@@ -382,15 +400,27 @@ func uiProviderKey(w http.ResponseWriter, r *http.Request) {
 		uiGo(w, r, target, "INVALID PROVIDER")
 		return
 	}
-	if _, loadErr := loadKeys(name); loadErr != nil {
-		uiGo(w, r, target, "STATE UNAVAILABLE")
-		return
+	// clear deletes the file without reading it, so an unreadable key store
+	// must not trap the operator in a state they cannot clear.
+	if action != "clear" {
+		if _, loadErr := loadKeys(name); loadErr != nil {
+			uiGo(w, r, target, "STATE UNAVAILABLE")
+			return
+		}
 	}
 	if action != "test" {
 		stateMu.Lock()
 		defer stateMu.Unlock()
 	}
-	if view, err := providerView(); err != nil || !providerExists(view, name) {
+	if action == "clear" {
+		if exists, err := registryProviderExists(name); err != nil {
+			uiGo(w, r, target, "STATE UNAVAILABLE")
+			return
+		} else if !exists {
+			uiGo(w, r, target, "INVALID PROVIDER")
+			return
+		}
+	} else if view, err := providerView(); err != nil || !providerExists(view, name) {
 		uiGo(w, r, target, "INVALID PROVIDER")
 		return
 	}
@@ -463,7 +493,7 @@ func uiProviderKey(w http.ResponseWriter, r *http.Request) {
 		}
 		uiGo(w, r, target, "KEY REMOVED")
 	case "clear":
-		err := withProviderKeyLock(name, func(keyPath string) error { return saveKeyLocked(keyPath, "") })
+		err := withProviderKeyClearLock(name, func(keyPath string) error { return saveKeyLocked(keyPath, "") })
 		var choice uiChoice
 		if errors.As(err, &choice) {
 			uiGo(w, r, target, string(choice))
@@ -632,13 +662,38 @@ func uiProviderModel(w http.ResponseWriter, r *http.Request) {
 				return uiChoice("STATE WRITE FAILED")
 			}
 			next := pruneComboSteps(steps, name, model)
+			dir, dirErr := stateDir()
+			if dirErr != nil {
+				return uiChoice("STATE UNAVAILABLE")
+			}
+			comboPath := filepath.Join(dir, "combo.txt")
+			modelsPath := filepath.Join(dir, "models.txt")
+			snaps := make([]stateFileSnapshot, 0, 2)
+			rollback := func() {
+				for i := len(snaps) - 1; i >= 0; i-- {
+					_ = snaps[i].restore()
+				}
+			}
+			apply := func(path string, write func() error) error {
+				snap, err := snapshotStateFile(path)
+				if err != nil {
+					return err
+				}
+				snaps = append(snaps, snap)
+				return write()
+			}
 			if len(next) != len(steps) {
-				if writeErr := writeComboLocked(next); writeErr != nil {
+				if writeErr := apply(comboPath, func() error { return writeComboLocked(next) }); writeErr != nil {
+					rollback()
 					return uiChoice("STATE WRITE FAILED")
 				}
 			}
 			all[name] = append(list[:index], list[index+1:]...)
-			return writeModelsLocked(all)
+			if writeErr := apply(modelsPath, func() error { return writeModelsLocked(all) }); writeErr != nil {
+				rollback()
+				return uiChoice("STATE WRITE FAILED")
+			}
+			return nil
 		})
 	} else {
 		err = withStateFileLocks([]string{"models.txt", "providers.txt"}, func() error {
@@ -889,7 +944,11 @@ func uiComboRun(w http.ResponseWriter) {
 		renderPage(w, uiPage{Title: "Combo Run", Msg: "STATE UNAVAILABLE", ComboResultMode: true})
 		return
 	}
-	out := runComboSteps(view, steps)
+	out, err := runComboSteps(view, steps)
+	if err != nil {
+		renderPage(w, uiPage{Title: "Combo Run", Msg: "STATE UNAVAILABLE", ComboResultMode: true})
+		return
+	}
 	rounds := strconv.Itoa(out.Rounds)
 	winner := out.Winner
 	if winner == "" && len(steps) == 0 {
