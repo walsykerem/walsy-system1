@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 const testSecret = "sk-test-DO-NOT-LEAK-928374"
@@ -622,5 +623,52 @@ func TestLoadKeysToleratesCRLFFile(t *testing.T) {
 	}
 	if n := keyCount(name); n != 2 {
 		t.Fatalf("keyCount = %d, want 2", n)
+	}
+}
+
+func TestProviderModelRemoveWaitsForComboWithoutHoldingModelsLock(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const provider = "Evren System One"
+	if err := saveModels(map[string][]string{provider: {"m1"}}); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := stateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	comboHeld := make(chan struct{})
+	releaseCombo := make(chan struct{})
+	go func() {
+		_ = withStateFileNamedLock("combo.txt", func() error {
+			close(comboHeld)
+			<-releaseCombo
+			return nil
+		})
+	}()
+	<-comboHeld
+	form := "name=Evren+System+One&action=remove&model=m1"
+	req := httptest.NewRequest(http.MethodPost, "/ui/providers/models", strings.NewReader(form))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		uiProviderModel(httptest.NewRecorder(), req)
+	}()
+	time.Sleep(100 * time.Millisecond)
+	if err := withStateFileLock(filepath.Join(dir, "models.txt"), 100*time.Millisecond, func() error { return nil }); err != nil {
+		close(releaseCombo)
+		<-done
+		t.Fatalf("models lock held while waiting for combo: %v", err)
+	}
+	close(releaseCombo)
+	<-done
+	all, err := loadModels()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range all[provider] {
+		if m == "m1" {
+			t.Fatal("model was not removed")
+		}
 	}
 }

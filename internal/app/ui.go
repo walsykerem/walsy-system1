@@ -537,35 +537,53 @@ func uiProviderModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	msg := "MODEL ADDED"
-	err := updateModels(func(all map[string][]string) error {
-		list := all[name]
-		index := -1
-		for i, m := range list {
-			if m == model {
-				index = i
-				break
+	var err error
+	if action == "remove" {
+		msg = "MODEL REMOVED"
+		err = withStateFileLocks([]string{"combo.txt", "models.txt"}, func() error {
+			all, loadErr := loadModels()
+			if loadErr != nil {
+				return fmt.Errorf("%w: %v", errStateLoad, loadErr)
 			}
-		}
-		switch {
-		case action == "remove" && index < 0:
-			return uiChoice("MODEL NOT FOUND")
-		case action == "add" && index >= 0:
-			return uiChoice("MODEL EXISTS")
-		case action == "add" && len(list) >= maxModelsPerProvider:
-			return uiChoice("MODELS FULL")
-		}
-		if action == "remove" {
-			if err := pruneCombo(name, model); err != nil {
+			list := all[name]
+			index := -1
+			for i, m := range list {
+				if m == model {
+					index = i
+					break
+				}
+			}
+			if index < 0 {
+				return uiChoice("MODEL NOT FOUND")
+			}
+			steps, loadErr := loadCombo()
+			if loadErr != nil {
 				return uiChoice("STATE WRITE FAILED")
 			}
-			list = append(list[:index], list[index+1:]...)
-			msg = "MODEL REMOVED"
-		} else {
-			list = append(list, model)
-		}
-		all[name] = list
-		return nil
-	})
+			next := pruneComboSteps(steps, name, model)
+			if len(next) != len(steps) {
+				if writeErr := writeComboLocked(next); writeErr != nil {
+					return uiChoice("STATE WRITE FAILED")
+				}
+			}
+			all[name] = append(list[:index], list[index+1:]...)
+			return writeModelsLocked(all)
+		})
+	} else {
+		err = updateModels(func(all map[string][]string) error {
+			list := all[name]
+			for _, m := range list {
+				if m == model {
+					return uiChoice("MODEL EXISTS")
+				}
+			}
+			if len(list) >= maxModelsPerProvider {
+				return uiChoice("MODELS FULL")
+			}
+			all[name] = append(list, model)
+			return nil
+		})
+	}
 	var choice uiChoice
 	if errors.As(err, &choice) {
 		uiGo(w, r, target, string(choice))

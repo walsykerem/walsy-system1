@@ -1427,16 +1427,29 @@ func serveDashboardContext(ctx context.Context, ln net.Listener) error {
 // OS pick a free loopback port; a busy explicit port is retried so another live
 // MCP instance takes over. The caller owns the lifecycle context: a signal
 // handler here would swallow SIGTERM for every transport without its own.
-func startDashboardWithMCP(ctx context.Context, port string) {
+func startDashboardWithMCP(ctx context.Context, port string) func() {
 	port = strings.TrimPrefix(port, ":")
 	if port == "" {
 		port = "0"
 	}
+	var cleanupMu sync.Mutex
+	cleanup := func() {}
 	serve := func(ln net.Listener) {
 		addr := ln.Addr().String()
 		mcpDashboardAddr.Store(addr)
 		emitMetric(metric{Seq: 1, PID: os.Getpid(), Decision: "passthrough", Reason: "shadow", Passthrough: true, ListenAddr: addr})
-		go maybeOpenDashboard(addr)
+		openDone := make(chan struct{})
+		go func() {
+			defer close(openDone)
+			maybeOpenDashboard(ctx, addr)
+		}()
+		release := func() {
+			<-openDone
+			releaseDashboardClaimForAddr(addr)
+		}
+		cleanupMu.Lock()
+		cleanup = release
+		cleanupMu.Unlock()
 		go func() {
 			if err := serveDashboardContext(ctx, ln); err != nil && err != http.ErrServerClosed {
 				fmt.Fprintln(os.Stderr, "dashboard:", err)
@@ -1444,16 +1457,23 @@ func startDashboardWithMCP(ctx context.Context, port string) {
 			if cur, ok := mcpDashboardAddr.Load().(string); ok && cur == addr {
 				mcpDashboardAddr.Store("")
 			}
+			release()
 		}()
+	}
+	cleanupFn := func() {
+		cleanupMu.Lock()
+		fn := cleanup
+		cleanupMu.Unlock()
+		fn()
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:"+port)
 	if err == nil {
 		serve(ln)
-		return
+		return cleanupFn
 	}
 	if port == "0" || !errors.Is(err, syscall.EADDRINUSE) {
 		fmt.Fprintln(os.Stderr, "dashboard: not started:", err)
-		return
+		return func() {}
 	}
 	fmt.Fprintln(os.Stderr, "dashboard: port busy, waiting:", err)
 	go func() {
@@ -1476,4 +1496,5 @@ func startDashboardWithMCP(ctx context.Context, port string) {
 			}
 		}
 	}()
+	return cleanupFn
 }

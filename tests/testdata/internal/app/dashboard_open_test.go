@@ -163,6 +163,25 @@ func TestDashboardOpenReleasesClaimAfterShutdown(t *testing.T) {
 	waitForOpenedURLs(t, logPath, 2)
 }
 
+func TestDashboardOpenExplicitCleanupRemovesClaim(t *testing.T) {
+	logPath := fakeDashboardOpener(t)
+	path, err := dashboardClaimPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cleanup := startDashboardWithMCP(ctx, "0")
+	waitForOpenedURLs(t, logPath, 1)
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("claim file missing before cleanup: %v", err)
+	}
+	cleanup()
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("claim file survived explicit cleanup: %v", err)
+	}
+}
+
 func TestDashboardOpenDoesNotReleaseForeignClaim(t *testing.T) {
 	logPath := fakeDashboardOpener(t)
 	path, err := dashboardClaimPath()

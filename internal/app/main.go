@@ -70,7 +70,13 @@ func Main() {
 	// The dashboard rides along with the MCP server instead of a boot agent:
 	// it comes up when the client starts the transport and goes down with it.
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	var cleanupDashboard func()
+	defer func() {
+		cancel()
+		if cleanupDashboard != nil {
+			cleanupDashboard()
+		}
+	}()
 	if *flagDashboardIn != "" && *flagTransport != "dashboard" {
 		dashboardCtx := ctx
 		if *flagTransport == "stdio" {
@@ -81,7 +87,7 @@ func Main() {
 			dashboardCtx, stopSignals = signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
 			defer stopSignals()
 		}
-		startDashboardWithMCP(dashboardCtx, *flagDashboardIn)
+		cleanupDashboard = startDashboardWithMCP(dashboardCtx, *flagDashboardIn)
 	}
 
 	switch *flagTransport {

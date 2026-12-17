@@ -464,18 +464,23 @@ func loadCombo() ([]stateStep, error) {
 // model is empty. A removed provider/model must never linger in the combo run.
 func pruneCombo(provider, model string) error {
 	return updateCombo(func(steps []stateStep) ([]stateStep, error) {
-		kept := make([]stateStep, 0, len(steps))
-		for _, s := range steps {
-			if s.Provider == provider && (model == "" || s.Model == model) {
-				continue
-			}
-			kept = append(kept, s)
-		}
+		kept := pruneComboSteps(steps, provider, model)
 		if len(kept) == len(steps) {
 			return steps, errNoComboChange
 		}
 		return kept, nil
 	})
+}
+
+func pruneComboSteps(steps []stateStep, provider, model string) []stateStep {
+	kept := make([]stateStep, 0, len(steps))
+	for _, s := range steps {
+		if s.Provider == provider && (model == "" || s.Model == model) {
+			continue
+		}
+		kept = append(kept, s)
+	}
+	return kept
 }
 
 var errNoComboChange = errors.New("no combo change")

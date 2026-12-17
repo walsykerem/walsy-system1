@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -58,8 +59,8 @@ func dashboardClaimPath() (string, error) {
 
 // maybeOpenDashboard opens the dashboard once per live dashboard owner. Every
 // MCP process races for the claim file; losers leave the existing tab alone.
-func maybeOpenDashboard(addr string) {
-	if os.Getenv(dashboardOpenOptOut) == "1" {
+func maybeOpenDashboard(ctx context.Context, addr string) {
+	if os.Getenv(dashboardOpenOptOut) == "1" || ctx.Err() != nil {
 		return
 	}
 	u, err := dashboardURL(addr)
@@ -75,12 +76,16 @@ func maybeOpenDashboard(addr string) {
 	if !claimDashboard(path, addr) {
 		return
 	}
+	if ctx.Err() != nil {
+		releaseDashboardClaim(path, addr)
+		return
+	}
 	if err := openDashboardURL(u); err != nil {
 		fmt.Fprintln(os.Stderr, "dashboard: auto-open failed:", err)
 		releaseDashboardClaim(path, addr)
 		return
 	}
-	go watchDashboardClaim(path, addr)
+	go watchDashboardClaim(ctx, path, addr)
 }
 
 const (
@@ -90,12 +95,18 @@ const (
 
 // watchDashboardClaim releases the claim when its own dashboard stops serving.
 // A crashed process never runs this, so stale-claim recovery stays in place.
-func watchDashboardClaim(path, addr string) {
+func watchDashboardClaim(ctx context.Context, path, addr string) {
 	ticker := time.NewTicker(dashboardClaimPollInterval)
 	defer ticker.Stop()
 	seen := false
 	misses := 0
-	for range ticker.C {
+	for {
+		select {
+		case <-ctx.Done():
+			releaseDashboardClaim(path, addr)
+			return
+		case <-ticker.C:
+		}
 		if !dashboardClaimMatches(path, addr) {
 			return
 		}
@@ -113,6 +124,17 @@ func watchDashboardClaim(path, addr string) {
 			return
 		}
 	}
+}
+
+func releaseDashboardClaimForAddr(addr string) {
+	if addr == "" {
+		return
+	}
+	path, err := dashboardClaimPath()
+	if err != nil {
+		return
+	}
+	releaseDashboardClaim(path, addr)
 }
 
 func dashboardClaimMatches(path, addr string) bool {
