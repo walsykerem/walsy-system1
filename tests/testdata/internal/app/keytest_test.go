@@ -165,6 +165,32 @@ func TestKeyTestSameBaseKeepsStoredKey(t *testing.T) {
 	t.Run("baked override save drops stored key", checkBakedOverrideSaveDropsStoredKey)
 	t.Run("baked endpoint reset drops override key", checkBakedEndpointResetDropsOverrideKey)
 	t.Run("keytest snapshot survives in-flight repoint", checkKeytestSnapshotSurvivesInFlightRepoint)
+	t.Run("unreadable key store blocks endpoint changes", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		t.Setenv("WALSY_SO_MODE", "")
+		const name = "Evren System One"
+		const original = "https://original.example.com/v1/systemone"
+		if err := saveCustomProvider(name, original, "EVREN_API_KEY"); err != nil {
+			t.Fatal(err)
+		}
+		path, err := keyFilePath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := saveCustomProvider(name, "https://other.example.com/v1/systemone", "EVREN_API_KEY"); err == nil {
+			t.Fatal("save accepted with unreadable key store")
+		}
+		rec := postFormTest(t, NewDashboardHandler(), "/ui/providers/reset", url.Values{"name": {name}})
+		if !strings.Contains(rec.Header().Get("Location"), "ENDPOINT+RESET+FAILED") {
+			t.Fatalf("reset result: %q", rec.Header().Get("Location"))
+		}
+		if got := providerBaseOf(name); got != original {
+			t.Fatalf("endpoint changed to %q, want %q", got, original)
+		}
+	})
 }
 
 // Re-pointing a baked provider through the API must drop a stored key even

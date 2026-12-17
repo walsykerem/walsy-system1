@@ -11,7 +11,7 @@ frame should proceed. All listeners are loopback-only (`stdio`, unix socket,
 listener rejects a non-loopback host (`errNonLoopback`) and the dashboard
 binds `127.0.0.1` explicitly.
 
-`release.tag` names `0.1.0-fix-9` as repo metadata: `internal/app/build.go:93-94` reads it as the installed build version, recorded in `build-version.txt` rather than compiled into the binary, and `scripts/releasegate/main.go:522-548` requires it to appear in `CHANGELOG.md`; no workflow reads it. No release approval is implied and M1 approval is pending.
+`release.tag` names `0.1.0-fix-9`. The build embeds it in the binary. Dashboard builds also record it in `build-version.txt`, and the release gate requires it to appear in `CHANGELOG.md`. This does not imply release approval. M1 approval is pending.
 
 ## In scope
 

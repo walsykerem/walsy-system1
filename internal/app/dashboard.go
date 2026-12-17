@@ -194,11 +194,10 @@ func saveCustomProvider(name, base, keyEnv string) error {
 		// A stored key belongs to the base it was entered for. Re-pointing the
 		// provider must not carry it to a new host, so drop it first: a failed
 		// registry write then costs a re-paste, never a leak.
-		if prevBase != base && keyCount(name) > 0 {
-			if err := saveKey(name, ""); err != nil {
+		if prevBase != base {
+			if err := dropKeyForBaseChange(name); err != nil {
 				return err
 			}
-			routerAudit("provider", "provider", name, "reason", "base-changed", "outcome", "key-dropped")
 		}
 		found := false
 		out := make([]provider, 0, len(lines))
@@ -217,6 +216,18 @@ func saveCustomProvider(name, base, keyEnv string) error {
 		}
 		return writeRegistryLines(out)
 	})
+}
+
+func dropKeyForBaseChange(name string) error {
+	count, err := keyCountErr(name)
+	if err != nil || count == 0 {
+		return err
+	}
+	if err := saveKey(name, ""); err != nil {
+		return err
+	}
+	routerAudit("provider", "provider", name, "reason", "base-changed", "outcome", "key-dropped")
+	return nil
 }
 
 func existingKeyEnv(name string) string {
@@ -294,12 +305,11 @@ func uiProviderEndpointReset(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	if currentBase != "" && currentBase != defaultBase && keyCount(name) > 0 {
-		if err := saveKey(name, ""); err != nil {
+	if currentBase != "" && currentBase != defaultBase {
+		if err := dropKeyForBaseChange(name); err != nil {
 			uiGo(w, r, target, "ENDPOINT RESET FAILED")
 			return
 		}
-		routerAudit("provider", "provider", name, "reason", "base-changed", "outcome", "key-dropped")
 	}
 	if err := removeRegistryEntry(name); err != nil {
 		uiGo(w, r, target, "ENDPOINT RESET FAILED")

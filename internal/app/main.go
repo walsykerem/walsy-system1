@@ -14,6 +14,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	walsy "walsy-system1"
 )
 
 // v1: stdio relay. Client spawns this binary as its MCP `type:local` command
@@ -102,13 +104,8 @@ func Main() {
 	}
 }
 
-// currentVersion prefers the repo tag next to the running source tree and
-// falls back to the pinned release when the binary is installed elsewhere.
 func currentVersion() string {
-	if v := releaseVersion(findSourceDir()); v != "" {
-		return v
-	}
-	return "0.1.0-fix-9"
+	return walsy.ReleaseVersion()
 }
 
 func runStdio(args []string) {
