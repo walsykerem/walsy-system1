@@ -26,7 +26,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 | Doğrulama araçları | 5 CLI, 14 CI workflow, 24 finalgate claim | Digest pinleme, transcript, sürüm kapıları | 5/5 disiplin, 3/5 maliyet |
 | Testler | 134 dosya, 46.892 satır | 999 test fonksiyonu, 844 app testi | 4/5 kapsam, 2/5 bakım |
 
-Üretim kodu 21.904 satır. Test kodu 46.892 satır. Oran 2.1 test satırı karşılığı 1 üretim satırı.
+Üretim kodu 22.284 satır. Test kodu 46.892 satır. Oran 2.1 test satırı karşılığı 1 üretim satırı.
 
 ## Güçlü yönler
 
@@ -172,7 +172,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 
 ### F15 Weakest finalgate claim is close to the floor
 
-- Kanıt: FINALGATE-CURRENT.txt reports 24/24 closed claims, aggregate 0.8563 and minimum score 0.8025.
+- Kanıt: FINALGATE-CURRENT.txt reports 24/24 closed claims, aggregate 0.8587 and minimum score 0.8120.
 - Sınıf: improvement (`answer_confidence=0.8933`, `confidence=0.5101`, `p=0.8933`)
 - Öncelik: P2 (`answer_confidence=0.9344`, `confidence=0.6505`, `p=0.9344`)
 - Efor: low (`answer_confidence=0.9299`, `confidence=0.6339`, `p=0.9299`)

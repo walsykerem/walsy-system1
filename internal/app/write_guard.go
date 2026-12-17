@@ -1267,9 +1267,14 @@ func operandTargets(_ string, args []shellWord) ([]string, bool) {
 
 func operandTargetsSkipping(args []shellWord, valueOpts optionSet) ([]string, bool) {
 	var out []string
+	endOpts := false
 	for i := 0; i < len(args); i++ {
 		w := args[i].text
-		if w == "" || strings.HasPrefix(w, "-") {
+		if !endOpts && w == "--" {
+			endOpts = true
+			continue
+		}
+		if !endOpts && (w == "" || strings.HasPrefix(w, "-")) {
 			if valueOpts.has(optionName(w)) && !strings.Contains(w, "=") && i+1 < len(args) {
 				i++
 			}
@@ -1290,8 +1295,13 @@ func touchTargets(_ string, args []shellWord) ([]string, bool) {
 // directory path cannot license deleting its unread children.
 func rmTargets(name string, args []shellWord) ([]string, bool) {
 	recursive := false
+	endOpts := false
 	for _, w := range args {
-		if w.text == "" || w.text == "-" || !strings.HasPrefix(w.text, "-") {
+		if !endOpts && w.text == "--" {
+			endOpts = true
+			continue
+		}
+		if endOpts || w.text == "" || w.text == "-" || !strings.HasPrefix(w.text, "-") {
 			continue
 		}
 		opt := optionName(w.text)
@@ -1311,17 +1321,64 @@ func rmTargets(name string, args []shellWord) ([]string, bool) {
 	return out, true
 }
 
+func copyTargetsFailClosed(name string, args []shellWord) bool {
+	valueShorts := "St"
+	longValues := []string{"--suffix", "--target-directory"}
+	if name == "install" {
+		valueShorts = "Stgmo"
+		longValues = append(longValues, "--group", "--mode", "--owner")
+	}
+	endOpts := false
+	for i := 0; i < len(args); i++ {
+		w := args[i].text
+		if !endOpts && w == "--" {
+			endOpts = true
+			continue
+		}
+		if endOpts || w == "" || w == "-" || !strings.HasPrefix(w, "-") {
+			continue
+		}
+		if strings.HasPrefix(w, "--") {
+			opt, _, hasEq := strings.Cut(w, "=")
+			if name == "cp" && opt == "--parents" ||
+				(name == "cp" || name == "mv" || name == "install") && opt == "--backup" {
+				return true
+			}
+			if !hasEq {
+				for _, lv := range longValues {
+					if opt == lv {
+						if i+1 < len(args) {
+							i++
+						}
+						break
+					}
+				}
+			}
+			continue
+		}
+		letters := w[1:]
+		for k := 0; k < len(letters); k++ {
+			c := letters[k]
+			if c == 'b' || name == "install" && (c == 'C' || c == 'D') {
+				return true
+			}
+			if strings.IndexByte(valueShorts, c) >= 0 {
+				if k+1 == len(letters) && i+1 < len(args) {
+					i++
+				}
+				break
+			}
+		}
+	}
+	return false
+}
+
 // copyTargets judges cp/mv/install destinations and truncate/shred operands.
 // Options that create derived or backup files name no path this guard can see,
 // so they fail closed.
 func copyTargets(name string, args []shellWord) ([]string, bool) {
-	for _, w := range args {
-		opt := optionName(w.text)
-		if name == "cp" && opt == "--parents" ||
-			(name == "cp" || name == "mv" || name == "install") && (opt == "-b" || opt == "--backup") ||
-			name == "install" && (opt == "-C" || opt == "-D") {
-			return nil, false
-		}
+	if copyTargetsFailClosed(name, args) {
+		return nil, false
 	}
 	var dirs []string
 	rest := args
@@ -1341,8 +1398,13 @@ func copyTargets(name string, args []shellWord) ([]string, bool) {
 		return operandTargetsSkipping(rest, valueOpts)
 	}
 	var operands []string
+	endOpts := false
 	for _, w := range rest {
-		if w.text == "" || strings.HasPrefix(w.text, "-") {
+		if !endOpts && w.text == "--" {
+			endOpts = true
+			continue
+		}
+		if !endOpts && (w.text == "" || strings.HasPrefix(w.text, "-")) {
 			continue
 		}
 		operands = append(operands, w.text)
@@ -1370,10 +1432,15 @@ func copyTargets(name string, args []shellWord) ([]string, bool) {
 // or owner unless --reference makes the operands paths.
 func modeTargets(_ string, args []shellWord) ([]string, bool) {
 	mode, reference := false, false
+	endOpts := false
 	var out []string
 	for j := 0; j < len(args); j++ {
 		w := args[j].text
-		if w == "" || strings.HasPrefix(w, "-") {
+		if !endOpts && w == "--" {
+			endOpts = true
+			continue
+		}
+		if !endOpts && (w == "" || strings.HasPrefix(w, "-")) {
 			opt := optionName(w)
 			if opt == "-r" || opt == "--reference" || strings.HasPrefix(w, "--reference=") {
 				reference = true
@@ -1400,13 +1467,18 @@ func modeTargets(_ string, args []shellWord) ([]string, bool) {
 
 func patchTargets(_ string, args []shellWord) ([]string, bool) {
 	named := false
+	endOpts := false
 	var out []string
 	for j := 0; j < len(args); j++ {
 		w := args[j].text
-		if w == "" || w == "--" {
+		if w == "" {
 			continue
 		}
-		if strings.HasPrefix(w, "-") {
+		if !endOpts && w == "--" {
+			endOpts = true
+			continue
+		}
+		if !endOpts && strings.HasPrefix(w, "-") {
 			name := optionName(w)
 			if patchOutputOption(name) {
 				return nil, false
@@ -1431,6 +1503,9 @@ func sortTargets(_ string, args []shellWord) ([]string, bool) {
 	var out []string
 	for j := 0; j < len(args); j++ {
 		w := args[j].text
+		if w == "--" {
+			break
+		}
 		switch {
 		case w == "-o" || w == "--output":
 			if j+1 < len(args) {
@@ -1443,9 +1518,27 @@ func sortTargets(_ string, args []shellWord) ([]string, bool) {
 			if p := rawPath(strings.TrimPrefix(w, "--output=")); p != "" {
 				out = append(out, p)
 			}
-		case strings.HasPrefix(w, "-o") && len(w) > 2 && !strings.HasPrefix(w, "--"):
-			if p := rawPath(w[2:]); p != "" {
-				out = append(out, p)
+		case strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && len(w) > 1:
+			letters := w[1:]
+			for k := 0; k < len(letters); k++ {
+				c := letters[k]
+				if c == 'o' {
+					value := letters[k+1:]
+					if value == "" && j+1 < len(args) {
+						j++
+						value = args[j].text
+					}
+					if p := rawPath(value); p != "" {
+						out = append(out, p)
+					}
+					break
+				}
+				if strings.IndexByte("ktST", c) >= 0 {
+					if k+1 == len(letters) && j+1 < len(args) {
+						j++
+					}
+					break
+				}
 			}
 		}
 	}
@@ -1875,11 +1968,19 @@ func awkInPlace(args []shellWord) bool {
 // is not a file, -e carries the script inline, and -f carries a script file
 // whose contents this guard cannot read, so -f fails closed.
 func sedInPlaceTargets(args []shellWord) ([]string, bool) {
-	inPlace, scriptGiven := false, false
+	inPlace, scriptGiven, endOpts := false, false, false
 	var operands, scripts []string
 	for i := 0; i < len(args); i++ {
 		w := args[i].text
 		if w == "" {
+			continue
+		}
+		if !endOpts && w == "--" {
+			endOpts = true
+			continue
+		}
+		if endOpts {
+			operands = append(operands, w)
 			continue
 		}
 		switch {
@@ -2109,13 +2210,16 @@ func curlTargets(args []shellWord) ([]string, bool) {
 		case strings.HasPrefix(w, "-o") && len(w) > 2:
 			names = append(names, w[2:])
 		case strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && len(w) > 2:
-			// Clustered shorts such as -sSo FILE or -fsSLo FILE hide -o/-O.
+			// Clustered shorts such as -sSo FILE, -fsSD FILE or -sc FILE hide
+			// -o/-O and the -c/-D file writers. Other value options consume the
+			// rest of the cluster so their values are not read as flags.
 			cluster := w[1:]
 			for k := 0; k < len(cluster); k++ {
-				switch cluster[k] {
-				case 'O':
+				c := cluster[k]
+				if c == 'O' {
 					return nil, false
-				case 'o':
+				}
+				if c == 'o' || c == 'c' || c == 'D' {
 					value := cluster[k+1:]
 					if value == "" {
 						if i+1 >= len(args) {
@@ -2124,8 +2228,21 @@ func curlTargets(args []shellWord) ([]string, bool) {
 						value = args[i+1].text
 						i++
 					}
-					names = append(names, value)
+					if c == 'o' {
+						names = append(names, value)
+					} else if value != "-" {
+						if p := rawPath(value); p != "" {
+							out = append(out, p)
+						}
+					}
 					k = len(cluster)
+					continue
+				}
+				if strings.IndexByte("AbCdeEFHKmPrTuUwxXyYz", c) >= 0 {
+					if k+1 == len(cluster) && i+1 < len(args) {
+						i++
+					}
+					break
 				}
 			}
 		}
@@ -2151,6 +2268,9 @@ func curlTargets(args []shellWord) ([]string, bool) {
 // Extraction overwrites the member names the archive carries, which this guard
 // cannot read, so it fails closed.
 func tarTargets(args []shellWord) ([]string, bool) {
+	if tarRunsCommand(args) {
+		return nil, false
+	}
 	var out []string
 	listing, extracting := false, false
 	for i := 0; i < len(args); i++ {
@@ -2213,6 +2333,78 @@ func tarTargets(args []shellWord) ([]string, bool) {
 		}
 	}
 	return tarArchiveTargets(out, listing, extracting)
+}
+
+// tarRunsCommand reports whether tar options run an external command: -I,
+// --use-compress-program, --to-command, and a checkpoint exec action.
+func tarRunsCommand(args []shellWord) bool {
+	endOpts := false
+	for i := 0; i < len(args); i++ {
+		w := args[i].text
+		if w == "" {
+			continue
+		}
+		if !endOpts && w == "--" {
+			endOpts = true
+			continue
+		}
+		if endOpts {
+			continue
+		}
+		if strings.HasPrefix(w, "--") {
+			opt, value, hasValue := strings.Cut(w, "=")
+			switch opt {
+			case "--use-compress-program", "--to-command":
+				return true
+			case "--checkpoint-action":
+				if hasValue {
+					if value == "exec" || strings.HasPrefix(value, "exec=") {
+						return true
+					}
+				} else if i+1 < len(args) && strings.HasPrefix(args[i+1].text, "exec=") {
+					return true
+				}
+			}
+			if hasValue {
+				continue
+			}
+			if tarLongValueOption(opt) && i+1 < len(args) {
+				i++
+			}
+			continue
+		}
+		cluster := ""
+		if strings.HasPrefix(w, "-") && len(w) > 1 {
+			cluster = w[1:]
+		} else if tarModeCluster(w) {
+			cluster = w
+		} else {
+			continue
+		}
+		for k := 0; k < len(cluster); k++ {
+			c := cluster[k]
+			if c == 'I' {
+				return true
+			}
+			if strings.IndexByte("fCbFTXKNHgLV", c) >= 0 {
+				if k+1 == len(cluster) && i+1 < len(args) {
+					i++
+				}
+				break
+			}
+		}
+	}
+	return false
+}
+
+func tarLongValueOption(opt string) bool {
+	switch opt {
+	case "--file", "--directory", "--blocking-factor", "--use-compress-program", "--to-command",
+		"--info-script", "--new-volume-script", "--tape-length", "--listed-incremental",
+		"--files-from", "--exclude-from", "--starting-file", "--newer", "--label", "--format":
+		return true
+	}
+	return false
 }
 
 // tarModeCluster reports whether a dashless word is a tar mode cluster rather
@@ -2296,10 +2488,19 @@ func wgetTargets(args []shellWord) ([]string, bool) {
 			namedTargets = append(namedTargets, target)
 		}
 	}
+	var logTargets []string
+	addLog := func(target string) {
+		if p := rawPath(target); p != "" {
+			logTargets = append(logTargets, p)
+		}
+	}
 	for i := 0; i < len(args); i++ {
 		w := args[i].text
 		if w == "" {
 			continue
+		}
+		if w == "--" {
+			break
 		}
 		switch {
 		case w == "-O" || w == "--output-document":
@@ -2312,7 +2513,23 @@ func wgetTargets(args []shellWord) ([]string, bool) {
 		case strings.HasPrefix(w, "--output-document="):
 			named = true
 			add(strings.TrimPrefix(w, "--output-document="))
-		case strings.HasPrefix(w, "-O") && len(w) > 2:
+		case w == "--output-file" || w == "--append-output":
+			if i+1 >= len(args) {
+				return nil, false
+			}
+			if v := args[i+1].text; v != "-" {
+				addLog(v)
+			}
+			i++
+		case strings.HasPrefix(w, "--output-file="):
+			if v := strings.TrimPrefix(w, "--output-file="); v != "-" {
+				addLog(v)
+			}
+		case strings.HasPrefix(w, "--append-output="):
+			if v := strings.TrimPrefix(w, "--append-output="); v != "-" {
+				addLog(v)
+			}
+		case strings.HasPrefix(w, "-O") && len(w) > 2 && !strings.HasPrefix(w, "--"):
 			named = true
 			add(w[2:])
 		case w == "-P" || w == "--directory-prefix":
@@ -2323,14 +2540,50 @@ func wgetTargets(args []shellWord) ([]string, bool) {
 			i++
 		case strings.HasPrefix(w, "--directory-prefix="):
 			prefix = strings.TrimPrefix(w, "--directory-prefix=")
-		case strings.HasPrefix(w, "-P") && len(w) > 2:
+		case strings.HasPrefix(w, "-P") && len(w) > 2 && !strings.HasPrefix(w, "--"):
 			prefix = w[2:]
+		case strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && len(w) > 1:
+			// Clustered shorts such as -qO- or -qP DIR hide -O/-P and the -o/-a
+			// log writers. Value options consume the rest of the cluster.
+			cluster := w[1:]
+			for k := 0; k < len(cluster); k++ {
+				c := cluster[k]
+				if c == 'O' || c == 'P' || c == 'o' || c == 'a' {
+					value := cluster[k+1:]
+					if value == "" {
+						if i+1 >= len(args) {
+							return nil, false
+						}
+						value = args[i+1].text
+						i++
+					}
+					switch c {
+					case 'O':
+						named = true
+						add(value)
+					case 'P':
+						prefix = value
+					default:
+						if value != "-" {
+							addLog(value)
+						}
+					}
+					k = len(cluster)
+					continue
+				}
+				if strings.IndexByte("eUtTwQlDARiBIX", c) >= 0 {
+					if k+1 == len(cluster) && i+1 < len(args) {
+						i++
+					}
+					break
+				}
+			}
 		}
 	}
 	if !named {
 		return nil, false
 	}
-	var out []string
+	out := append([]string{}, logTargets...)
 	for _, target := range namedTargets {
 		if prefix != "" && !filepath.IsAbs(target) {
 			target = filepath.Join(prefix, target)
@@ -2349,12 +2602,17 @@ func wgetTargets(args []shellWord) ([]string, bool) {
 func rsyncTargets(args []shellWord) []string {
 	var operands []string
 	removeSources := false
+	endOpts := false
 	for i := 0; i < len(args); i++ {
 		w := args[i].text
 		if w == "" {
 			continue
 		}
-		if strings.HasPrefix(w, "-") {
+		if !endOpts && w == "--" {
+			endOpts = true
+			continue
+		}
+		if !endOpts && strings.HasPrefix(w, "-") {
 			if w == "--remove-source-files" ||
 				(strings.HasPrefix(w, "--remove-source-files=") && strings.TrimPrefix(w, "--remove-source-files=") != "false") {
 				removeSources = true
@@ -2399,9 +2657,19 @@ var rsyncValueOption = opts("-e", "--rsh", "-f", "--filter", "--exclude", "--inc
 func splitTargetDirectory(args []shellWord) ([]string, []shellWord) {
 	var dirs []string
 	var rest []shellWord
+	endOpts := false
 	for i := 0; i < len(args); i++ {
 		text := args[i].text
 		if text == "" {
+			continue
+		}
+		if !endOpts && text == "--" {
+			endOpts = true
+			rest = append(rest, args[i])
+			continue
+		}
+		if endOpts {
+			rest = append(rest, args[i])
 			continue
 		}
 		switch {
@@ -2426,25 +2694,41 @@ func splitTargetDirectory(args []shellWord) ([]string, []shellWord) {
 			}
 		case strings.HasPrefix(text, "-") && !strings.HasPrefix(text, "--") && len(text) > 2:
 			// GNU short options cluster, e.g. `cp -avt DIR SRC` or
-			// `install -ctDIR SRC`; `-t` still names the destination.
-			at := strings.IndexByte(text[1:], 't')
-			if at < 0 {
-				rest = append(rest, args[i])
-				break
-			}
-			suffix := text[at+2:]
-			if strings.HasPrefix(suffix, "=") {
-				suffix = suffix[1:]
-			}
-			if suffix == "" {
-				if i+1 < len(args) {
-					if p := rawPath(args[i+1].text); p != "" {
+			// `install -ctDIR SRC`; `-t` still names the destination. Letters
+			// taking a value consume the rest of the cluster, so the `t` in
+			// `-S.t` is a suffix, not a target directory option.
+			letters := text[1:]
+			found := false
+			for k := 0; k < len(letters); k++ {
+				c := letters[k]
+				if c == 't' {
+					suffix := letters[k+1:]
+					if strings.HasPrefix(suffix, "=") {
+						suffix = suffix[1:]
+					}
+					if suffix == "" {
+						if i+1 < len(args) {
+							if p := rawPath(args[i+1].text); p != "" {
+								dirs = append(dirs, p)
+							}
+							i++
+						}
+					} else if p := rawPath(suffix); p != "" {
 						dirs = append(dirs, p)
 					}
-					i++
+					found = true
+					break
 				}
-			} else if p := rawPath(suffix); p != "" {
-				dirs = append(dirs, p)
+				if strings.IndexByte("Sgmo", c) >= 0 {
+					if k+1 == len(letters) && i+1 < len(args) {
+						i++
+					}
+					found = true
+					break
+				}
+			}
+			if !found {
+				rest = append(rest, args[i])
 			}
 		default:
 			rest = append(rest, args[i])

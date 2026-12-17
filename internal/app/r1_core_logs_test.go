@@ -1,0 +1,1 @@
+../../tests/testdata/internal/app/r1_core_logs_test.go

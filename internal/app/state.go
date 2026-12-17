@@ -860,6 +860,7 @@ var (
 	soModeAuditLast struct {
 		active bool
 		name   string
+		path   string
 	}
 )
 
@@ -893,10 +894,12 @@ func soMode() string {
 		}
 		// soMode runs on every page render; audit the enforcing state once per
 		// change instead of appending the same row per request.
+		auditPath, _ := auditLogPath()
 		soModeAuditMu.Lock()
-		if !soModeAuditLast.active || name != soModeAuditLast.name {
+		if !soModeAuditLast.active || name != soModeAuditLast.name || auditPath != soModeAuditLast.path {
 			soModeAuditLast.active = true
 			soModeAuditLast.name = name
+			soModeAuditLast.path = auditPath
 			if name == "" {
 				routerAudit("so_mode", "mode", "enforcing", "outcome", "denied")
 			} else {
@@ -908,6 +911,7 @@ func soMode() string {
 		soModeAuditMu.Lock()
 		soModeAuditLast.active = false
 		soModeAuditLast.name = ""
+		soModeAuditLast.path = ""
 		soModeAuditMu.Unlock()
 	}
 	if v == "" {

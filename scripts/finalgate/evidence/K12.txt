@@ -13,17 +13,17 @@ ok  	walsy-system1/scripts/releasegate	8.622s
 ok  	walsy-system1/scripts/verifykit	2.618s
 ok  	walsy-system1/scripts/verifykit/cmd/evidencecheck	3.040s
 ok  	walsy-system1/internal/app	152.862s
-app test functions: 844
+app test functions: 863
 == 5/10 lrecon digest ==
 lrecon digest: 8c2704e620c9d347ee88a2a9262020a535250925d21283ba46fbf47070f25654
 lrecon kind: macho
 lrecon digest matches manifest
 == 6/10 non-ascii scan ==
-ascii clean: 200 files
+ascii clean: 207 files
 == 7/10 subpackage vet ==
 == 8/10 decision_items checksum ==
 internal/app/decision_items.json: OK
-evidence pins: OK (24 claims, fingerprint 62b3d48d5ba6099ecf9e242df286c9b913abc859c719db63e251f57b0ec856aa)
+evidence pins: OK (24 claims, fingerprint 20424a601651de51a46986fab582e324892549ceb0a7d9782dc19faeb2d280a2)
 == 9/10 release gate ==
 SKIP 9/10: set WALSY_VERIFY_RELEASE=1 with RELEASE_APPROVAL and a config m1_approval_owner (compiled default endpoint also needs EVREN_API_KEY; validated override is keyless; M1 approval is pending)
 == 10/10 verdict ==

@@ -324,10 +324,18 @@ func auditLogRowsTail(limit int) ([]auditRow, error) {
 	data = normalizeAuditTail(data)
 	if off > 0 {
 		// Seek may start mid-line; only lines after the first newline are whole.
-		if i := bytes.IndexByte(data, '\n'); i >= 0 {
-			data = data[i+1:]
-		} else {
-			data = nil
+		// When the window begins exactly on a line boundary, keep that line.
+		var prev [1]byte
+		boundary := false
+		if _, rerr := f.ReadAt(prev[:], off-1); rerr == nil {
+			boundary = prev[0] == '\n' || prev[0] == '\r'
+		}
+		if !boundary {
+			if i := bytes.IndexByte(data, '\n'); i >= 0 {
+				data = data[i+1:]
+			} else {
+				data = nil
+			}
 		}
 	}
 	lines := bytes.Split(data, []byte{'\n'})

@@ -202,15 +202,9 @@ func (d *decisionBridge) refreshIdentityForSession(sid string) (sessionIdentity,
 	return ident, true
 }
 
-// identityEndpoint and identityPin read the session identity under the same
-// lock refreshIdentityForSession writes it with: an in-flight advisory request
+// identityPin reads the pinned oracle identity under the same lock
+// refreshIdentityForSession writes it with: an in-flight advisory request
 // must never read a half-rotated pin.
-func (d *decisionBridge) identityEndpoint() string {
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	return d.endpointSnapshot
-}
-
 func (d *decisionBridge) identityPin() []byte {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
@@ -852,10 +846,7 @@ func (d *decisionBridge) decisionCall(raw []byte, identities []sessionIdentity) 
 
 // decideFrameDetailedFn is kept as any so an existing two-argument test hook
 // still compiles; the production path uses the checked three-argument form.
-type decideFrameDetailedLegacyFn func(*decisionBridge, []byte) (routeResult, soDecision)
-type decideFrameDetailedCheckedFn func(*decisionBridge, []byte, ...sessionIdentity) (routeResult, soDecision)
-
-var decideFrameDetailedFn any = decideFrameDetailedCheckedFn((*decisionBridge).decideFrameDetailedInner)
+var decideFrameDetailedFn any = (*decisionBridge).decideFrameDetailedInner
 
 // callDecideFrameDetailed is the single typed dispatch: every wrapper funnels
 // through it after resolving its identity, so legacy and checked hooks cannot
@@ -863,12 +854,8 @@ var decideFrameDetailedFn any = decideFrameDetailedCheckedFn((*decisionBridge).d
 func (d *decisionBridge) callDecideFrameDetailed(raw []byte, identities []sessionIdentity) (routeResult, soDecision) {
 	c := d.decisionCall(raw, identities)
 	switch fn := decideFrameDetailedFn.(type) {
-	case decideFrameDetailedCheckedFn:
+	case func(*decisionBridge, []byte, ...sessionIdentity) (routeResult, soDecision):
 		return fn(d, c.raw, c.ident)
-	case func(*decisionBridge, []byte, sessionIdentity) (routeResult, soDecision):
-		return fn(d, c.raw, c.ident)
-	case decideFrameDetailedLegacyFn:
-		return fn(d, c.raw)
 	case func(*decisionBridge, []byte) (routeResult, soDecision):
 		return fn(d, c.raw)
 	default:

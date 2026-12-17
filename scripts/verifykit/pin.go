@@ -91,7 +91,9 @@ func RedactKeyEcho(s, k string) string {
 		case '\t':
 			alts = append(alts, regexp.QuoteMeta(`\t`))
 		}
-		b.WriteString("(?:" + strings.Join(alts, "|") + ")")
+		b.WriteString("(?:")
+		b.WriteString(strings.Join(alts, "|"))
+		b.WriteString(")")
 	}
 	re, err := regexp.Compile(b.String())
 	if err != nil {

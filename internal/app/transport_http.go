@@ -402,6 +402,7 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 		// A notification has no id and expects no reply. Streamable HTTP answers
 		// 202 with no body; echoing the frame - or a fabricated {"id":null,...}
 		// error - would be an unparseable reply to nobody.
+		upstreamFailed := out.failed
 		if f.ID == nil {
 			var hdr http.Header
 			if !out.failed {
@@ -468,7 +469,7 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 		// receipt chain or audit trail right after the body must find it. Wait
 		// at most advisoryHTTPGrace, then cancel so a blocked SO cannot pin the
 		// connection.
-		if !enforcing && !out.failed {
+		if !enforcing && !upstreamFailed {
 			ctx, cancel := context.WithCancel(r.Context())
 			done := make(chan struct{})
 			advisoryWG.Add(1)

@@ -97,11 +97,12 @@ const (
 
 type replayCache struct {
 	entries map[[32]byte]map[string]any
+	sizes   map[[32]byte]int
 	bytes   int
 }
 
 func newReplayCache() *replayCache {
-	return &replayCache{entries: make(map[[32]byte]map[string]any, replayMax)}
+	return &replayCache{entries: make(map[[32]byte]map[string]any, replayMax), sizes: make(map[[32]byte]int, replayMax)}
 }
 
 func (c *replayCache) get(key [32]byte) (map[string]any, bool) {
@@ -113,11 +114,26 @@ func (c *replayCache) put(key [32]byte, reply map[string]any, size int) {
 	if size > replayMaxBytes {
 		return
 	}
+	if c.entries == nil {
+		c.entries = make(map[[32]byte]map[string]any, replayMax)
+	}
+	if c.sizes == nil {
+		c.sizes = make(map[[32]byte]int, replayMax)
+	}
+	if _, ok := c.entries[key]; ok {
+		oldSize := c.sizes[key]
+		c.entries[key] = reply
+		c.sizes[key] = size
+		c.bytes += size - oldSize
+		return
+	}
 	if len(c.entries) >= replayMax || c.bytes+size > replayMaxBytes {
 		c.entries = make(map[[32]byte]map[string]any, replayMax)
+		c.sizes = make(map[[32]byte]int, replayMax)
 		c.bytes = 0
 	}
 	c.entries[key] = reply
+	c.sizes[key] = size
 	c.bytes += size
 }
 
@@ -130,11 +146,86 @@ func canonicalReplayJSON(raw []byte) string {
 	if dec.Decode(&v) != nil {
 		return string(raw)
 	}
-	b, err := json.Marshal(v)
-	if err != nil {
-		return string(raw)
+	var b strings.Builder
+	writeCanonicalJSON(v, &b)
+	return b.String()
+}
+
+func writeCanonicalJSON(v any, b *strings.Builder) {
+	switch x := v.(type) {
+	case map[string]any:
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		for i := 1; i < len(keys); i++ {
+			for j := i; j > 0 && keys[j] < keys[j-1]; j-- {
+				keys[j], keys[j-1] = keys[j-1], keys[j]
+			}
+		}
+		b.WriteByte('{')
+		for i, k := range keys {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			kb, _ := json.Marshal(k)
+			b.Write(kb)
+			b.WriteByte(':')
+			writeCanonicalJSON(x[k], b)
+		}
+		b.WriteByte('}')
+	case []any:
+		b.WriteByte('[')
+		for i, item := range x {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			writeCanonicalJSON(item, b)
+		}
+		b.WriteByte(']')
+	case json.Number:
+		b.WriteString(canonicalJSONNumber(string(x)))
+	case string, bool, nil:
+		encoded, _ := json.Marshal(x)
+		b.Write(encoded)
+	default:
+		encoded, _ := json.Marshal(x)
+		b.Write(encoded)
 	}
-	return string(b)
+}
+
+func canonicalJSONNumber(raw string) string {
+	s := raw
+	sign := ""
+	if strings.HasPrefix(s, "-") {
+		sign, s = "-", s[1:]
+	}
+	exp := 0
+	if i := strings.IndexAny(s, "eE"); i >= 0 {
+		e, err := strconv.Atoi(s[i+1:])
+		if err != nil {
+			return raw
+		}
+		exp, s = e, s[:i]
+	}
+	intPart, frac := s, ""
+	if i := strings.IndexByte(s, '.'); i >= 0 {
+		intPart, frac = s[:i], s[i+1:]
+	}
+	digits := intPart + frac
+	pos := len(intPart) + exp
+	for len(digits) > 0 && digits[0] == '0' {
+		digits, pos = digits[1:], pos-1
+	}
+	digits = strings.TrimRight(digits, "0")
+	if digits == "" {
+		return "0"
+	}
+	mant := digits[:1]
+	if len(digits) > 1 {
+		mant += "." + digits[1:]
+	}
+	return sign + mant + "e" + strconv.Itoa(pos-1)
 }
 
 func replayableTool(params json.RawMessage) bool {
