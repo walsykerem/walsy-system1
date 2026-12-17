@@ -30,8 +30,8 @@ var buildTargets = map[string][2]string{
 
 const (
 	buildTargetFile = "build-target.txt"
-	maxBuildTail     = 4096
-	errSourceDir     = "source directory not found; run the dashboard from the repo root"
+	maxBuildTail    = 4096
+	errSourceDir    = "source directory not found; run the dashboard from the repo root"
 )
 
 // buildTimeout is one budget shared by vet, build and test; a test may shorten
@@ -269,6 +269,31 @@ func workTreeDirty(ctx context.Context, dir string) (bool, error) {
 	return strings.TrimSpace(string(out)) != "", nil
 }
 
+// workTreeRevision returns the checked-out commit for a git work tree. A
+// non-git directory has no revision, while a work tree whose HEAD cannot be
+// read refuses to guess rather than reusing a stale cache entry.
+func workTreeRevision(ctx context.Context, dir string) (string, error) {
+	if !inWorkTree(ctx, dir) {
+		return "", nil
+	}
+	out, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--verify", "HEAD").Output()
+	if err != nil {
+		return "", fmt.Errorf("git HEAD in %s failed: %w", dir, err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// buildCacheID ties a cached binary to the release tag and commit it was built from.
+func buildCacheID(version, revision string) string {
+	if version == "" {
+		return ""
+	}
+	if revision == "" {
+		return version
+	}
+	return version + "@" + revision
+}
+
 // Pre-check and post-build check; vars so tests never invoke the toolchain.
 var runGoVet = func(ctx context.Context, dir string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "go", "vet", "./...")
@@ -352,11 +377,18 @@ func handleUIBuild(w http.ResponseWriter, r *http.Request, sourceDir string) {
 		renderBuildResult(w, "BUILD REFUSED: WORKING TREE HAS UNCOMMITTED CHANGES\ncommit or stash them first: the binary is built from HEAD, so vet and tests must describe the same code")
 		return
 	}
-	// A binary already built from this release is reused as-is. A stale binary
-	// from an older release is not deleted up front: installBuild rotates .prev
-	// only after a successful build, so deleting here would leave a failed
-	// build with neither the live binary nor its backup.
-	if installed == version && version != "" {
+	revision, err := workTreeRevision(ctx, sourceDir)
+	if err != nil {
+		renderBuildResult(w, "BUILD REFUSED: "+err.Error())
+		return
+	}
+	cacheID := buildCacheID(version, revision)
+	// A binary already built from this release and commit is reused as-is. A
+	// stale binary from an older release or commit is not deleted up front:
+	// installBuild rotates .prev only after a successful build, so deleting
+	// here would leave a failed build with neither the live binary nor its
+	// backup.
+	if installed == cacheID && cacheID != "" {
 		if _, err := os.Stat(filepath.Join(sourceDir, rel)); err == nil {
 			renderBuildResult(w, "BUILD OK: "+rel+" ("+goos+"/"+goarch+") (version "+version+" cached)")
 			return
@@ -412,8 +444,8 @@ func handleUIBuild(w http.ResponseWriter, r *http.Request, sourceDir string) {
 			renderBuildResult(w, "BUILD FAILED: NEW BINARY NOT INSTALLED\n"+err.Error()+"\n"+tail)
 			return
 		}
-		if version != "" {
-			if err := saveInstalledBuildVersionFn(goos, goarch, version); err != nil {
+		if cacheID != "" {
+			if err := saveInstalledBuildVersionFn(goos, goarch, cacheID); err != nil {
 				// The swap succeeded but the version write failed: keep the old
 				// binary live, never leave rel missing with only .prev behind.
 				prev := filepath.Join(sourceDir, rel+".prev")

@@ -333,6 +333,48 @@ func withStateFileNamedLock(name string, fn func() error) error {
 	return withStateFileLock(filepath.Join(dir, name), 2*time.Second, fn)
 }
 
+// withStateFileLocks takes named locks in sorted order so multi-file updates
+// cannot deadlock with each other.
+func withStateFileLocks(names []string, fn func() error) error {
+	sorted := append([]string(nil), names...)
+	sort.Strings(sorted)
+	var run func(int) error
+	run = func(i int) error {
+		if i == len(sorted) {
+			return fn()
+		}
+		return withStateFileNamedLock(sorted[i], func() error { return run(i + 1) })
+	}
+	return run(0)
+}
+
+type stateFileSnapshot struct {
+	path    string
+	existed bool
+	data    []byte
+}
+
+func snapshotStateFile(path string) (stateFileSnapshot, error) {
+	if _, err := os.Lstat(path); err != nil {
+		if os.IsNotExist(err) {
+			return stateFileSnapshot{path: path}, nil
+		}
+		return stateFileSnapshot{}, err
+	}
+	data, err := readStateFile(path)
+	if err != nil {
+		return stateFileSnapshot{}, err
+	}
+	return stateFileSnapshot{path: path, existed: true, data: data}, nil
+}
+
+func (s stateFileSnapshot) restore() error {
+	if !s.existed {
+		return removeStateFile(s.path)
+	}
+	return writeStateFile(s.path, s.data)
+}
+
 func saveModels(models map[string][]string) error {
 	return withStateFileNamedLock("models.txt", func() error { return writeModelsLocked(models) })
 }

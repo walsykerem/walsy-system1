@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -480,53 +481,127 @@ func applyProviderSheet(req sheetProviderRequest, preserveModels bool) error {
 		}
 		models = append(models, m)
 	}
-	// The key is written first: a duplicate or over-limit key is an operator
-	// mistake, and rewriting the model list before rejecting it left the sheet
-	// half-applied. An empty key field means "keep" unless the user explicitly
-	// asks to clear; append instead of replace so the other slots survive.
-	if req.ClearKey {
-		if err := saveKey(req.Name, ""); err != nil {
-			return errStateWriteFailed
-		}
-	} else if req.Key != "" {
-		// Return the typed refusal: errKeyDuplicate and errKeyLimit are what the
-		// operator can act on, and flattening them into "state write failed"
-		// sends them hunting a storage fault that does not exist.
-		if err := addKey(req.Name, req.Key); err != nil {
-			return err
-		}
+	keyAction := req.ClearKey || req.Key != ""
+	needModels := !preserveModels
+	if !keyAction && !needModels {
+		return nil
 	}
-	if !preserveModels {
-		err := updateModels(func(all map[string][]string) error {
+	keyPath, err := keyFilePath(req.Name)
+	if err != nil {
+		return errStateUnavailable
+	}
+	dir, err := stateDir()
+	if err != nil {
+		return errStateUnavailable
+	}
+	locks := make([]string, 0, 3)
+	if keyAction {
+		locks = append(locks, "key-"+filepath.Base(keyPath))
+	}
+	if needModels {
+		locks = append(locks, "combo.txt", "models.txt")
+	}
+	if keyAction {
+		keyListMu.Lock()
+		defer keyListMu.Unlock()
+	}
+	return withStateFileLocks(locks, func() error {
+		var keys []string
+		if keyAction {
+			var loadErr error
+			keys, loadErr = loadKeys(req.Name)
+			if loadErr != nil {
+				return loadErr
+			}
+			if !req.ClearKey {
+				for _, existing := range keys {
+					if existing == req.Key {
+						return errKeyDuplicate
+					}
+				}
+				if len(keys) >= maxKeysPerProvider {
+					return errKeyLimit
+				}
+			}
+		}
+		var nextModels map[string][]string
+		var nextCombo []stateStep
+		comboChanged := false
+		if needModels {
+			all, loadErr := loadModels()
+			if loadErr != nil {
+				return errStateUnavailable
+			}
 			all[req.Name] = models
-			return nil
-		})
-		if errors.Is(err, errStateLoad) {
-			return errStateUnavailable
-		}
-		if err != nil {
-			return errStateWriteFailed
-		}
-		kept := make(map[string]bool, len(models))
-		for _, m := range models {
-			kept[m] = true
-		}
-		if err := updateCombo(func(steps []stateStep) ([]stateStep, error) {
+			nextModels = all
+			steps, loadErr := loadCombo()
+			if loadErr != nil {
+				return errStateWriteFailed
+			}
+			kept := make(map[string]bool, len(models))
+			for _, m := range models {
+				kept[m] = true
+			}
 			next := steps[:0]
 			for _, s := range steps {
 				if s.Provider != req.Name || s.Model == "" || kept[s.Model] {
 					next = append(next, s)
 				}
 			}
-			if len(next) == len(steps) {
-				return steps, errNoComboChange
+			if len(next) != len(steps) {
+				nextCombo = next
+				comboChanged = true
 			}
-			return next, nil
-		}); err != nil {
-			return errStateWriteFailed
 		}
-	}
-	return nil
+		applied := make([]stateFileSnapshot, 0, 3)
+		rollback := func() {
+			for i := len(applied) - 1; i >= 0; i-- {
+				_ = applied[i].restore()
+			}
+		}
+		apply := func(path string, write func() error) error {
+			snap, err := snapshotStateFile(path)
+			if err != nil {
+				return err
+			}
+			if err := write(); err != nil {
+				return err
+			}
+			applied = append(applied, snap)
+			return nil
+		}
+		comboPath := filepath.Join(dir, "combo.txt")
+		modelsPath := filepath.Join(dir, "models.txt")
+		if needModels {
+			if comboChanged {
+				if err := apply(comboPath, func() error { return writeComboLocked(nextCombo) }); err != nil {
+					rollback()
+					return errStateWriteFailed
+				}
+			}
+			if err := apply(modelsPath, func() error { return writeModelsLocked(nextModels) }); err != nil {
+				rollback()
+				return errStateWriteFailed
+			}
+		}
+		// The key is committed last: duplicate and limit checks happen before
+		// any state changes, and a failed retry can safely re-apply the rest.
+		if keyAction {
+			if req.ClearKey {
+				if err := apply(keyPath, func() error { return removeStateFile(keyPath) }); err != nil {
+					rollback()
+					return errStateWriteFailed
+				}
+			} else {
+				nextKeys := append(keys, req.Key)
+				if err := apply(keyPath, func() error { return writeKeyList(req.Name, nextKeys) }); err != nil {
+					rollback()
+					return err
+				}
+			}
+		}
+		return nil
+	})
 }
 
 func handleProviderSheet(w http.ResponseWriter, r *http.Request) {

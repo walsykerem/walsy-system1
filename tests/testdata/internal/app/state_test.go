@@ -443,7 +443,7 @@ func TestSheetModelReplacementPrunesCombo(t *testing.T) {
 	s, _ := dashboardTestServer(t)
 
 	if code := postJSONTest(t, s.URL+"/api/providers/sheet", sheetProviderRequest{
-		Name: "Evren System One", Models: []string{"m1", "m2"},
+		Name: "Evren System One", Key: "sk-old", Models: []string{"m1", "m2"},
 	}, nil); code != http.StatusOK {
 		t.Fatalf("sheet add: %d", code)
 	}
@@ -461,12 +461,21 @@ func TestSheetModelReplacementPrunesCombo(t *testing.T) {
 	if err := os.Chmod(comboPath, 0644); err != nil {
 		t.Fatal(err)
 	}
-	replace := sheetProviderRequest{Name: "Evren System One", Models: []string{"m1"}}
+	replace := sheetProviderRequest{Name: "Evren System One", Key: "sk-new", Models: []string{"m1"}}
 	if code := postJSONTest(t, s.URL+"/api/providers/sheet", replace, nil); code != http.StatusBadRequest {
 		t.Fatalf("sheet replace with unavailable combo: %d", code)
 	}
+	if models, err := loadModels(); err != nil || len(models["Evren System One"]) != 2 {
+		t.Fatalf("failed sheet replace changed models = %v (err %v)", models, err)
+	}
+	if keys, err := loadKeys("Evren System One"); err != nil || len(keys) != 1 || keys[0] != "sk-old" {
+		t.Fatalf("failed sheet replace changed keys = %v (err %v)", keys, err)
+	}
 	if err := os.Chmod(comboPath, 0600); err != nil {
 		t.Fatal(err)
+	}
+	if combo, err := loadCombo(); err != nil || len(combo) != 2 {
+		t.Fatalf("failed sheet replace changed combo = %v (err %v)", combo, err)
 	}
 	if code := postJSONTest(t, s.URL+"/api/providers/sheet", replace, nil); code != http.StatusOK {
 		t.Fatalf("sheet replace retry: %d", code)
@@ -477,6 +486,63 @@ func TestSheetModelReplacementPrunesCombo(t *testing.T) {
 	}
 	if len(combo) != 1 || combo[0].Provider != "Evren System One" || combo[0].Model != "m1" {
 		t.Fatalf("combo after sheet drop = %v, want only m1", combo)
+	}
+	if models, err := loadModels(); err != nil || len(models["Evren System One"]) != 1 || models["Evren System One"][0] != "m1" {
+		t.Fatalf("models after sheet drop = %v (err %v), want only m1", models, err)
+	}
+	if keys, err := loadKeys("Evren System One"); err != nil || len(keys) != 2 || keys[0] != "sk-old" || keys[1] != "sk-new" {
+		t.Fatalf("keys after sheet drop = %v (err %v), want both", keys, err)
+	}
+	t.Run("key write failure rollback", testSheetRollbackOnKeyWriteFailure)
+}
+
+func testSheetRollbackOnKeyWriteFailure(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	s, _ := dashboardTestServer(t)
+	if code := postJSONTest(t, s.URL+"/api/providers/sheet", sheetProviderRequest{
+		Name: "Evren System One", Key: "sk-old", Models: []string{"m1", "m2"},
+	}, nil); code != http.StatusOK {
+		t.Fatalf("sheet add: %d", code)
+	}
+	if code := postJSONTest(t, s.URL+"/api/combo", map[string]any{"steps": []comboStepJSON{
+		{Provider: "Evren System One", Model: "m1"},
+		{Provider: "Evren System One", Model: "m2"},
+	}}, nil); code != http.StatusOK {
+		t.Fatalf("combo save: %d", code)
+	}
+	keysDir := keysDirForHome(t)
+	if err := os.Chmod(keysDir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(keysDir, 0700) })
+	replace := sheetProviderRequest{Name: "Evren System One", Key: "sk-new", Models: []string{"m1"}}
+	if code := postJSONTest(t, s.URL+"/api/providers/sheet", replace, nil); code != http.StatusBadRequest {
+		t.Fatalf("sheet replace with unwritable keys dir: %d", code)
+	}
+	if err := os.Chmod(keysDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if models, err := loadModels(); err != nil || len(models["Evren System One"]) != 2 {
+		t.Fatalf("failed key write left models = %v (err %v), want [m1 m2]", models, err)
+	}
+	if combo, err := loadCombo(); err != nil || len(combo) != 2 {
+		t.Fatalf("failed key write left combo = %v (err %v), want two steps", combo, err)
+	}
+	if keys, err := loadKeys("Evren System One"); err != nil || len(keys) != 1 || keys[0] != "sk-old" {
+		t.Fatalf("failed key write left keys = %v (err %v), want sk-old", keys, err)
+	}
+	if code := postJSONTest(t, s.URL+"/api/providers/sheet", replace, nil); code != http.StatusOK {
+		t.Fatalf("sheet replace retry: %d", code)
+	}
+	if models, err := loadModels(); err != nil || len(models["Evren System One"]) != 1 || models["Evren System One"][0] != "m1" {
+		t.Fatalf("models after retry = %v (err %v), want only m1", models, err)
+	}
+	if combo, err := loadCombo(); err != nil || len(combo) != 1 || combo[0].Model != "m1" {
+		t.Fatalf("combo after retry = %v (err %v), want only m1", combo, err)
+	}
+	if keys, err := loadKeys("Evren System One"); err != nil || len(keys) != 2 || keys[1] != "sk-new" {
+		t.Fatalf("keys after retry = %v (err %v), want sk-new", keys, err)
 	}
 }
 

@@ -178,6 +178,69 @@ func TestBuildVersionInvalidatesInstalledBinary(t *testing.T) {
 	if builds != 3 || readBinary() != "built-3" {
 		t.Fatalf("new version not cached: builds=%d binary=%q", builds, readBinary())
 	}
+	t.Run("new commit same version", testBuildCacheInvalidatesOnNewCommitWithSameVersion)
+}
+
+// The same release.tag with a different commit must not reuse the previous
+// commit's binary.
+func testBuildCacheInvalidatesOnNewCommitWithSameVersion(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@e"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	git("init", "-q")
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("dist/\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "release.tag"), []byte("2.0.0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "-A")
+	git("commit", "-qm", "first")
+
+	builds := 0
+	origBuild, origVet, origTest := runGoBuild, runGoVet, runGoTest
+	t.Cleanup(func() { runGoBuild, runGoVet, runGoTest = origBuild, origVet, origTest })
+	runGoVet = func(context.Context, string) ([]byte, error) { return nil, nil }
+	runGoTest = func(context.Context, string) ([]byte, error) { return nil, nil }
+	runGoBuild = func(_ context.Context, d, out, _, _ string) ([]byte, error) {
+		builds++
+		return nil, os.WriteFile(filepath.Join(d, out), []byte("built-"+strconv.Itoa(builds)), 0755)
+	}
+	build := func() string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		handleUIBuild(rec, dashRequest(http.MethodPost, "/ui/build", nil), dir)
+		body := rec.Body.String()
+		if !strings.Contains(body, "BUILD OK") {
+			t.Fatalf("banner = %q", body)
+		}
+		return body
+	}
+
+	if got := build(); strings.Contains(got, "cached") {
+		t.Fatalf("fresh build reported cached: %q", got)
+	}
+	if got := build(); !strings.Contains(got, "cached") || builds != 1 {
+		t.Fatalf("same commit did not reuse binary: builds=%d body=%q", builds, got)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "code.txt"), []byte("changed\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "code.txt")
+	git("commit", "-qm", "second")
+	if got := build(); strings.Contains(got, "cached") || builds != 2 {
+		t.Fatalf("new commit reused stale binary: builds=%d body=%q", builds, got)
+	}
+	rel := filepath.Join("dist", "walsy-system1-"+runtime.GOOS+"-"+runtime.GOARCH)
+	if got, err := os.ReadFile(filepath.Join(dir, rel)); err != nil || string(got) != "built-2" {
+		t.Fatalf("binary after new commit = %q (err %v), want built-2", got, err)
+	}
 }
 
 func TestBuildSlotRejectsConcurrentBuild(t *testing.T) {
@@ -558,9 +621,6 @@ func TestBuildRefusesUncommittedWorkingTree(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "release.tag"), []byte("9.9.9\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := saveInstalledBuildVersion(runtime.GOOS, runtime.GOARCH, "9.9.9"); err != nil {
-		t.Fatal(err)
-	}
 	rel := filepath.Join("dist", "walsy-system1-"+runtime.GOOS+"-"+runtime.GOARCH)
 	if err := os.MkdirAll(filepath.Join(dir, "dist"), 0755); err != nil {
 		t.Fatal(err)
@@ -571,6 +631,13 @@ func TestBuildRefusesUncommittedWorkingTree(t *testing.T) {
 	// dist/ and release.tag must be committed, or they alone make the tree dirty.
 	git("add", "-A")
 	git("commit", "-qm", "version")
+	head, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saveInstalledBuildVersion(runtime.GOOS, runtime.GOARCH, buildCacheID("9.9.9", strings.TrimSpace(string(head)))); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module t\n\ngo 1.26\n// second edit\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
