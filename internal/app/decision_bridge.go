@@ -1204,16 +1204,29 @@ func (d *decisionBridge) enforcingGateLocked(guardKey string, request []byte, id
 		return nil, false
 	}
 	m := strings.ToLower(f.Method)
-	if m != "initialize" && m != "tools/call" {
+	tool := toolName(f.Params)
+	if m == "" {
 		return nil, false
 	}
-	tool := toolName(f.Params)
 	// JSON-RPC 2.0 forbids replying to a notification (no id): gate it silently.
 	block := func(msg string) ([]byte, bool) {
 		if len(f.ID) == 0 {
 			return nil, true
 		}
 		return rpcError(f.ID, -32001, msg), true
+	}
+	requestKey := guardKey
+	if len(f.ID) == 0 || bytes.Equal(bytes.TrimSpace(f.ID), []byte("null")) {
+		requestKey = ""
+	} else if requestKey == "" {
+		requestKey = rpcIDKey(f.ID)
+	}
+	if m != "initialize" && m != "tools/call" {
+		if !d.guard.noteForward(requestKey) {
+			routerAudit("writeguard", "reason", "guard-table-full")
+			return block("blocked: write guard request table full")
+		}
+		return nil, false
 	}
 	if soMode() == soModeEnforcing && !explicitCapability(unwrapParams(request, f)) {
 		routerAudit("gate", "reason", "cap-missing", "method", f.Method, "tool", tool)
@@ -1333,9 +1346,16 @@ func (d *decisionBridge) enforcingGateLocked(guardKey string, request []byte, id
 				"count", strconv.Itoa(max))
 			return block(budgetSteer(max))
 		}
+		if !d.guard.noteForward(guardKey) {
+			routerAudit("writeguard", "reason", "guard-table-full")
+			return block("blocked: write guard request table full")
+		}
 		if guard.commit != nil {
 			guard.commit()
 		}
+	} else if !d.guard.noteForward(requestKey) {
+		routerAudit("writeguard", "reason", "guard-table-full")
+		return block("blocked: write guard request table full")
 	}
 	return nil, false
 }

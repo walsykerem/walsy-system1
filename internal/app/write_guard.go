@@ -36,10 +36,11 @@ var pathArgs = []string{
 }
 
 type writeGuard struct {
-	mu      sync.Mutex
-	canon   map[string]string
-	seen    map[string]int
-	readTxn map[string]*pendingRead
+	mu       sync.Mutex
+	canon    map[string]string
+	seen     map[string]int
+	readTxn  map[string]*pendingRead
+	inflight map[string]int
 }
 
 // pendingRead holds the fresh paths of one in-flight read. A license becomes
@@ -201,10 +202,6 @@ func (g *writeGuard) check(tool string, args json.RawMessage) (string, bool) {
 	return c.reason, c.blocked
 }
 
-func (g *writeGuard) inspect(tool string, args json.RawMessage) guardCheck {
-	return g.inspectWith("", false, tool, args)
-}
-
 func (g *writeGuard) inspectID(id string, tool string, args json.RawMessage) guardCheck {
 	return g.inspectWith(id, true, tool, args)
 }
@@ -266,6 +263,9 @@ func (g *writeGuard) inspectWith(id string, deferRead bool, tool string, args js
 				// closed for both reads instead of activating the wrong path.
 				txn.paths = nil
 				txn.poisoned = true
+				return
+			}
+			if g.inflight[id] > 1 {
 				return
 			}
 			fresh := map[string]string{}
@@ -360,8 +360,31 @@ func (g *writeGuard) inspectWith(id string, deferRead bool, tool string, args js
 	return guardCheck{commit: seenCommit}
 }
 
-// guardReasonCode is the short code the audit log can hold; the full text
-// stays in the -32001 message.
+// noteForward records one client request id just before it is relayed. A
+// second in-flight request carrying the same id makes every reply for that id
+// ambiguous, so any pending read with that id is poisoned. The table is capped;
+// false tells the caller to refuse rather than grow it without bound.
+func (g *writeGuard) noteForward(id string) bool {
+	if id == "" {
+		return true
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.inflight == nil {
+		g.inflight = map[string]int{}
+	}
+	if g.inflight[id] > 0 {
+		if txn, ok := g.readTxn[id]; ok {
+			txn.paths = nil
+			txn.poisoned = true
+		}
+	} else if len(g.inflight) >= guardMaxPaths {
+		return false
+	}
+	g.inflight[id]++
+	return true
+}
+
 // resolveRead activates a pending read license only when the upstream response
 // reports success; an error or unusable reply discards the pending paths.
 func (g *writeGuard) resolveRead(id string, frame []byte) {
@@ -377,6 +400,11 @@ func (g *writeGuard) resolveRead(id string, frame []byte) {
 	failed := readResponseFailed(frame)
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if n := g.inflight[id]; n > 1 {
+		g.inflight[id] = n - 1
+	} else if n == 1 {
+		delete(g.inflight, id)
+	}
 	txn := g.readTxn[id]
 	delete(g.readTxn, id)
 	if failed || txn == nil || txn.poisoned {
@@ -413,6 +441,8 @@ func readResponseFailed(frame []byte) bool {
 	return res.IsError
 }
 
+// guardReasonCode is the short code the audit log can hold; the full text
+// stays in the -32001 message.
 func guardReasonCode(reason string) string {
 	switch {
 	case strings.HasPrefix(reason, "write to a path"):
@@ -754,7 +784,7 @@ func shellWrites(tool string, args json.RawMessage) ([]string, bool) {
 					continue
 				}
 				parts = append(parts, body)
-				targets, ok := shellWriteTargetsChecked(body, true)
+				targets, ok := shellWriteTargetsChecked(body, false)
 				if !ok {
 					return nil, false
 				}
@@ -809,6 +839,7 @@ func shellWriteTargetsChecked(body string, checkScripts bool) ([]string, bool) {
 // then not the path that gets written, so the caller must fail closed.
 func shellExpansion(body string) bool {
 	single, double, escaped := false, false, false
+	braceDepth := 0
 	for i := 0; i < len(body); i++ {
 		c := body[i]
 		if escaped {
@@ -839,58 +870,25 @@ func shellExpansion(body string) bool {
 		if (c == '>' || c == '<') && i+1 < len(body) && body[i+1] == '(' {
 			return true
 		}
-		if c == '{' && i+1 < len(body) && body[i+1] != ' ' && body[i+1] != '\t' && body[i+1] != '\n' && braceExpansionAt(body, i) {
-			return true
-		}
-	}
-	return false
-}
-
-func braceExpansionAt(body string, open int) bool {
-	depth := 0
-	for i := open; i < len(body); i++ {
-		switch body[i] {
-		case '\\':
-			i++
-		case '\'':
-			j := strings.IndexByte(body[i+1:], '\'')
-			if j < 0 {
-				return false
-			}
-			i += j + 1
-		case '"':
-			j := i + 1
-			for ; j < len(body); j++ {
-				if body[j] == '\\' {
-					j++
-					continue
-				}
-				if body[j] == '"' {
-					break
-				}
-			}
-			if j >= len(body) {
-				return false
-			}
-			i = j
+		switch c {
 		case '{':
-			depth++
-		case '}':
-			depth--
-			if depth == 0 {
-				return false
+			if i+1 < len(body) && body[i+1] != ' ' && body[i+1] != '\t' && body[i+1] != '\n' {
+				braceDepth++
 			}
-		case ',', ' ':
-			if depth > 0 && body[i] == ',' {
+		case ',':
+			if braceDepth > 0 {
 				return true
-			}
-			if body[i] == ' ' {
-				return false
 			}
 		case '.':
-			if depth > 0 && i+1 < len(body) && body[i+1] == '.' {
+			if braceDepth > 0 && i+1 < len(body) && body[i+1] == '.' {
 				return true
 			}
+		case '}':
+			if braceDepth > 0 {
+				braceDepth--
+			}
+		case ' ', '\t', '\n':
+			braceDepth = 0
 		}
 	}
 	return false
@@ -957,11 +955,13 @@ func shellScriptRunnerWrites(body string) bool {
 		if w.text == "." && !w.sep {
 			continue
 		}
-		switch filepath.Base(w.text) {
+		base := filepath.Base(w.text)
+		switch base {
 		case "sh", "bash", "zsh", "dash", "ksh", "fish", "source", ".":
 		default:
 			continue
 		}
+		inline := false
 		skipNext := false
 		for _, next := range words[i+1:] {
 			if next.sep {
@@ -975,12 +975,19 @@ func shellScriptRunnerWrites(body string) bool {
 				skipNext = false
 				continue
 			}
+			if t == "-" || t == "--" {
+				return true
+			}
 			if strings.HasPrefix(t, "-") {
 				if t == "--command" || (len(t) > 1 && t[1] != '-' && strings.ContainsRune(t[1:], 'c')) {
+					inline = true
 					skipNext = true
 				}
 				continue
 			}
+			return true
+		}
+		if skipNext || (!inline && base != "." && base != "source") {
 			return true
 		}
 	}
@@ -1221,6 +1228,10 @@ func commandName(words []shellWord, at int) (string, int, []string, bool) {
 			if !strings.HasPrefix(text, "-") {
 				break
 			}
+			if text == "--" {
+				at++
+				break
+			}
 			option := text
 			eq := strings.IndexByte(text, '=')
 			if eq >= 0 {
@@ -1229,11 +1240,42 @@ func commandName(words []shellWord, at int) (string, int, []string, bool) {
 			if name == "env" && envSplitStringOption(option) {
 				return "", at, out, false
 			}
+			canonical := option
+			isValue := false
+			takesNext := false
+			if strings.HasPrefix(option, "--") {
+				var ok bool
+				canonical, isValue, ok = resolveWrapperLong(name, option)
+				if !ok {
+					return "", at, out, false
+				}
+				if name == "sudo" && canonical == "--edit" {
+					return "", at, out, false
+				}
+			} else {
+				var ok bool
+				takesNext, ok = wrapperShortParse(name, option)
+				if !ok {
+					return "", at, out, false
+				}
+				isValue = takesNext || (len(option) > 2 && wrapperShortValue(name, option))
+				if name == "sudo" && strings.ContainsRune(option[1:], 'e') {
+					return "", at, out, false
+				}
+			}
 			// time's -o writes a timing file even when its own command is
 			// read-only, so the wrapper target must survive the skip below.
-			if name == "time" && (option == "-o" || option == "--output" || option == "-a" || option == "--append") {
+			if name == "time" && (canonical == "--output" || canonical == "--append" || strings.HasPrefix(option, "-o") || strings.HasPrefix(option, "-a")) {
 				value := ""
-				if eq >= 0 {
+				if strings.HasPrefix(option, "--") {
+					if eq >= 0 {
+						value = text[eq+1:]
+					} else if at+1 < len(words) && !words[at+1].sep {
+						value = words[at+1].text
+					}
+				} else if len(option) > 2 && !strings.HasPrefix(option, "--") {
+					value = option[2:]
+				} else if eq >= 0 {
 					value = text[eq+1:]
 				} else if at+1 < len(words) && !words[at+1].sep {
 					value = words[at+1].text
@@ -1242,15 +1284,16 @@ func commandName(words []shellWord, at int) (string, int, []string, bool) {
 					out = append(out, p)
 				}
 			}
-			if eq < 0 && wrapperOptionTakesNext(name, text) && at+1 < len(words) && !words[at+1].sep {
+			if eq < 0 && (takesNext || isValue && strings.HasPrefix(option, "--")) && at+1 < len(words) && !words[at+1].sep {
 				at += 2
 				continue
 			}
 			at++
 		}
 		at = skipAssignments(words, at)
-		// timeout's first operand is the duration, not the command.
-		if name == "timeout" && at < len(words) && words[at].text != "" && !words[at].sep {
+		// timeout, chrt and taskset take positional operands before the command.
+		if (name == "timeout" || name == "chrt" || name == "taskset") && at < len(words) &&
+			words[at].text != "" && !strings.HasPrefix(words[at].text, "-") && !words[at].sep {
 			at++
 			at = skipAssignments(words, at)
 		}
@@ -1258,6 +1301,9 @@ func commandName(words []shellWord, at int) (string, int, []string, bool) {
 			return "", at, out, true
 		}
 		name = filepath.Base(words[at].text)
+	}
+	if name == "sudoedit" {
+		return "", at, out, false
 	}
 	return name, at, out, true
 }
@@ -1396,11 +1442,34 @@ var (
 		"env":     opts("-u", "-C", "--unset", "--chdir"),
 		"nice":    opts("-n", "--adjustment"),
 		"time":    opts("-o", "--output", "-a", "--append"),
+		"exec":    opts("-a"),
+		"doas":    opts("-u", "-C"),
 		"stdbuf":  schedulingValueOpts,
 		"chrt":    schedulingValueOpts,
 		"ionice":  schedulingValueOpts,
 		"taskset": schedulingValueOpts,
 		"timeout": schedulingValueOpts,
+	}
+	wrapperFlagOpts = map[string]optionSet{
+		"sudo": opts("-A", "--askpass", "-b", "--background", "-E", "--preserve-env", "-e", "--edit",
+			"-H", "--set-home", "-i", "--login", "-K", "--remove-timestamp", "-k", "--reset-timestamp",
+			"-l", "--list", "-n", "--non-interactive", "-P", "--preserve-groups", "-S", "--stdin",
+			"-s", "--shell", "-V", "--version", "-v", "--validate", "-B", "--bell", "--no-update"),
+		"env":      opts("-i", "--ignore-environment", "-0", "--null", "-v", "--debug"),
+		"command":  opts("-p", "-v", "-V"),
+		"nice":     opts("--help", "--version"),
+		"time":     opts("-p", "--portability", "-v", "--verbose", "--help", "--version"),
+		"nohup":    opts("--help", "--version"),
+		"exec":     opts("-c", "-l"),
+		"doas":     opts("-L", "-n", "-s"),
+		"busybox":  opts("--list", "--help", "--version"),
+		"setsid":   opts("-c", "--ctty", "-f", "--fork", "-w", "--wait"),
+		"unbuffer": opts("-p"),
+		"stdbuf":   opts("--help", "--version"),
+		"chrt":     opts("--help", "--version"),
+		"ionice":   opts("--help", "--version"),
+		"taskset":  opts("--help", "--version"),
+		"timeout":  opts("-v", "--verbose", "--foreground", "--preserve-status", "--help", "--version"),
 	}
 )
 
@@ -1424,12 +1493,63 @@ func wrapperOptionTakesNext(wrapper, text string) bool {
 	if strings.Contains(text, "=") || !strings.HasPrefix(option, "-") || strings.HasPrefix(option, "--") || len(option) <= 2 {
 		return false
 	}
+	takesNext, ok := wrapperShortParse(wrapper, option)
+	return ok && takesNext
+}
+
+func wrapperShortValue(wrapper, option string) bool {
 	for i := 1; i < len(option); i++ {
-		if wrapperValueOption(wrapper, "-"+string(option[i])) {
-			return i == len(option)-1
+		if wrapperValueOpts[wrapper].has("-" + string(option[i])) {
+			return true
 		}
 	}
 	return false
+}
+
+func wrapperShortParse(wrapper, option string) (bool, bool) {
+	if !strings.HasPrefix(option, "-") || strings.HasPrefix(option, "--") || len(option) < 2 {
+		return false, false
+	}
+	for i := 1; i < len(option); i++ {
+		short := "-" + string(option[i])
+		if wrapperValueOpts[wrapper].has(short) {
+			return i == len(option)-1, true
+		}
+		if !wrapperFlagOpts[wrapper].has(short) {
+			return false, false
+		}
+	}
+	return false, true
+}
+
+func resolveWrapperLong(wrapper, option string) (string, bool, bool) {
+	if !strings.HasPrefix(option, "--") {
+		return "", false, false
+	}
+	values, flags := wrapperValueOpts[wrapper], wrapperFlagOpts[wrapper]
+	if values.has(option) {
+		return option, true, true
+	}
+	if flags.has(option) {
+		return option, false, true
+	}
+	match := ""
+	isValue := false
+	matches := 0
+	for candidate := range values {
+		if strings.HasPrefix(candidate, "--") && strings.HasPrefix(candidate, option) {
+			match, isValue, matches = candidate, true, matches+1
+		}
+	}
+	for candidate := range flags {
+		if strings.HasPrefix(candidate, "--") && strings.HasPrefix(candidate, option) {
+			match, isValue, matches = candidate, false, matches+1
+		}
+	}
+	if matches == 1 {
+		return match, isValue, true
+	}
+	return "", false, false
 }
 
 // wrapperOutputTargets names files written by a wrapper's own options, not by
@@ -1490,11 +1610,6 @@ func fromArgs(fn func([]shellWord) ([]string, bool)) writeExtractor {
 	return func(_ string, args []shellWord) ([]string, bool) { return fn(args) }
 }
 
-// fromPaths adapts an extractor that only ever names paths.
-func fromPaths(fn func([]shellWord) []string) writeExtractor {
-	return func(_ string, args []shellWord) ([]string, bool) { return fn(args), true }
-}
-
 // operandTargets names every non-option operand. valueOpts lists options whose
 // value is data, not a target; related tools share this walk.
 func operandTargets(_ string, args []shellWord) ([]string, bool) {
@@ -1541,7 +1656,9 @@ func rmTargets(name string, args []shellWord) ([]string, bool) {
 			continue
 		}
 		opt := optionName(w.text)
-		if opt == "--recursive" || (len(opt) > 1 && opt[0] == '-' && opt[1] != '-' && strings.ContainsAny(opt[1:], "rR")) {
+		if matched, ok := resolveLongOption(opt, "--force", "--interactive", "--one-file-system",
+			"--no-preserve-root", "--preserve-root", "--recursive", "--dir", "--verbose", "--help", "--version"); ok && matched == "--recursive" ||
+			(len(opt) > 1 && opt[0] == '-' && opt[1] != '-' && strings.ContainsAny(opt[1:], "rR")) {
 			recursive = true
 		}
 	}
@@ -1696,6 +1813,25 @@ func copyTargets(name string, args []shellWord) ([]string, bool) {
 
 // modeTargets handles chmod/chown/chgrp/chflags. The first operand is the mode
 // or owner unless --reference makes the operands paths.
+func resolveLongOption(option string, candidates ...string) (string, bool) {
+	for _, candidate := range candidates {
+		if option == candidate {
+			return candidate, true
+		}
+	}
+	match := ""
+	matches := 0
+	for _, candidate := range candidates {
+		if strings.HasPrefix(candidate, option) {
+			match, matches = candidate, matches+1
+		}
+	}
+	if matches == 1 && len(option) > 2 {
+		return match, true
+	}
+	return "", false
+}
+
 func modeTargets(_ string, args []shellWord) ([]string, bool) {
 	mode, reference := false, false
 	endOpts := false
@@ -1708,7 +1844,9 @@ func modeTargets(_ string, args []shellWord) ([]string, bool) {
 		}
 		if !endOpts && (w == "" || strings.HasPrefix(w, "-")) {
 			opt := optionName(w)
-			if opt == "-r" || opt == "--reference" || strings.HasPrefix(w, "--reference=") {
+			matched, ok := resolveLongOption(opt, "--reference", "--recursive", "--changes", "--silent",
+				"--quiet", "--verbose", "--no-preserve-root", "--preserve-root", "--help", "--version")
+			if opt == "-r" || (ok && matched == "--reference") {
 				reference = true
 				if !strings.Contains(w, "=") && j+1 < len(args) {
 					j++
@@ -1770,14 +1908,10 @@ func patchTargets(_ string, args []shellWord) ([]string, bool) {
 		return nil, false
 	}
 	if dryRun {
-		return out, true
+		return nil, true
 	}
 	for _, p := range out {
-		for _, suffix := range []string{".orig", ".rej", ".rej.orig"} {
-			if _, err := os.Lstat(p + suffix); err == nil {
-				out = append(out, p+suffix)
-			}
-		}
+		out = append(out, p+".orig", p+".rej", p+".rej.orig")
 	}
 	return out, true
 }
@@ -1940,7 +2074,7 @@ var commandWriteExtractors = map[string]writeExtractor{
 	"sqlite3": sqliteGuardedTargets,
 	"gzip":    compressionTargets, "gunzip": compressionTargets, "bzip2": compressionTargets,
 	"bunzip2": compressionTargets, "xz": compressionTargets, "unxz": compressionTargets, "zip": compressionTargets,
-	"xargs": failClosed, "awk": awkOnly, "gawk": awkOnly,
+	"xargs": failClosed, "awk": awkOnly, "gawk": awkOnly, "eval": failClosed,
 }
 
 // writeExtractorFor resolves a GNU-prefixed binary (gsed, gcp, ginstall) to the
@@ -2005,23 +2139,134 @@ var shellControlKeywords = stringKeySet("if", "then", "elif", "else", "while", "
 // replace their file operands in place (or create a sibling archive), so each
 // operand is a write. Stdout and list/test modes write no file; a mode whose
 // operands cannot be named fails closed.
+var compressorLongOpts = []string{
+	"--stdout", "--to-stdout", "--list", "--test", "--decompress", "--uncompress",
+	"--force", "--keep", "--best", "--fast", "--verbose", "--quiet", "--name", "--no-name",
+	"--recursive", "--suffix", "--help", "--version", "--license", "--synchronous", "--rsyncable", "--extreme",
+}
+
 func compressionTargets(name string, args []shellWord) ([]string, bool) {
+	if name == "zip" {
+		return zipTargets(args)
+	}
+	suffix := ".gz"
+	decompress := false
+	switch name {
+	case "gunzip":
+		decompress = true
+	case "bzip2", "bunzip2":
+		suffix = ".bz2"
+		decompress = name == "bunzip2"
+	case "xz", "unxz":
+		suffix = ".xz"
+		decompress = name == "unxz"
+	}
 	readOnly := false
+	endOptions := false
+	var operands []string
 	for _, w := range args {
-		opt := optionName(w.text)
-		switch opt {
-		case "--stdout", "--to-stdout", "-l", "--list", "-t", "--test", "--help":
-			readOnly = true
-		case "-c":
-			if name != "zip" {
-				readOnly = true
-			}
+		t := w.text
+		if t == "" {
+			continue
 		}
+		if !endOptions && t == "--" {
+			endOptions = true
+			continue
+		}
+		if !endOptions && t[0] == '-' {
+			if t == "-" {
+				continue
+			}
+			if strings.HasPrefix(t, "--") {
+				matched, ok := resolveLongOption(optionName(t), compressorLongOpts...)
+				if !ok {
+					return nil, false
+				}
+				switch matched {
+				case "--stdout", "--to-stdout", "--list", "--test", "--help", "--version", "--license":
+					readOnly = true
+				case "--decompress", "--uncompress":
+					decompress = true
+				case "--recursive", "--suffix":
+					return nil, false
+				}
+				continue
+			}
+			for _, ch := range t[1:] {
+				switch ch {
+				case 'c', 'l', 't', 'h', 'V':
+					readOnly = true
+				case 'd':
+					decompress = true
+				case 'S', 'r':
+					return nil, false
+				case 'f', 'k', 'v', 'q', 'n', 'N', 'e', 's', 'a', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+				default:
+					return nil, false
+				}
+			}
+			continue
+		}
+		operands = append(operands, t)
 	}
 	if readOnly {
-		if name != "zip" {
-			return nil, true
+		return nil, true
+	}
+	var out []string
+	for _, operand := range operands {
+		p := rawPath(operand)
+		if p == "" {
+			continue
 		}
+		out = append(out, p)
+		if decompress {
+			if !strings.HasSuffix(p, suffix) {
+				return nil, false
+			}
+			out = append(out, strings.TrimSuffix(p, suffix))
+		} else {
+			out = append(out, p+suffix)
+		}
+	}
+	return out, true
+}
+
+func zipTargets(args []shellWord) ([]string, bool) {
+	readOnly := false
+	move, stdinList := false, false
+	for _, w := range args {
+		t := w.text
+		if t == "" {
+			continue
+		}
+		if t == "-lf" || strings.HasPrefix(t, "-lf") {
+			return nil, false
+		}
+		if strings.HasPrefix(t, "--") {
+			if t == "--move" {
+				move = true
+			}
+			continue
+		}
+		if strings.HasPrefix(t, "-") && len(t) > 1 {
+			for _, ch := range t[1:] {
+				if ch == 'm' {
+					move = true
+				}
+				if ch == '@' {
+					stdinList = true
+				}
+			}
+		}
+		switch optionName(t) {
+		case "--list", "-l", "--test", "-t":
+			readOnly = true
+		}
+	}
+	if move && stdinList {
+		return nil, false
+	}
+	if readOnly {
 		var operands []shellWord
 		for _, w := range args {
 			if w.text != "" && !strings.HasPrefix(w.text, "-") {
@@ -2217,7 +2462,7 @@ func gitWriteTargets(args []shellWord) ([]string, bool) {
 var (
 	gitOutputSubs     = stringKeySet("archive", "diff", "show", "log")
 	gitFailClosedSubs = stringKeySet("clean", "config", "format-patch", "reset",
-		"apply", "am", "stash", "merge", "rebase", "pull", "cherry-pick", "revert",
+		"apply", "am", "stash", "merge", "merge-file", "rebase", "pull", "cherry-pick", "revert",
 		"switch", "worktree", "submodule", "init", "update-index", "checkout-index", "sparse-checkout",
 		"rm", "mv")
 )
@@ -2686,8 +2931,9 @@ func tarTargets(args []shellWord) ([]string, bool) {
 		cluster := ""
 		if strings.HasPrefix(w, "-") && len(w) >= 2 {
 			cluster = w[1:]
-		} else if !strings.HasPrefix(w, "-") && tarModeCluster(w) {
-			// tar accepts dashless clusters such as `tar xf ARCH`, `tar cf OUT SRC`.
+		} else if i == 0 && tarModeCluster(w) {
+			// tar accepts a dashless cluster only as its first argument; a later
+			// operand such as "tmp" contains mode letters and must stay a path.
 			cluster = w
 		} else {
 			continue
@@ -2870,11 +3116,14 @@ func unzipTargets(args []shellWord) ([]string, bool) {
 }
 
 var opensslOutfileOpts = opts("-out", "-keyout", "-writerand", "-sess_out", "-keylogfile", "-msgfile",
-	"-reqout", "-respout", "-certsout", "-outpubkey", "-secret")
+	"-reqout", "-respout", "-certsout", "-outpubkey", "-secret", "-CAserial")
 
 // opensslCommandTargets names files an openssl subcommand writes through its
 // outfile options; directory or unmodeled -out* options fail closed.
 func opensslCommandTargets(args []shellWord) ([]string, bool) {
+	if len(args) > 0 && args[0].text == "rehash" {
+		return nil, false
+	}
 	var out []string
 	add := func(target string) bool {
 		p := rawPath(target)
@@ -2887,7 +3136,7 @@ func opensslCommandTargets(args []shellWord) ([]string, bool) {
 	for i := 0; i < len(args); i++ {
 		w := args[i].text
 		opt, value, hasEq := strings.Cut(w, "=")
-		if opt == "-outdir" {
+		if opt == "-outdir" || opt == "-CAcreateserial" {
 			return nil, false
 		}
 		if opensslOutfileOpts.has(opt) || opensslOutfileOpts.has(w) {
@@ -3682,10 +3931,41 @@ var sqliteReadOnlyDots = stringKeySet(
 	".timer", ".vars", ".version", ".width",
 )
 
+func stripSQLComments(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		if s[i] == '-' && i+1 < len(s) && s[i+1] == '-' {
+			b.WriteByte(' ')
+			i += 2
+			for i < len(s) && s[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if s[i] == '/' && i+1 < len(s) && s[i+1] == '*' {
+			b.WriteByte(' ')
+			end := strings.Index(s[i+2:], "*/")
+			if end < 0 {
+				b.WriteString(s[i+2:])
+				break
+			}
+			i += end + 4
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
 func sqliteInlineWrite(arg string) bool {
-	low := strings.ToLower(strings.TrimSpace(arg))
-	if strings.HasPrefix(low, ".") {
-		token := low
+	low := strings.ToLower(strings.TrimSpace(stripSQLComments(arg)))
+	for _, line := range strings.Split(low, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, ".") {
+			continue
+		}
+		token := line
 		if end := strings.IndexAny(token, " \t\n\r;"); end >= 0 {
 			token = token[:end]
 		}
@@ -3693,8 +3973,10 @@ func sqliteInlineWrite(arg string) bool {
 			return true
 		}
 	}
-	for _, kw := range []string{"vacuum", "attach ", "create ", "insert ", "update ", "delete ", "drop ", "alter ", "replace "} {
-		if strings.Contains(low, kw) {
+	norm := strings.Join(strings.Fields(low), " ")
+	for _, kw := range []string{"vacuum", "attach ", "create ", "insert ", "update ", "delete ", "drop ", "alter ", "replace ",
+		"writefile", "edit(", "edit (", "load_extension"} {
+		if strings.Contains(norm, kw) {
 			return true
 		}
 	}

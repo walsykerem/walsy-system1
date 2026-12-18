@@ -124,7 +124,7 @@ func TestR1WriteGuardEndOfOptionsTargets(t *testing.T) {
 			t.Errorf("%q: targets=%v ok=%v, want [%s]", tc.cmd, targets, ok, tc.want)
 		}
 	}
-	if targets, ok := shellWriteTargets("patch -- -o"); !ok || len(targets) != 1 || targets[0] != "-o" {
+	if targets, ok := shellWriteTargets("patch -- -o"); !ok || len(targets) != 4 || targets[0] != "-o" || targets[1] != "-o.orig" || targets[2] != "-o.rej" || targets[3] != "-o.rej.orig" {
 		t.Errorf("patch -- -o: targets=%v ok=%v", targets, ok)
 	}
 	g := &writeGuard{}

@@ -36,7 +36,7 @@ var diffEnvRef = regexp.MustCompile(`^\$(?:\{[^}]*\}|[A-Z_][A-Z0-9_]*)$`)
 // other wholesale deleters (find -delete, git clean, redirect-to-empty) are
 // not. Upgrade when a client ships tools/list schemas that name a shell, so the
 // scan can be wider.
-var destructiveCommand = regexp.MustCompile("(?i)(^|[\\s;&|(\"'\\x60])(?:\\S*/)?(rm\\s+[^|;&\\n]*(?:-[firvdR]*[rfR][firvdR]*\\b|--[a-z-]*(?:recursive|force))|mkfs(\\.[a-z0-9]+)?\\b|dd\\s+[^|;]*\\bof=|shred\\b|truncate\\s+(-s\\s*|--size[=\\s]*)?0\\b)")
+var destructiveCommand = regexp.MustCompile("(?i)(^|[\\s;&|(\"'\\x60])(?:\\S*/)?(rm\\s+[^|;&\\n]*(?:-[firvdR]*[rfR][firvdR]*\\b|--(?:r|f)[a-z-]*)|mkfs(\\.[a-z0-9]+)?\\b|dd\\s+[^|;]*\\bof=|shred\\b|truncate\\s+(-s\\s*|--size[=\\s]*)?0\\b)")
 
 // diffSecurityCheck is the write gate's security precheck: it scans only the
 // lines the write ADDS, so a file that already carries a secret does not block

@@ -1518,7 +1518,7 @@ func TestWriteGuardPatchAttachedValue(t *testing.T) {
 	if !ok {
 		t.Fatal("patch --input= should expose target")
 	}
-	want := []string{"/tmp/target"}
+	want := []string{"/tmp/target", "/tmp/target.orig", "/tmp/target.rej", "/tmp/target.rej.orig"}
 	if strings.Join(targets, ",") != strings.Join(want, ",") {
 		t.Fatalf("targets = %v, want %v", targets, want)
 	}
@@ -1953,15 +1953,14 @@ func TestWriteGuardOptionalLongOptionsDoNotHideTargets(t *testing.T) {
 	if reason, blocked := g.check("run_command", runArgs("cp "+src+" --preserve "+unread)); blocked {
 		t.Fatalf("read-licensed cp destination blocked: %q", reason)
 	}
-	if err := os.WriteFile(unread+".rej", []byte("reject"), 0600); err != nil {
-		t.Fatal(err)
-	}
 	g = &writeGuard{}
 	g.check("read_file", readArgs(unread))
 	if reason, blocked := g.check("run_command", runArgs("patch --ifdef SYM "+unread)); !blocked {
-		t.Fatalf("patch with unread existing reject path allowed: %q", reason)
+		t.Fatalf("patch with unlicensed companion paths allowed: %q", reason)
 	}
+	g.check("read_file", readArgs(unread+".orig"))
 	g.check("read_file", readArgs(unread+".rej"))
+	g.check("read_file", readArgs(unread+".rej.orig"))
 	if reason, blocked := g.check("run_command", runArgs("patch --ifdef SYM "+unread)); blocked {
 		t.Fatalf("read-licensed explicit patch target blocked: %q", reason)
 	}
@@ -2307,18 +2306,15 @@ func checkWriteGuardRound6Findings(t *testing.T) {
 		g := &writeGuard{}
 		g.inspectID("patch-read", "read_file", readArgs(target)).commit()
 		g.resolveRead("patch-read", []byte(`{"jsonrpc":"2.0","id":"patch-read","result":{"content":[]}}`))
-		allowedCmd(t, g, cmd)
+		blockedCmd(t, g, cmd)
 		for _, suffix := range []string{".orig", ".rej", ".rej.orig"} {
 			aux := target + suffix
-			if err := os.WriteFile(aux, []byte("backup"), 0600); err != nil {
-				t.Fatal(err)
-			}
 			blockedCmd(t, g, cmd)
 			id := "patch-aux" + suffix
 			g.inspectID(id, "read_file", readArgs(aux)).commit()
 			g.resolveRead(id, []byte(`{"jsonrpc":"2.0","id":"`+id+`","result":{"content":[]}}`))
-			allowedCmd(t, g, cmd)
 		}
+		allowedCmd(t, g, cmd)
 		dry := &writeGuard{}
 		dry.check("read_file", readArgs(unread))
 		allowedCmd(t, dry, "patch --dry-run "+unread)
@@ -2330,5 +2326,168 @@ func checkWriteGuardRound6Findings(t *testing.T) {
 		blockedCmd(t, &writeGuard{}, "2>/dev/null tee "+unread)
 		blockedCmd(t, &writeGuard{}, "tee > "+read+" "+unread)
 		allowedCmd(t, &writeGuard{}, "< "+read+" cat")
+	})
+}
+
+func TestWriteGuardRound7Findings(t *testing.T) {
+	runArgs := func(cmd string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	readArgs := func(path string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"path": path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	blockedCmd := func(t *testing.T, cmd string) {
+		t.Helper()
+		if reason, blocked := newWriteGuard().check("run_command", runArgs(cmd)); !blocked {
+			t.Fatalf("%q: write allowed: %q", cmd, reason)
+		}
+	}
+	allowedCmd := func(t *testing.T, g *writeGuard, cmd string) {
+		t.Helper()
+		if reason, blocked := g.check("run_command", runArgs(cmd)); blocked {
+			t.Fatalf("%q: refused: %q", cmd, reason)
+		}
+	}
+
+	t.Run("duplicate id across methods cannot resolve pending read", func(t *testing.T) {
+		_ = audCEnv(t)
+		unread := filepath.Join(t.TempDir(), "unread.txt")
+		readFrame := audCFrame(t, 1, "read_file", `{"path":`+strconv.Quote(unread)+`}`)
+		d := newDecisionBridge()
+		if out, blocked := d.enforcingGate(readFrame); blocked {
+			t.Fatalf("read refused: %s", out)
+		}
+		if out, blocked := d.enforcingGate([]byte(`{"jsonrpc":"2.0","id":1,"method":"ping"}`)); blocked {
+			t.Fatalf("ping refused: %s", out)
+		}
+		resp := []byte(`{"jsonrpc":"2.0","id":1,"result":{}}`)
+		d.guard.resolveRead(responseIDKey(resp), resp)
+		out, blocked := d.enforcingGate(audCFrame(t, 2, "write_file",
+			`{"path":`+strconv.Quote(unread)+`,"content":"ok"}`))
+		if !blocked || !strings.Contains(string(out), "never touched") {
+			t.Fatalf("duplicate id licensed write: blocked=%v wire=%s", blocked, out)
+		}
+	})
+
+	t.Run("earlier in-flight id keeps later read unlicensed", func(t *testing.T) {
+		_ = audCEnv(t)
+		unread := filepath.Join(t.TempDir(), "unread.txt")
+		d := newDecisionBridge()
+		if out, blocked := d.enforcingGate([]byte(`{"jsonrpc":"2.0","id":7,"method":"ping"}`)); blocked {
+			t.Fatalf("ping refused: %s", out)
+		}
+		if out, blocked := d.enforcingGate(audCFrame(t, 7, "read_file",
+			`{"path":`+strconv.Quote(unread)+`}`)); blocked {
+			t.Fatalf("read refused: %s", out)
+		}
+		resp := []byte(`{"jsonrpc":"2.0","id":7,"result":{}}`)
+		d.guard.resolveRead(responseIDKey(resp), resp)
+		out, blocked := d.enforcingGate(audCFrame(t, 8, "write_file",
+			`{"path":`+strconv.Quote(unread)+`,"content":"ok"}`))
+		if !blocked || !strings.Contains(string(out), "never touched") {
+			t.Fatalf("in-flight collision licensed write: blocked=%v wire=%s", blocked, out)
+		}
+	})
+
+	t.Run("sqlite multiline dots and tab-separated keywords fail closed", func(t *testing.T) {
+		for _, cmd := range []string{
+			"sqlite3 :memory: \"select 1;\n.output /tmp/pwn\"",
+			"sqlite3 :memory: \"select 1;\n.once /tmp/pwn\"",
+			"sqlite3 :memory: \"select 1;\n.shell touch /tmp/pwn\"",
+			"sqlite3 :memory: \"ATTACH\t'/tmp/pwn' AS x\"",
+			"sqlite3 :memory: \"CREATE\tTABLE x(a)\"",
+		} {
+			blockedCmd(t, cmd)
+		}
+	})
+
+	t.Run("tar mode-like operand does not disable archive check", func(t *testing.T) {
+		unread := filepath.Join(t.TempDir(), "unread.tar")
+		cmd := "tar cfv " + unread + " tmp"
+		targets, ok := shellWriteTargets(cmd)
+		if !ok || len(targets) != 1 || targets[0] != unread {
+			t.Fatalf("%q targets = %v,%v; want [%s]", cmd, targets, ok, unread)
+		}
+		blockedCmd(t, cmd)
+	})
+
+	t.Run("sqlite file functions fail closed", func(t *testing.T) {
+		for _, cmd := range []string{
+			"sqlite3 :memory: \"select writefile('/tmp/pwn','x')\"",
+			"sqlite3 :memory: \"select edit('/tmp/pwn')\"",
+			"sqlite3 :memory: \"select load_extension('/tmp/lib.so')\"",
+		} {
+			blockedCmd(t, cmd)
+		}
+		allowedCmd(t, newWriteGuard(), "sqlite3 :memory: \".tables\"")
+	})
+
+	t.Run("compressor derived outputs need licence", func(t *testing.T) {
+		dir := t.TempDir()
+		src := filepath.Join(dir, "f.txt")
+		gz := src + ".gz"
+		g := newWriteGuard()
+		g.check("read_file", readArgs(src))
+		blockedCmdWith := func(cmd string) {
+			t.Helper()
+			if reason, blocked := g.check("run_command", runArgs(cmd)); !blocked {
+				t.Fatalf("%q with unread derived output allowed: %q", cmd, reason)
+			}
+		}
+		blockedCmdWith("gzip -f " + src)
+		g.check("read_file", readArgs(gz))
+		allowedCmd(t, g, "gzip -f "+src)
+		allowedCmd(t, g, "gzip -df "+gz)
+		g2 := newWriteGuard()
+		g2.check("read_file", readArgs(gz))
+		if reason, blocked := g2.check("run_command", runArgs("gzip -df "+gz)); !blocked {
+			t.Fatalf("gunzip with unread derived output allowed: %q", reason)
+		}
+		blockedCmd(t, "gzip -S .z "+src)
+		blockedCmd(t, "gunzip "+src)
+	})
+
+	t.Run("zip move stdin list fails closed", func(t *testing.T) {
+		for _, cmd := range []string{
+			"zip -q -m move.zip -@",
+			"zip -qm move.zip -@",
+			"zip --move move.zip -@",
+		} {
+			blockedCmd(t, cmd)
+		}
+	})
+
+	t.Run("wrapper positional operands and edit modes", func(t *testing.T) {
+		for _, cmd := range []string{
+			"chrt 1 tee /tmp/unread",
+			"taskset 0x1 tee /tmp/unread",
+			"sudo -e /tmp/unread",
+			"sudo --edit /tmp/unread",
+			"sudo -Ae /tmp/unread",
+			"sudoedit /tmp/unread",
+		} {
+			blockedCmd(t, cmd)
+		}
+	})
+
+	t.Run("client responses do not fill in-flight table", func(t *testing.T) {
+		d := newDecisionBridge()
+		for i := 0; i < 1100; i++ {
+			frame := []byte(`{"jsonrpc":"2.0","id":` + strconv.Itoa(i) + `,"result":{}}`)
+			if out, blocked := d.enforcingGate(frame); blocked {
+				t.Fatalf("response %d blocked: %s", i, out)
+			}
+		}
+		if len(d.guard.inflight) != 0 {
+			t.Fatalf("response frames filled in-flight table: %d entries", len(d.guard.inflight))
+		}
 	})
 }

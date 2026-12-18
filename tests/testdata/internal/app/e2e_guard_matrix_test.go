@@ -1047,15 +1047,13 @@ func TestA2WGCompressionTargets(t *testing.T) {
 	for _, tc := range []struct {
 		cmd, want string
 	}{
-		{"gzip /tmp/a2wg.txt", "/tmp/a2wg.txt"},
-		{"gunzip /tmp/a2wg.gz", "/tmp/a2wg.gz"},
-		{"xz -k /tmp/a2wg.tar", "/tmp/a2wg.tar"},
+		{"gzip /tmp/a2wg.txt", "/tmp/a2wg.txt|/tmp/a2wg.txt.gz"},
+		{"gunzip /tmp/a2wg.gz", "/tmp/a2wg.gz|/tmp/a2wg"},
+		{"xz -k /tmp/a2wg.tar", "/tmp/a2wg.tar|/tmp/a2wg.tar.xz"},
 		{"gzip -c /tmp/a2wg.txt", ""},
 		{"gzip --list /tmp/a2wg.txt", ""},
 		{"gzip -t /tmp/a2wg.gz", ""},
-		// A mode outside the read-only set reaches the operand loop, where a
-		// leading-dash word is skipped instead of named as a write.
-		{"gzip --best /tmp/a2wg.txt", "/tmp/a2wg.txt"},
+		{"gzip --best /tmp/a2wg.txt", "/tmp/a2wg.txt|/tmp/a2wg.txt.gz"},
 	} {
 		targets, ok := shellWriteTargets(tc.cmd)
 		if !ok {
@@ -1075,8 +1073,14 @@ func TestA2WGCompressionTargets(t *testing.T) {
 	if _, blocked := gl.check("read_file", json.RawMessage(`{"path":"/tmp/a2wg.txt"}`)); blocked {
 		t.Fatal("read_file must license the path, not block")
 	}
+	if reason, blocked := gl.check("run_command", a2wg_cmdArgs("gzip /tmp/a2wg.txt")); !blocked {
+		t.Fatalf("gzip with unlicensed derived output allowed: %q", reason)
+	}
+	if _, blocked := gl.check("read_file", json.RawMessage(`{"path":"/tmp/a2wg.txt.gz"}`)); blocked {
+		t.Fatal("read_file must license derived output, not block")
+	}
 	if reason, blocked := gl.check("run_command", a2wg_cmdArgs("gzip /tmp/a2wg.txt")); blocked {
-		t.Fatalf("gzip after read blocked=%v reason=%q, want admit", blocked, reason)
+		t.Fatalf("gzip after both reads blocked=%v reason=%q, want admit", blocked, reason)
 	}
 	if reason, blocked := gl.check("run_command", a2wg_cmdArgs("gzip -c /tmp/a2wg.txt")); blocked {
 		t.Fatalf("gzip -c (stdout) blocked=%v reason=%q, want admit", blocked, reason)

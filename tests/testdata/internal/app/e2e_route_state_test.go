@@ -712,11 +712,11 @@ func TestZ1CommandExtractorTargets(t *testing.T) {
 	}
 
 	targets, ok = shellWriteTargets("gzip /tmp/z1f.txt")
-	if !ok || strings.Join(targets, "|") != "/tmp/z1f.txt" {
+	if !ok || strings.Join(targets, "|") != "/tmp/z1f.txt|/tmp/z1f.txt.gz" {
 		t.Fatalf("gzip targets = (%q, %v)", targets, ok)
 	}
 	targets, ok = shellWriteTargets("gunzip /tmp/z1g.gz")
-	if !ok || strings.Join(targets, "|") != "/tmp/z1g.gz" {
+	if !ok || strings.Join(targets, "|") != "/tmp/z1g.gz|/tmp/z1g" {
 		t.Fatalf("gunzip targets = (%q, %v)", targets, ok)
 	}
 	targets, ok = shellWriteTargets("gzip -c /tmp/z1f.txt")
