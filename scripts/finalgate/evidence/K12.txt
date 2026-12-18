@@ -4,20 +4,20 @@
 == 4/10 go test -race ==
 ?   	walsy-system1	[no test files]
 ?   	walsy-system1/cmd/walsy-system1	[no test files]
-ok  	walsy-system1/internal/app	266.143s
-ok  	walsy-system1/scripts	58.608s
-ok  	walsy-system1/scripts/asciiscan	2.894s
-ok  	walsy-system1/scripts/finalgate	12.602s
-ok  	walsy-system1/scripts/recondigest	2.547s
-ok  	walsy-system1/scripts/relay56	7.905s
-ok  	walsy-system1/scripts/releasegate	6.634s
-ok  	walsy-system1/scripts/verifykit	2.092s
-ok  	walsy-system1/scripts/verifykit/cmd/evidencecheck	2.333s
-ok  	walsy-system1/internal/app	144.277s
-app test functions: 884
-inputs sha256: 3721fc771c18c81925d25258664fa4c7655b685eae0cce5e69b82f599c66f175
+ok  	walsy-system1/internal/app	558.142s
+ok  	walsy-system1/scripts	155.365s
+ok  	walsy-system1/scripts/asciiscan	3.463s
+ok  	walsy-system1/scripts/finalgate	27.844s
+ok  	walsy-system1/scripts/recondigest	4.730s
+ok  	walsy-system1/scripts/relay56	16.409s
+ok  	walsy-system1/scripts/releasegate	16.127s
+ok  	walsy-system1/scripts/verifykit	4.863s
+ok  	walsy-system1/scripts/verifykit/cmd/evidencecheck	5.415s
+ok  	walsy-system1/internal/app	207.536s
+app test functions: 892
+inputs sha256: 76848f30da4449a6b7177430ef5b94946f12ac8b6051706f9dca86609ce4bd99
 == 5/10 lrecon digest ==
-lrecon digest: 64ff06aa42ef6630dc402fc6bdbeda04ffa839423ebf5e31e1c10ab2addf315a
+lrecon digest: 30a588c29cd67698a757346a943b4de1bc46b8885ec0f12d24128656b978ea5e
 lrecon kind: macho
 lrecon digest matches manifest
 == 6/10 non-ascii scan ==
@@ -25,7 +25,7 @@ ascii clean: 207 files
 == 7/10 subpackage vet ==
 == 8/10 decision_items checksum ==
 internal/app/decision_items.json: OK
-evidence pins: OK (24 claims, fingerprint 61fe516abdea9db6377f9cd7844a1e2b90cc6a77189354045e5603ee7b5918b9)
+evidence pins: OK (24 claims, fingerprint 3fabfb5f095a031ccaff774fa1b94d1c7a674f8988153fac34c1577df7b20152)
 == 9/10 release gate ==
 SKIP 9/10: set WALSY_VERIFY_RELEASE=1 with RELEASE_APPROVAL and a config m1_approval_owner (compiled default endpoint also needs EVREN_API_KEY; validated override is keyless; M1 approval is pending)
 == 10/10 verdict ==

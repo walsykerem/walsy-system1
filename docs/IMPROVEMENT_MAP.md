@@ -7,7 +7,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 ## Yöntem
 
 - grepika ile 312 dosya indekslendi. 64 üretim Go dosyasının sembol haritası çıkarıldı.
-- Güncel ağaçta 65 üretim Go dosyasının toplamı 24.456 satır. The current tree has 65 production Go files.
+- Güncel ağaçta 65 üretim Go dosyasının toplamı 24.531 satır. The current tree has 65 production Go files.
 - Embedding modeli `qwen/qwen3-embedding-8b`, 256 boyut.
 - Rerank modeli `qwen/qwen3-vl-reranker-8b`. Her bulgu için en yüksek rerank skoru kaydedildi.
 - System One modeli `clef`. Her madde için sınıflandırma, öncelik ve efor ayrı `choice` sorularıyla onaylandı.
@@ -21,13 +21,13 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 | Boot ve transport | 6 dosya | `main.go`, `bootstrap.go`, stdio, unix socket, HTTP, dashboard | 4/5 |
 | Karar hattı | `decision_bridge.go` 1916 satır, 86 sembol | Frame decode, rule gate, advisory ve enforcing kararları | 4/5 |
 | SO entegrasyonu | 11 dosya | Endpoint pinning, strict decode, registry, cache, combo, flight, metrik | 4/5 |
-| Guard katmanı | 7 dosya, `write_guard.go` 4183 satır | Yazma, diff, attempt, admit rate, preflight | 4/5 güvenlik, 2/5 sadeleştirme |
+| Guard katmanı | 7 dosya, `write_guard.go` 4358 satır | Yazma, diff, attempt, admit rate, preflight | 4/5 güvenlik, 2/5 sadeleştirme |
 | Durum ve güvenlik | 6 dosya | 0700/0600 state, anahtar redaction, receipt zinciri | 5/5 |
 | Dashboard ve UI | 5 dosya | Web UI, süreç başlatma, tek sahiplik claim dosyası | 4/5 |
 | Doğrulama araçları | 5 CLI, 14 CI workflow, 24 finalgate claim | Digest pinleme, transcript, sürüm kapıları | 5/5 disiplin, 3/5 maliyet |
-| Testler | 141 dosya, 49.861 satır | 1040 test fonksiyonu, 884 app testi | 4/5 kapsam, 2/5 bakım |
+| Testler | 141 dosya, 49.982 satır | 1048 test fonksiyonu, 892 app testi | 4/5 kapsam, 2/5 bakım |
 
-Üretim kodu 24.456 satır. Test kodu 49.861 satır. Oran 2.1 test satırı karşılığı 1 üretim satırı.
+Üretim kodu 24.531 satır. Test kodu 49.982 satır. Oran 2.1 test satırı karşılığı 1 üretim satırı.
 
 ## Güçlü yönler
 
@@ -42,7 +42,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 | # | Başlık | Sınıf | Sınıf onayı | Rerank | Öncelik | Öncelik onayı | Efor | Efor onayı | Eylem |
 |---:|---|---|---:|---:|---|---:|---|---:|---|
 | F01 | Test accretion dominates the tree | overengineering | 0.8440 | 0.7526 | P1 | 0.8266 | medium | 0.9556 | Move sim_*/fix* files to an archive while keeping coverage; no behavior change. |
-| F02 | write_guard is a hand-written shell parser | overengineering | 0.8151 | 0.8093 | P1 | 0.8755 | high | 0.9473 | Simplifying 4183 lines and 74 dedicated parsers is a large refactor with behavior risk. |
+| F02 | write_guard is a hand-written shell parser | overengineering | 0.8151 | 0.8093 | P1 | 0.8755 | high | 0.9473 | Simplifying 4358 lines and 74 dedicated parsers is a large refactor with behavior risk. |
 | F03 | decision_bridge has near-duplicate decision paths | overengineering | 0.9048 | 0.7927 | P1 | 0.8125 | high | 0.9650 | Collapsing 86 symbols and multiple decision variants into one path is a large refactor. |
 | F04 | receipt tail carries rotation and migration machinery | overengineering | 0.8173 | 0.7286 | P1 | 0.8763 | medium | 0.9690 | Reduce 1125 lines and 40 symbols while preserving hash-chain verification. |
 | F05 | Verification tooling has heavy process surface | overengineering | 0.8639 | 0.7801 | P2 | 0.8947 | medium | 0.9643 | Merge five CLIs behind one entry point while keeping the existing claims and transcripts. |
@@ -69,11 +69,11 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 
 ### F02 write_guard is a hand-written shell parser
 
-- Kanıt: internal/app/write_guard.go has 4183 lines and 74 symbols, with dedicated parsers for curl, tar, unzip, openssl, wget, rsync, awk, sed, git and shell redirection.
+- Kanıt: internal/app/write_guard.go has 4358 lines and 74 symbols, with dedicated parsers for curl, tar, unzip, openssl, wget, rsync, awk, sed, git and shell redirection.
 - Sınıf: overengineering (`answer_confidence=0.8151`, `confidence=0.3093`, `p=0.8151`)
 - Öncelik: P1 (`answer_confidence=0.8755`, `confidence=0.4579`, `p=0.8755`)
 - Efor: high (`answer_confidence=0.9473`, `confidence=0.7023`, `p=0.9473`)
-- Eylem: Simplifying 4183 lines and 74 dedicated parsers is a large refactor with behavior risk.
+- Eylem: Simplifying 4358 lines and 74 dedicated parsers is a large refactor with behavior risk.
 
 ### F03 decision_bridge has near-duplicate decision paths
 
@@ -133,7 +133,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 
 ### F10 Normalization helpers are duplicated
 
-- Kanıt: Source reads confirm validKey at textnorm.go:16, foldKeyState at textnorm.go:38, stripInvisibles at textnorm.go:119 and readBoundedRegular at textnorm.go:257.
+- Kanıt: Source reads confirm validKey at textnorm.go:16, foldKeyState at textnorm.go:38, stripInvisibles at textnorm.go:119 and readBoundedRegular at textnorm.go:261.
 - Sınıf: overengineering (`answer_confidence=0.8754`, `confidence=0.4575`, `p=0.8754`)
 - Öncelik: P1 (`answer_confidence=0.9385`, `confidence=0.6666`, `p=0.9385`)
 - Efor: low (`answer_confidence=0.9622`, `confidence=0.7680`, `p=0.9622`)
@@ -173,7 +173,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 
 ### F15 Weakest finalgate claim is close to the floor
 
-- Kanıt: FINALGATE-CURRENT.txt reports 24/24 closed claims, aggregate 0.8590 and minimum score 0.8120.
+- Kanıt: FINALGATE-CURRENT.txt reports 24/24 closed claims, aggregate 0.8581 and minimum score 0.8038.
 - Sınıf: improvement (`answer_confidence=0.8933`, `confidence=0.5101`, `p=0.8933`)
 - Öncelik: P2 (`answer_confidence=0.9344`, `confidence=0.6505`, `p=0.9344`)
 - Efor: low (`answer_confidence=0.9299`, `confidence=0.6339`, `p=0.9299`)
