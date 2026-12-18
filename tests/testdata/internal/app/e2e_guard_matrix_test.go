@@ -445,6 +445,33 @@ func TestGrdDiffBodyMatrix(t *testing.T) {
 			},
 			block: false,
 		},
+		{
+			name: "editor new_string wipe is refused",
+			run: func(t *testing.T, d *decisionBridge) (string, bool) {
+				p := filepath.Join(t.TempDir(), "f.txt")
+				if err := os.WriteFile(p, []byte("alpha\nbeta\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				grdRead(t, d, 1, p)
+				return grdWire(t, d, 2, "str_replace_editor",
+					`{"command":"str_replace","path":`+grdJSON(p)+`,"old_string":`+grdJSON("alpha\nbeta\n")+`,"new_string":""}`)
+			},
+			block: true,
+			want:  []string{"empties"},
+		},
+		{
+			name: "editor new_string replacement passes",
+			run: func(t *testing.T, d *decisionBridge) (string, bool) {
+				p := filepath.Join(t.TempDir(), "f.txt")
+				if err := os.WriteFile(p, []byte("alpha\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				grdRead(t, d, 1, p)
+				return grdWire(t, d, 2, "str_replace_editor",
+					`{"command":"str_replace","path":`+grdJSON(p)+`,"old_string":`+grdJSON("alpha\n")+`,"new_string":`+grdJSON("beta\n")+`}`)
+			},
+			block: false,
+		},
 	}
 	grdRunCases(t, cases)
 }

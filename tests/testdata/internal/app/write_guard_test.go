@@ -1678,6 +1678,66 @@ func TestWriteGuardRsyncWriterOptionsAreTargets(t *testing.T) {
 	}
 }
 
+func TestWriteGuardRsyncAbbreviationsFailClosed(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.txt")
+	dest := filepath.Join(dir, "dest.txt")
+	target := filepath.Join(dir, "writer.out")
+	readArgs := func(path string) json.RawMessage {
+		b, _ := json.Marshal(map[string]string{"path": path})
+		return b
+	}
+	runArgs := func(cmd string) json.RawMessage {
+		b, _ := json.Marshal(map[string]string{"command": cmd})
+		return b
+	}
+	for _, cmd := range []string{
+		"rsync -a --remove-source-f " + src + " " + dest,
+		"rsync -a " + src + " " + dest + " --write-b=" + target,
+		"rsync -a " + src + " " + dest + " --only-w=" + target,
+		"rsync -a " + src + " " + dest + " --backup-d=" + target,
+		"rsync -a " + src + " " + dest + " --partial-d=" + target,
+		"rsync -a " + src + " " + dest + " --temp-d=" + target,
+		"rsync -a " + src + " " + dest + " --log-fi=" + target,
+	} {
+		g := &writeGuard{}
+		g.check("read_file", readArgs(src))
+		g.check("read_file", readArgs(dest))
+		g.check("read_file", readArgs(target))
+		if reason, blocked := g.check("run_command", runArgs(cmd)); !blocked {
+			t.Fatalf("%q: abbreviated rsync option allowed: %q", cmd, reason)
+		}
+	}
+}
+
+func TestWriteGuardRsyncTrailingValueOptionsDoNotShiftDestination(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.txt")
+	unread := filepath.Join(dir, "unread-dest.txt")
+	optVal := filepath.Join(dir, "optval.txt")
+	readArgs := func(path string) json.RawMessage {
+		b, _ := json.Marshal(map[string]string{"path": path})
+		return b
+	}
+	runArgs := func(cmd string) json.RawMessage {
+		b, _ := json.Marshal(map[string]string{"command": cmd})
+		return b
+	}
+	for _, cmd := range []string{
+		"rsync -a " + src + " " + unread + " --suffix " + optVal,
+		"rsync -a " + src + " " + unread + " --exclude-from " + optVal,
+		"rsync -a " + src + " " + unread + " --exclude-f " + optVal,
+		"rsync -a " + src + " " + unread + " --max-size " + optVal,
+	} {
+		g := &writeGuard{}
+		g.check("read_file", readArgs(src))
+		g.check("read_file", readArgs(optVal))
+		if reason, blocked := g.check("run_command", runArgs(cmd)); !blocked {
+			t.Fatalf("%q: trailing option shifted unread destination: %q", cmd, reason)
+		}
+	}
+}
+
 func TestWriteGuardCopyLongValueOptionsDoNotShiftDestination(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "src.txt")

@@ -485,7 +485,7 @@ func writeContentForTool(tool string, args json.RawMessage) (string, bool) {
 		// shortcut: only the new fragment reaches the precheck, so a reorder or
 		// a pure deletion inside an editor call is not judged. Upgrade when the
 		// precheck can reconstruct the prior body (old_str plus file_text).
-		order = []string{"new_str", "file_text"}
+		order = []string{"new_str", "new_string", "new_text", "file_text"}
 	default:
 		return writeContent(args)
 	}
@@ -501,7 +501,7 @@ func writeContentForTool(tool string, args json.RawMessage) (string, bool) {
 			return s, true
 		}
 	}
-	return "", false
+	return writeContent(args)
 }
 
 // argumentPath returns the first path-valued argument, for callers that need a
@@ -2705,6 +2705,77 @@ func wgetTargets(args []shellWord) ([]string, bool) {
 // destination. A --delete run also removes files under that destination, so the
 // directory is refused whole there. --remove-source-files deletes every source,
 // so each source is a write as well.
+type rsyncOptionKind uint8
+
+const (
+	rsyncFlag rsyncOptionKind = iota
+	rsyncValue
+	rsyncWrite
+	rsyncRelativeWrite
+	rsyncBackup
+	rsyncRemoveSource
+)
+
+// rsyncLongOptions is exact: an unknown or abbreviated long option fails
+// closed, since rsync accepts prefixes and an unparsed value shifts operands.
+var rsyncLongOptions = map[string]rsyncOptionKind{
+	"--verbose": rsyncFlag, "--quiet": rsyncFlag, "--archive": rsyncFlag,
+	"--recursive": rsyncFlag, "--relative": rsyncFlag, "--no-relative": rsyncFlag,
+	"--no-implied-dirs": rsyncFlag, "--update": rsyncFlag, "--inplace": rsyncFlag,
+	"--append": rsyncFlag, "--append-verify": rsyncFlag, "--dirs": rsyncFlag,
+	"--old-dirs": rsyncFlag, "--old-d": rsyncFlag, "--mkpath": rsyncFlag,
+	"--links": rsyncFlag, "--copy-links": rsyncFlag, "--copy-unsafe-links": rsyncFlag,
+	"--safe-links": rsyncFlag, "--munge-links": rsyncFlag, "--copy-dirlinks": rsyncFlag,
+	"--keep-dirlinks": rsyncFlag, "--hard-links": rsyncFlag, "--perms": rsyncFlag,
+	"--executability": rsyncFlag, "--acls": rsyncFlag, "--xattrs": rsyncFlag,
+	"--owner": rsyncFlag, "--group": rsyncFlag, "--devices": rsyncFlag,
+	"--specials": rsyncFlag, "--times": rsyncFlag, "--atimes": rsyncFlag,
+	"--crtimes": rsyncFlag, "--omit-dir-times": rsyncFlag, "--omit-link-times": rsyncFlag,
+	"--super": rsyncFlag, "--fake-super": rsyncFlag, "--sparse": rsyncFlag,
+	"--preallocate": rsyncFlag, "--dry-run": rsyncFlag, "--whole-file": rsyncFlag,
+	"--one-file-system": rsyncFlag, "--existing": rsyncFlag, "--ignore-non-existing": rsyncFlag,
+	"--ignore-existing": rsyncFlag, "--del": rsyncFlag, "--delete": rsyncFlag,
+	"--delete-before": rsyncFlag, "--delete-during": rsyncFlag, "--delete-delay": rsyncFlag,
+	"--delete-after": rsyncFlag, "--delete-excluded": rsyncFlag, "--ignore-missing-args": rsyncFlag,
+	"--delete-missing-args": rsyncFlag, "--ignore-errors": rsyncFlag, "--force": rsyncFlag,
+	"--partial": rsyncFlag, "--delay-updates": rsyncFlag, "--prune-empty-dirs": rsyncFlag,
+	"--numeric-ids": rsyncFlag, "--fuzzy": rsyncFlag, "--compress": rsyncFlag,
+	"--cvs-exclude": rsyncFlag, "--from0": rsyncFlag, "--old-args": rsyncFlag,
+	"--secluded-args": rsyncFlag, "--protect-args": rsyncFlag, "--trust-sender": rsyncFlag,
+	"--list-only": rsyncFlag, "--ipv4": rsyncFlag, "--ipv6": rsyncFlag,
+	"--version": rsyncFlag, "--help": rsyncFlag, "--daemon": rsyncFlag,
+	"--no-detach": rsyncFlag, "--inetd": rsyncFlag, "--8-bit-output": rsyncFlag,
+	"--human-readable": rsyncFlag, "--progress": rsyncFlag, "--itemize-changes": rsyncFlag,
+	"--stats": rsyncFlag, "--fsync": rsyncFlag, "--open-noatime": rsyncFlag,
+	"--write-devices": rsyncFlag, "--msgs2stderr": rsyncFlag, "--no-motd": rsyncFlag,
+	"--checksum": rsyncFlag, "--no-whole-file": rsyncFlag, "--no-perms": rsyncFlag,
+	"--no-owner": rsyncFlag, "--no-group": rsyncFlag, "--no-times": rsyncFlag,
+	"--no-links": rsyncFlag, "--no-compress": rsyncFlag, "--no-inplace": rsyncFlag,
+	"--no-sparse": rsyncFlag, "--no-checksum": rsyncFlag, "--no-recursive": rsyncFlag,
+	"--no-archive": rsyncFlag, "--backup": rsyncBackup,
+	"--remove-source-files": rsyncRemoveSource, "--remove-sent-files": rsyncRemoveSource,
+	"--log-file": rsyncWrite, "--write-batch": rsyncWrite, "--only-write-batch": rsyncWrite,
+	"--partial-dir": rsyncRelativeWrite, "--temp-dir": rsyncRelativeWrite,
+	"--backup-dir": rsyncRelativeWrite,
+	"--suffix":     rsyncValue, "--chmod": rsyncValue, "--chown": rsyncValue,
+	"--usermap": rsyncValue, "--groupmap": rsyncValue, "--block-size": rsyncValue,
+	"--rsh": rsyncValue, "--rsync-path": rsyncValue, "--filter": rsyncValue,
+	"--exclude": rsyncValue, "--exclude-from": rsyncValue, "--include": rsyncValue,
+	"--include-from": rsyncValue, "--files-from": rsyncValue, "--password-file": rsyncValue,
+	"--early-input": rsyncValue, "--log-file-format": rsyncValue, "--compare-dest": rsyncValue,
+	"--copy-dest": rsyncValue, "--link-dest": rsyncValue, "--timeout": rsyncValue,
+	"--contimeout": rsyncValue, "--bwlimit": rsyncValue, "--port": rsyncValue,
+	"--sockopts": rsyncValue, "--address": rsyncValue, "--out-format": rsyncValue,
+	"--outbuf": rsyncValue, "--max-size": rsyncValue, "--min-size": rsyncValue,
+	"--max-delete": rsyncValue, "--max-alloc": rsyncValue, "--modify-window": rsyncValue,
+	"--compress-choice": rsyncValue, "--compress-level": rsyncValue, "--skip-compress": rsyncValue,
+	"--checksum-choice": rsyncValue, "--checksum-seed": rsyncValue, "--protocol": rsyncValue,
+	"--iconv": rsyncValue, "--read-batch": rsyncValue, "--config": rsyncValue,
+	"--dparam": rsyncValue, "--info": rsyncValue, "--debug": rsyncValue,
+	"--stderr": rsyncValue, "--stop-after": rsyncValue, "--stop-at": rsyncValue,
+	"--copy-as": rsyncValue,
+}
+
 func rsyncTargets(args []shellWord) ([]string, bool) {
 	var operands, writeTargets []string
 	removeSources := false
@@ -2718,16 +2789,22 @@ func rsyncTargets(args []shellWord) ([]string, bool) {
 			endOpts = true
 			continue
 		}
-		if !endOpts && strings.HasPrefix(w, "-") {
+		if !endOpts && strings.HasPrefix(w, "--") {
 			opt, val, hasEq := strings.Cut(w, "=")
-			if opt == "--backup" || rsyncBackupOption(w) {
+			kind, ok := rsyncLongOptions[opt]
+			if !ok || kind == rsyncBackup {
 				return nil, false
 			}
-			if w == "--remove-source-files" ||
-				(strings.HasPrefix(w, "--remove-source-files=") && strings.TrimPrefix(w, "--remove-source-files=") != "false") {
-				removeSources = true
+			if kind == rsyncFlag || kind == rsyncRemoveSource {
+				if hasEq && !(kind == rsyncRemoveSource && val == "false") {
+					return nil, false
+				}
+				if kind == rsyncRemoveSource && (!hasEq || val != "false") {
+					removeSources = true
+				}
+				continue
 			}
-			if rsyncWriteOption(opt) {
+			if kind == rsyncWrite || kind == rsyncRelativeWrite {
 				if !hasEq {
 					if i+1 >= len(args) {
 						return nil, false
@@ -2735,7 +2812,7 @@ func rsyncTargets(args []shellWord) ([]string, bool) {
 					val = args[i+1].text
 					i++
 				}
-				if rsyncDestRelativeOption(opt) && !filepath.IsAbs(strings.TrimSpace(val)) {
+				if kind == rsyncRelativeWrite && !filepath.IsAbs(strings.TrimSpace(val)) {
 					return nil, false
 				}
 				p := rawPath(val)
@@ -2745,10 +2822,43 @@ func rsyncTargets(args []shellWord) ([]string, bool) {
 				writeTargets = append(writeTargets, p)
 				continue
 			}
-			// -e/-f/--rsh/--filter/--exclude/--include/--files-from/--rsync-path
-			// take a value that is a rule or remote command, not an operand.
-			if rsyncValueOption(w) && !strings.Contains(w, "=") && i+1 < len(args) {
+			if !hasEq {
+				if i+1 >= len(args) {
+					return nil, false
+				}
 				i++
+			}
+			continue
+		}
+		if !endOpts && strings.HasPrefix(w, "-") && w != "-" {
+			letters := w[1:]
+			for k := 0; k < len(letters); k++ {
+				c := letters[k]
+				if c == 'b' {
+					return nil, false
+				}
+				if strings.IndexByte("efTBM", c) < 0 {
+					continue
+				}
+				val := letters[k+1:]
+				if val == "" {
+					if i+1 >= len(args) {
+						return nil, false
+					}
+					val = args[i+1].text
+					i++
+				}
+				if c == 'T' {
+					if !filepath.IsAbs(strings.TrimSpace(val)) {
+						return nil, false
+					}
+					p := rawPath(val)
+					if p == "" {
+						return nil, false
+					}
+					writeTargets = append(writeTargets, p)
+				}
+				break
 			}
 			continue
 		}
@@ -2769,37 +2879,6 @@ func rsyncTargets(args []shellWord) ([]string, bool) {
 	}
 	return out, true
 }
-
-func rsyncBackupOption(w string) bool {
-	if !strings.HasPrefix(w, "-") || strings.HasPrefix(w, "--") {
-		return false
-	}
-	letters := w[1:]
-	for k := 0; k < len(letters); k++ {
-		c := letters[k]
-		if c == 'b' {
-			return true
-		}
-		if strings.IndexByte("efTBM", c) >= 0 {
-			return false
-		}
-	}
-	return false
-}
-
-var rsyncWriteOption = opts("--log-file", "--partial-dir", "--temp-dir",
-	"--backup-dir", "--write-batch", "--only-write-batch").has
-
-var rsyncDestRelativeOption = opts("--partial-dir", "--temp-dir", "--backup-dir").has
-
-// rsyncValueOption reports whether an rsync option consumes the next word as a
-// rule, remote shell or pattern instead of naming an operand.
-var rsyncValueOption = opts("-e", "--rsh", "-f", "--filter", "--exclude", "--include",
-	"--files-from", "--rsync-path", "--exclude-from", "--include-from",
-	"--password-file", "--log-file", "--partial-dir", "--temp-dir",
-	"--backup-dir", "--compare-dest", "--copy-dest", "--link-dest",
-	"--chmod", "--chown", "--timeout", "--contimeout", "--bwlimit",
-	"--port", "--sockopts", "--address", "--out-format").has
 
 // splitTargetDirectory separates cp/mv/install's explicit destination option
 // from the source operands, so the source is not mistaken for the write target.

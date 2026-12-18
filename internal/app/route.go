@@ -590,6 +590,11 @@ func routeDecision(d soDecision, item *decisionItem, thr float64, p *pin) routeR
 		}
 		return withRaw(r)
 	case lowMargin(d):
+		if soMode() == soModeEnforcing {
+			r := routeResult{Decision: decDeny, Reason: "invalid_probabilities", Covered: true, Abstained: true}
+			r.Steer = withSteer("blocked", SteerText("invalid_probabilities", ""))
+			return withRaw(r)
+		}
 		return withRaw(passResult("invalid_probabilities", true))
 	default:
 		bucket := confBucket(d.Conf)

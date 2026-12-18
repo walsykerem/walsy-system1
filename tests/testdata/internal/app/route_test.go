@@ -401,6 +401,19 @@ func TestLedgerBlankMetadataStaysOpen(t *testing.T) {
 	}
 }
 
+func TestRouteLowMarginEnforcingBlocksBridgeFrame(t *testing.T) {
+	d, _ := w28_env(t, `{"model":"clef","answers":{"gate":{"type":"choice","choice":"yes","confidence":0.95,"probabilities":{"yes":0.52,"no":0.48}}}}`, 0)
+	t.Setenv("WALSY_SO_MODE", soModeEnforcing)
+	d.oraclePin = soOracleIdentity()
+	d.keySet = soAPIKey() != ""
+	frame := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"state":"classify low margin",` +
+		w28_caps + `,"name":"read_file","arguments":{"path":"/tmp/low-margin.txt"}}}`)
+	out, blocked := d.enforcingGate(frame)
+	if !blocked || !strings.Contains(string(out), "invalid_probabilities") {
+		t.Fatalf("low-margin enforcing frame blocked=%v out=%s, want invalid_probabilities block", blocked, out)
+	}
+}
+
 func TestRouteDecisionInvalidProbabilitiesWithoutReason(t *testing.T) {
 	d := soDecision{Choice: "yes", Conf: 0.95,
 		Probabilities: map[string]float64{"yes": 0.5, "no": 0.4, "other": 0}}
