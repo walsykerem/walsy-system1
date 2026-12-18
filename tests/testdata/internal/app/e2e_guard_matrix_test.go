@@ -43,6 +43,11 @@ func grdRead(t *testing.T, d *decisionBridge, id int, path string) {
 	if blocked {
 		t.Fatalf("priming read of %q was blocked: %s", path, out)
 	}
+	resp, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": id,
+		"result": map[string]any{"content": []any{}},
+	})
+	d.guard.resolveRead(responseIDKey(resp), resp)
 }
 
 // grdJSON quotes a string as a JSON literal (small, dependency-free helper).

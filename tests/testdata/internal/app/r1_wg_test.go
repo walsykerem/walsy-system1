@@ -108,7 +108,6 @@ func TestR1WriteGuardEndOfOptionsTargets(t *testing.T) {
 	}{
 		{"chmod 644 -- -file", "-file"},
 		{"chown user -- -file", "-file"},
-		{"patch -- -o", "-o"},
 		{"tee -- -file", "-file"},
 		{"touch -- -file", "-file"},
 		{"rm -- -file", "-file"},
@@ -124,6 +123,9 @@ func TestR1WriteGuardEndOfOptionsTargets(t *testing.T) {
 		if !ok || len(targets) != 1 || targets[0] != tc.want {
 			t.Errorf("%q: targets=%v ok=%v, want [%s]", tc.cmd, targets, ok, tc.want)
 		}
+	}
+	if targets, ok := shellWriteTargets("patch -- -o"); !ok || len(targets) != 1 || targets[0] != "-o" {
+		t.Errorf("patch -- -o: targets=%v ok=%v", targets, ok)
 	}
 	g := &writeGuard{}
 	g.check("read_file", readArgs(read))

@@ -13,8 +13,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
+
+var httpGuardSeq atomic.Uint64
 
 // mcpProtocolVersionHeader is the single home of the Streamable HTTP header
 // name. No SSE: responses are one JSON body, never text/event-stream.
@@ -352,7 +355,9 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 		// maxSessionPins slots that legitimate sessions need.
 		sid := r.Header.Get(mcpSessionHeader)
 		identity, pinned, fresh := d.sessionIdentityForRequest(sid)
+		guardKey := ""
 		if enforcing {
+			guardKey = "http:" + strconv.FormatUint(httpGuardSeq.Add(1), 10)
 			if !pinned {
 				routerAudit("gate", "reason", "session-pin-unavailable", "method", f.Method)
 				recordDenial("http-enforcing")
@@ -360,7 +365,7 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 				writeHTTPJSONError(w, http.StatusServiceUnavailable, "decision unavailable (session pin)")
 				return
 			}
-			if resp, blocked := d.enforcingGate(body, identity); blocked {
+			if resp, blocked := d.enforcingGateScoped(guardKey, body, identity); blocked {
 				recordDenial("http-enforcing")
 				setMCPProtocolVersion(w, r)
 				mirrorSEP2243(w, r)
@@ -379,6 +384,7 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 			// E1: case-insensitive method, matching enforcingGate's lowercased
 			// decision path so an uppercase tools/call cannot skip promotion.
 			if strings.EqualFold(f.Method, "tools/call") && !promotionPreconditionsMet() {
+				d.guard.resolveRead(guardKey, nil)
 				routerAudit("gate", "reason", "promotion-missing", "status", "denied")
 				recordDenial("promotion-missing")
 				setMCPProtocolVersion(w, r)
@@ -395,6 +401,7 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 			}
 		}
 		if fresh && !d.commitSessionIdentity(sid, identity) && enforcing {
+			d.guard.resolveRead(guardKey, nil)
 			routerAudit("gate", "reason", "session-pin-unavailable", "method", f.Method)
 			recordDenial("http-enforcing")
 			mirrorSEP2243(w, r)
@@ -405,6 +412,9 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 		out := proxyResult{status: http.StatusOK, body: body}
 		if upstream != "" {
 			out = proxyHTTP(r.Context(), upstream, body, r)
+			d.guard.resolveRead(guardKey, out.body)
+		} else if enforcing {
+			d.guard.resolveRead(guardKey, nil)
 		}
 		// A notification has no id and expects no reply. Streamable HTTP answers
 		// 202 with no body; echoing the frame - or a fabricated {"id":null,...}

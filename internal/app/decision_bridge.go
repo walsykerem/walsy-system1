@@ -984,6 +984,35 @@ func receiptFrameID(f frame) string {
 	return hex.EncodeToString(h[:])[:16]
 }
 
+func rpcIDKey(raw json.RawMessage) string {
+	if len(raw) == 0 || string(bytes.TrimSpace(raw)) == "null" {
+		return ""
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if dec.Decode(&v) != nil {
+		return ""
+	}
+	switch x := v.(type) {
+	case string:
+		return "s:" + x
+	case json.Number:
+		return "n:" + x.String()
+	}
+	return ""
+}
+
+func responseIDKey(frame []byte) string {
+	var env struct {
+		ID json.RawMessage `json:"id"`
+	}
+	if json.Unmarshal(frame, &env) != nil {
+		return ""
+	}
+	return rpcIDKey(env.ID)
+}
+
 func isJSONNumberText(s string) bool {
 	if s == "" || !json.Valid([]byte(s)) {
 		return false
@@ -1148,12 +1177,18 @@ func rpcError(id json.RawMessage, code int, msg string) []byte {
 // sessionIdentity pins the calling Streamable HTTP session instead of the
 // bridge-wide shared fields.
 func (d *decisionBridge) enforcingGate(request []byte, identities ...sessionIdentity) ([]byte, bool) {
-	soConfigMu.RLock()
-	defer soConfigMu.RUnlock()
-	return d.enforcingGateLocked(request, identities...)
+	return d.enforcingGateScoped("", request, identities...)
 }
 
-func (d *decisionBridge) enforcingGateLocked(request []byte, identities ...sessionIdentity) ([]byte, bool) {
+// enforcingGateScoped keys pending read licenses by guardKey so concurrent
+// HTTP requests with the same JSON-RPC id cannot resolve each other's reads.
+func (d *decisionBridge) enforcingGateScoped(guardKey string, request []byte, identities ...sessionIdentity) ([]byte, bool) {
+	soConfigMu.RLock()
+	defer soConfigMu.RUnlock()
+	return d.enforcingGateLocked(guardKey, request, identities...)
+}
+
+func (d *decisionBridge) enforcingGateLocked(guardKey string, request []byte, identities ...sessionIdentity) ([]byte, bool) {
 	f, err := decodeFrame(request)
 	if err != nil {
 		// A frame the relay cannot decode cannot be gated. decodeFrame rejects
@@ -1267,7 +1302,12 @@ func (d *decisionBridge) enforcingGateLocked(request []byte, identities ...sessi
 	// Only a call that passed every refusal may license a later write. Checking
 	// earlier let a refused call record a path as touched.
 	if m == "tools/call" {
-		guard := d.guard.inspect(tool, toolArgs(f.Params))
+		if len(f.ID) == 0 || bytes.Equal(bytes.TrimSpace(f.ID), []byte("null")) {
+			guardKey = ""
+		} else if guardKey == "" {
+			guardKey = rpcIDKey(f.ID)
+		}
+		guard := d.guard.inspectID(guardKey, tool, toolArgs(f.Params))
 		if guard.blocked {
 			if guard.commit != nil {
 				guard.commit()
@@ -1704,6 +1744,7 @@ serverLoop:
 			soConfigMu.RLock()
 			out := d.inspectServer(frame)
 			soConfigMu.RUnlock()
+			d.guard.resolveRead(responseIDKey(out), out)
 			// Deliver before chaining the receipt, matching the HTTP path's
 			// post-flush receipt: a stalled ledger must not withhold a reply.
 			// For clients without SetWriteDeadline the writer goroutine cannot
