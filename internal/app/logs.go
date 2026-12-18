@@ -217,7 +217,7 @@ func logsView() (LogTotals, []LogEntry) {
 
 // auditLogPath is the same file routerAudit writes. It is read-only here.
 func auditLogPath() (string, error) {
-	home, err := os.UserHomeDir()
+	home, err := userHomeDir()
 	if err != nil {
 		return "", err
 	}

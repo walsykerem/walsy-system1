@@ -76,7 +76,7 @@ func rawPath(p string) string {
 		return ""
 	}
 	if p == "~" || strings.HasPrefix(p, "~/") {
-		home, err := os.UserHomeDir()
+		home, err := userHomeDir()
 		if err != nil {
 			return ""
 		}
@@ -362,12 +362,21 @@ func ambiguousWriteArgsForTool(tool string, args json.RawMessage) bool {
 	if json.Unmarshal(args, &m) != nil {
 		return false
 	}
-	pathSet := stringKeySet(pathArgs...)
+	folded := map[string]int{}
+	for k := range m {
+		folded[lowerArgKey(k)]++
+	}
+	for _, n := range folded {
+		if n > 1 {
+			return true
+		}
+	}
+	pathSet := foldedKeySet(pathArgs...)
 	content := baseContentArgs
 	if isEditorTool(tool) {
 		content = append(append([]string{}, baseContentArgs...), editorContentArgs...)
 	}
-	known := stringKeySet(content...)
+	known := foldedKeySet(content...)
 	metaArgs := writeMetaArgs
 	// Command bodies are metadata only for command runners. On an editor tool,
 	// "text"/"new_text" are file bodies and must reach the diff precheck.
@@ -376,15 +385,16 @@ func ambiguousWriteArgsForTool(tool string, args json.RawMessage) bool {
 	}
 	// An editor dispatch key is metadata only when the value is a known
 	// sub-command; anything else stays unknown and the call fails closed.
-	if isEditorTool(tool) && editorSubCommands[strings.ToLower(stringField(m, "command"))] {
+	if isEditorTool(tool) && editorSubCommands[strings.ToLower(argStringFold(m, "command"))] {
 		metaArgs = append(append([]string{}, metaArgs...), editorDispatchArgs...)
 	}
-	meta := stringKeySet(metaArgs...)
+	meta := foldedKeySet(metaArgs...)
 	bodies, unknown := 0, 0
 	writePaths, _ := writePathsForTool(tool, args)
 	write := isWriteTool(tool) || len(writePaths) > 0 || (!isCommandTool(tool) && hasWriteBodyForTool(tool, args))
 	for k, v := range m {
-		if pathSet[k] || meta[k] {
+		fk := lowerArgKey(k)
+		if pathSet[fk] || meta[fk] {
 			continue
 		}
 		s, ok := v.(string)
@@ -401,7 +411,7 @@ func ambiguousWriteArgsForTool(tool string, args json.RawMessage) bool {
 		}
 		// An empty unknown string is still an unrecognised body candidate:
 		// {"new_text":""} must not slip past the wipe precheck.
-		if known[k] {
+		if known[fk] {
 			bodies++
 		} else if s != "" || write {
 			unknown++
@@ -436,9 +446,22 @@ func writeContent(args json.RawMessage) (string, bool) {
 	if json.Unmarshal(args, &m) != nil {
 		return "", false
 	}
+	seen := optionSet{}
 	for _, k := range contentArgs {
-		if v, ok := m[k].(string); ok {
-			return v, true
+		fk := lowerArgKey(k)
+		if seen[fk] {
+			continue
+		}
+		seen[fk] = true
+		v, found, dup := argValueFold(m, fk)
+		if dup {
+			return "", false
+		}
+		if !found {
+			continue
+		}
+		if s, ok := v.(string); ok {
+			return s, true
 		}
 	}
 	return "", false
@@ -455,7 +478,7 @@ func writeContentForTool(tool string, args json.RawMessage) (string, bool) {
 		return "", false
 	}
 	var order []string
-	switch strings.ToLower(stringField(m, "command")) {
+	switch strings.ToLower(argStringFold(m, "command")) {
 	case "create", "write":
 		order = []string{"file_text", "new_str"}
 	case "str_replace", "insert":
@@ -467,8 +490,15 @@ func writeContentForTool(tool string, args json.RawMessage) (string, bool) {
 		return writeContent(args)
 	}
 	for _, k := range order {
-		if v, ok := m[k].(string); ok {
-			return v, true
+		v, found, dup := argValueFold(m, lowerArgKey(k))
+		if dup {
+			return "", false
+		}
+		if !found {
+			continue
+		}
+		if s, ok := v.(string); ok {
+			return s, true
 		}
 	}
 	return "", false
@@ -493,9 +523,21 @@ func argumentPaths(args json.RawMessage) []string {
 		return nil
 	}
 	var out []string
+	seen := optionSet{}
 	for _, k := range pathArgs {
-		if v, ok := m[k].(string); ok && v != "" {
-			out = append(out, normalizedPath(v))
+		fk := lowerArgKey(k)
+		if seen[fk] {
+			continue
+		}
+		seen[fk] = true
+		for _, raw := range argValuesFold(m, fk) {
+			v, ok := raw.(string)
+			if !ok || v == "" {
+				continue
+			}
+			if p := normalizedPath(v); p != "" {
+				out = append(out, p)
+			}
 		}
 	}
 	return out
@@ -509,8 +551,18 @@ func argumentPathsRaw(args json.RawMessage) []string {
 		return nil
 	}
 	var out []string
+	seen := optionSet{}
 	for _, k := range pathArgs {
-		if v, ok := m[k].(string); ok {
+		fk := lowerArgKey(k)
+		if seen[fk] {
+			continue
+		}
+		seen[fk] = true
+		for _, raw := range argValuesFold(m, fk) {
+			v, ok := raw.(string)
+			if !ok {
+				continue
+			}
 			if p := rawPath(v); p != "" {
 				out = append(out, p)
 			}
@@ -551,14 +603,15 @@ func hasWriteBodyForTool(tool string, args json.RawMessage) bool {
 	if json.Unmarshal(args, &m) != nil {
 		return false
 	}
-	pathSet := stringKeySet(pathArgs...)
+	pathSet := foldedKeySet(pathArgs...)
 	metaArgs := writeMetaArgs
 	if isCommandTool(tool) {
 		metaArgs = append(append([]string{}, writeMetaArgs...), commandBodyArgs...)
 	}
-	metaSet := stringKeySet(metaArgs...)
+	metaSet := foldedKeySet(metaArgs...)
 	for k, v := range m {
-		if _, ok := v.(string); !ok || pathSet[k] || metaSet[k] {
+		fk := lowerArgKey(k)
+		if _, ok := v.(string); !ok || pathSet[fk] || metaSet[fk] {
 			continue
 		}
 		return true
@@ -579,7 +632,14 @@ func shellWrites(tool string, args json.RawMessage) ([]string, bool) {
 	}
 	var out []string
 	for _, k := range commandBodyArgs {
-		switch v := m[k].(type) {
+		matched := argValuesFold(m, lowerArgKey(k))
+		if len(matched) > 1 {
+			return nil, false
+		}
+		if len(matched) == 0 {
+			continue
+		}
+		switch v := matched[0].(type) {
 		case string:
 			targets, ok := shellWriteTargetsChecked(v, true)
 			if !ok {
@@ -1157,6 +1217,50 @@ func stringKeySet(keys ...string) optionSet {
 	return s
 }
 
+func lowerArgKey(key string) string { return strings.ToLower(key) }
+
+func foldedKeySet(keys ...string) optionSet {
+	s := make(optionSet, len(keys))
+	for _, key := range keys {
+		s[lowerArgKey(key)] = true
+	}
+	return s
+}
+
+func argValueFold(m map[string]any, key string) (any, bool, bool) {
+	var value any
+	found := false
+	for k, v := range m {
+		if lowerArgKey(k) != key {
+			continue
+		}
+		if found {
+			return nil, true, true
+		}
+		value, found = v, true
+	}
+	return value, found, false
+}
+
+func argValuesFold(m map[string]any, key string) []any {
+	var out []any
+	for k, v := range m {
+		if lowerArgKey(k) == key {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func argStringFold(m map[string]any, key string) string {
+	v, found, dup := argValueFold(m, lowerArgKey(key))
+	if !found || dup {
+		return ""
+	}
+	s, _ := v.(string)
+	return s
+}
+
 var (
 	// valueOpts: truncate/shred options consuming the next word.
 	valueOpts        = opts("-s", "--size", "-n", "--iterations", "-r", "--reference")
@@ -1321,13 +1425,15 @@ func rmTargets(name string, args []shellWord) ([]string, bool) {
 	return out, true
 }
 
-func copyTargetsFailClosed(name string, args []shellWord) bool {
-	valueShorts := "St"
-	longValues := []string{"--suffix", "--target-directory"}
+func copyValueOptions(name string) (string, []string) {
 	if name == "install" {
-		valueShorts = "Stgmo"
-		longValues = append(longValues, "--group", "--mode", "--owner")
+		return "Stgmo", []string{"--suffix", "--target-directory", "--group", "--mode", "--owner"}
 	}
+	return "St", []string{"--suffix", "--target-directory"}
+}
+
+func copyTargetsFailClosed(name string, args []shellWord) bool {
+	valueShorts, longValues := copyValueOptions(name)
 	endOpts := false
 	for i := 0; i < len(args); i++ {
 		w := args[i].text
@@ -1383,7 +1489,7 @@ func copyTargets(name string, args []shellWord) ([]string, bool) {
 	var dirs []string
 	rest := args
 	if name == "cp" || name == "mv" || name == "install" {
-		dirs, rest = splitTargetDirectory(args)
+		dirs, rest = splitTargetDirectory(name, args)
 	}
 	if len(dirs) > 0 {
 		var out []string
@@ -1627,7 +1733,7 @@ var commandWriteExtractors = map[string]writeExtractor{
 	"chgrp": modeTargets, "chflags": modeTargets,
 	"patch": patchTargets, "find": findTargets, "dd": ddTargets,
 	"sed": fromArgs(sedInPlaceTargets), "curl": fromArgs(curlTargets), "wget": fromArgs(wgetTargets),
-	"rsync": fromPaths(rsyncTargets), "tar": fromArgs(tarTargets), "unzip": fromArgs(unzipTargets),
+	"rsync": fromArgs(rsyncTargets), "tar": fromArgs(tarTargets), "unzip": fromArgs(unzipTargets),
 	"openssl": fromPaths(opensslTargets), "git": fromArgs(gitWriteTargets),
 	"sqlite3": sqliteGuardedTargets,
 	"gzip":    compressionTargets, "gunzip": compressionTargets, "bzip2": compressionTargets,
@@ -2599,8 +2705,8 @@ func wgetTargets(args []shellWord) ([]string, bool) {
 // destination. A --delete run also removes files under that destination, so the
 // directory is refused whole there. --remove-source-files deletes every source,
 // so each source is a write as well.
-func rsyncTargets(args []shellWord) []string {
-	var operands []string
+func rsyncTargets(args []shellWord) ([]string, bool) {
+	var operands, writeTargets []string
 	removeSources := false
 	endOpts := false
 	for i := 0; i < len(args); i++ {
@@ -2613,9 +2719,31 @@ func rsyncTargets(args []shellWord) []string {
 			continue
 		}
 		if !endOpts && strings.HasPrefix(w, "-") {
+			opt, val, hasEq := strings.Cut(w, "=")
+			if opt == "--backup" || rsyncBackupOption(w) {
+				return nil, false
+			}
 			if w == "--remove-source-files" ||
 				(strings.HasPrefix(w, "--remove-source-files=") && strings.TrimPrefix(w, "--remove-source-files=") != "false") {
 				removeSources = true
+			}
+			if rsyncWriteOption(opt) {
+				if !hasEq {
+					if i+1 >= len(args) {
+						return nil, false
+					}
+					val = args[i+1].text
+					i++
+				}
+				if rsyncDestRelativeOption(opt) && !filepath.IsAbs(strings.TrimSpace(val)) {
+					return nil, false
+				}
+				p := rawPath(val)
+				if p == "" {
+					return nil, false
+				}
+				writeTargets = append(writeTargets, p)
+				continue
 			}
 			// -e/-f/--rsh/--filter/--exclude/--include/--files-from/--rsync-path
 			// take a value that is a rule or remote command, not an operand.
@@ -2626,22 +2754,43 @@ func rsyncTargets(args []shellWord) []string {
 		}
 		operands = append(operands, w)
 	}
-	if len(operands) < 2 {
-		return nil
-	}
-	var out []string
-	if p := commandDestinationPath(operands[len(operands)-1]); p != "" {
-		out = append(out, p)
-	}
-	if removeSources {
-		for _, src := range operands[:len(operands)-1] {
-			if p := rawPath(src); p != "" {
-				out = append(out, p)
+	out := append([]string{}, writeTargets...)
+	if len(operands) >= 2 {
+		if p := commandDestinationPath(operands[len(operands)-1]); p != "" {
+			out = append(out, p)
+		}
+		if removeSources {
+			for _, src := range operands[:len(operands)-1] {
+				if p := rawPath(src); p != "" {
+					out = append(out, p)
+				}
 			}
 		}
 	}
-	return out
+	return out, true
 }
+
+func rsyncBackupOption(w string) bool {
+	if !strings.HasPrefix(w, "-") || strings.HasPrefix(w, "--") {
+		return false
+	}
+	letters := w[1:]
+	for k := 0; k < len(letters); k++ {
+		c := letters[k]
+		if c == 'b' {
+			return true
+		}
+		if strings.IndexByte("efTBM", c) >= 0 {
+			return false
+		}
+	}
+	return false
+}
+
+var rsyncWriteOption = opts("--log-file", "--partial-dir", "--temp-dir",
+	"--backup-dir", "--write-batch", "--only-write-batch").has
+
+var rsyncDestRelativeOption = opts("--partial-dir", "--temp-dir", "--backup-dir").has
 
 // rsyncValueOption reports whether an rsync option consumes the next word as a
 // rule, remote shell or pattern instead of naming an operand.
@@ -2654,7 +2803,8 @@ var rsyncValueOption = opts("-e", "--rsh", "-f", "--filter", "--exclude", "--inc
 
 // splitTargetDirectory separates cp/mv/install's explicit destination option
 // from the source operands, so the source is not mistaken for the write target.
-func splitTargetDirectory(args []shellWord) ([]string, []shellWord) {
+func splitTargetDirectory(name string, args []shellWord) ([]string, []shellWord) {
+	valueShorts, longValues := copyValueOptions(name)
 	var dirs []string
 	var rest []shellWord
 	endOpts := false
@@ -2673,16 +2823,42 @@ func splitTargetDirectory(args []shellWord) ([]string, []shellWord) {
 			continue
 		}
 		switch {
-		case text == "-t" || text == "--target-directory":
+		case strings.HasPrefix(text, "--"):
+			opt, val, hasEq := strings.Cut(text, "=")
+			if opt == "--target-directory" {
+				if !hasEq {
+					if i+1 >= len(args) {
+						rest = append(rest, args[i])
+						continue
+					}
+					val = args[i+1].text
+					i++
+				}
+				if p := rawPath(val); p != "" {
+					dirs = append(dirs, p)
+				}
+				continue
+			}
+			takesValue := false
+			for _, lv := range longValues {
+				if opt == lv {
+					takesValue = true
+					break
+				}
+			}
+			if takesValue {
+				if !hasEq && i+1 < len(args) {
+					i++
+				}
+				continue
+			}
+			rest = append(rest, args[i])
+		case text == "-t":
 			if i+1 < len(args) {
 				if p := rawPath(args[i+1].text); p != "" {
 					dirs = append(dirs, p)
 				}
 				i++
-			}
-		case strings.HasPrefix(text, "--target-directory="):
-			if p := rawPath(strings.TrimPrefix(text, "--target-directory=")); p != "" {
-				dirs = append(dirs, p)
 			}
 		case strings.HasPrefix(text, "-t="):
 			if p := rawPath(strings.TrimPrefix(text, "-t=")); p != "" {
@@ -2692,6 +2868,12 @@ func splitTargetDirectory(args []shellWord) ([]string, []shellWord) {
 			if p := rawPath(text[2:]); p != "" {
 				dirs = append(dirs, p)
 			}
+		case strings.HasPrefix(text, "-") && !strings.HasPrefix(text, "--") && len(text) == 2:
+			if strings.IndexByte(valueShorts, text[1]) >= 0 && text[1] != 't' && i+1 < len(args) {
+				i++
+				continue
+			}
+			rest = append(rest, args[i])
 		case strings.HasPrefix(text, "-") && !strings.HasPrefix(text, "--") && len(text) > 2:
 			// GNU short options cluster, e.g. `cp -avt DIR SRC` or
 			// `install -ctDIR SRC`; `-t` still names the destination. Letters
@@ -2719,7 +2901,7 @@ func splitTargetDirectory(args []shellWord) ([]string, []shellWord) {
 					found = true
 					break
 				}
-				if strings.IndexByte("Sgmo", c) >= 0 {
+				if strings.IndexByte(valueShorts, c) >= 0 {
 					if k+1 == len(letters) && i+1 < len(args) {
 						i++
 					}

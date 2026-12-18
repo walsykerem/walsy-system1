@@ -1582,40 +1582,43 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 	advCh := make(chan []byte, 64)
 	advDone := make(chan struct{})
 	advStop := make(chan struct{})
+	advHome, _ := userHomeDir()
 	go func() {
 		defer close(advDone)
-		process := func(frame []byte) {
-			if soMode() == "enforcing" {
-				return
-			}
-			soConfigMu.RLock()
-			d.inspectClient(frame)
-			d.advisoryHooks(frame)
-			soConfigMu.RUnlock()
-		}
-		for {
-			select {
-			case frame, ok := <-advCh:
-				if !ok {
+		withGoroutineHome(advHome, func() {
+			process := func(frame []byte) {
+				if soMode() == "enforcing" {
 					return
 				}
-				process(frame)
-			case <-advStop:
-				// shortcut: drain queued advisory work before exit; caller-owned
-				// stdin can keep readLoop alive, so advCh close cannot unblock us.
-				for {
-					select {
-					case frame, ok := <-advCh:
-						if !ok {
+				soConfigMu.RLock()
+				d.inspectClient(frame)
+				d.advisoryHooks(frame)
+				soConfigMu.RUnlock()
+			}
+			for {
+				select {
+				case frame, ok := <-advCh:
+					if !ok {
+						return
+					}
+					process(frame)
+				case <-advStop:
+					// shortcut: drain queued advisory work before exit; caller-owned
+					// stdin can keep readLoop alive, so advCh close cannot unblock us.
+					for {
+						select {
+						case frame, ok := <-advCh:
+							if !ok {
+								return
+							}
+							process(frame)
+						default:
 							return
 						}
-						process(frame)
-					default:
-						return
 					}
 				}
 			}
-		}
+		})
 	}()
 	done := make(chan struct{})
 	go func() {

@@ -24,6 +24,9 @@ func ValidateSOChoiceAnswer(a SOAnswerCheck, criteria []string) (SOAnswerCheck, 
 	}
 	v, reason, ok := validSOAnswer(soAnswer{Type: a.Type, Choice: a.Choice, Confidence: a.Confidence,
 		Noul: a.Noul, Probabilities: a.Probabilities}, q)
+	if ok && lowMarginProb(v.Probabilities) {
+		reason, ok = "invalid_probabilities", false
+	}
 	return SOAnswerCheck{Type: v.Type, Choice: v.Choice, Confidence: v.Confidence,
 		Noul: v.Noul, Probabilities: v.Probabilities}, reason, ok
 }

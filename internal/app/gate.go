@@ -1061,6 +1061,15 @@ func answerMargin(p map[string]float64) (float64, bool) {
 	return best - second, true
 }
 
+const marginCut = 0.10
+
+func lowMargin(d soDecision) bool { return d.MarginKnown && d.Margin < marginCut }
+
+func lowMarginProb(p map[string]float64) bool {
+	m, ok := answerMargin(p)
+	return ok && m < marginCut
+}
+
 // soAutonomy is the at-most-once ledger for autonomous execution of a decision
 // suggestion. A suggestion is identified by the SO oracle identity and its own
 // text; a repeat is never re-asked and never re-run.

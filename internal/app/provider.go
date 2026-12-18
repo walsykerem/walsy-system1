@@ -47,7 +47,7 @@ func bakedRegistry() []provider {
 }
 
 func registryPath() (string, error) {
-	home, err := os.UserHomeDir()
+	home, err := userHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("home unavailable")
 	}

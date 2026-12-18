@@ -1606,3 +1606,162 @@ func checkWriteGuardUnquotedGlobAndTildeUserFailClosed(t *testing.T) {
 		t.Fatalf("~user path licensed as %q", p)
 	}
 }
+
+func TestWriteGuardRsyncWriterOptionsAreTargets(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.txt")
+	dest := filepath.Join(dir, "dest.txt")
+	target := filepath.Join(dir, "writer.out")
+	readArgs := func(path string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"path": path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	runArgs := func(cmd string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	options := []string{"--log-file", "--partial-dir", "--temp-dir", "--backup-dir", "--write-batch", "--only-write-batch"}
+	for _, opt := range options {
+		for _, form := range []string{opt + "=" + target, opt + " " + target} {
+			cmd := "rsync -a " + src + " " + dest + " " + form
+			g := &writeGuard{}
+			g.check("read_file", readArgs(src))
+			g.check("read_file", readArgs(dest))
+			if reason, blocked := g.check("run_command", runArgs(cmd)); !blocked {
+				t.Fatalf("%q: unread writer target allowed: %q", cmd, reason)
+			}
+			licensed := &writeGuard{}
+			licensed.check("read_file", readArgs(src))
+			licensed.check("read_file", readArgs(dest))
+			licensed.check("read_file", readArgs(target))
+			if reason, blocked := licensed.check("run_command", runArgs(cmd)); blocked {
+				t.Fatalf("%q: read-licensed writer target blocked: %q", cmd, reason)
+			}
+		}
+		cmd := "rsync -a " + src + " " + filepath.Join(dir, "unread-dest") + " " + opt + " " + dest
+		g := &writeGuard{}
+		g.check("read_file", readArgs(src))
+		g.check("read_file", readArgs(dest))
+		if reason, blocked := g.check("run_command", runArgs(cmd)); !blocked {
+			t.Fatalf("%q: writer value shifted destination: %q", cmd, reason)
+		}
+	}
+	for _, cmd := range []string{
+		"rsync -a --backup " + src + " " + dest,
+		"rsync -a --backup=numbered " + src + " " + dest,
+		"rsync -a -b " + src + " " + dest,
+		"rsync -ab " + src + " " + dest,
+		"rsync -a --backup-dir=rel " + src + " " + dest,
+		"rsync -a --backup-dir rel " + src + " " + dest,
+		"rsync -a --partial-dir=rel " + src + " " + dest,
+		"rsync -a --partial-dir rel " + src + " " + dest,
+		"rsync -a --temp-dir=rel " + src + " " + dest,
+		"rsync -a --temp-dir rel " + src + " " + dest,
+	} {
+		if targets, ok := shellWriteTargets(cmd); ok {
+			t.Fatalf("%q: targets = %v, want fail closed", cmd, targets)
+		}
+		g := &writeGuard{}
+		g.check("read_file", readArgs(src))
+		g.check("read_file", readArgs(dest))
+		g.check("read_file", readArgs(dest+"~"))
+		g.check("read_file", readArgs(filepath.Join(dir, "rel")))
+		if reason, blocked := g.check("run_command", runArgs(cmd)); !blocked {
+			t.Fatalf("%q: fail-closed rsync option allowed: %q", cmd, reason)
+		}
+	}
+}
+
+func TestWriteGuardCopyLongValueOptionsDoNotShiftDestination(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.txt")
+	dest := filepath.Join(dir, "dest.txt")
+	unread := filepath.Join(dir, "unread.txt")
+	optVal := filepath.Join(dir, "optval.txt")
+	readArgs := func(path string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"path": path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	runArgs := func(cmd string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	options := []struct{ util, opt string }{
+		{"cp", "--suffix"},
+		{"mv", "--suffix"},
+		{"install", "--suffix"},
+		{"install", "--mode"},
+		{"install", "--owner"},
+		{"install", "--group"},
+	}
+	for _, o := range options {
+		for _, cmd := range []string{
+			o.util + " " + o.opt + " " + optVal + " " + src + " " + unread,
+			o.util + " " + src + " " + unread + " " + o.opt + " " + optVal,
+			o.util + " " + src + " " + unread + " " + o.opt + "=" + optVal,
+		} {
+			g := &writeGuard{}
+			g.check("read_file", readArgs(src))
+			g.check("read_file", readArgs(optVal))
+			if reason, blocked := g.check("run_command", runArgs(cmd)); !blocked {
+				t.Fatalf("%q: unread destination allowed: %q", cmd, reason)
+			}
+			licensed := &writeGuard{}
+			licensed.check("read_file", readArgs(src))
+			licensed.check("read_file", readArgs(optVal))
+			licensed.check("read_file", readArgs(dest))
+			okCmd := o.util + " " + src + " " + dest + " " + o.opt + " " + optVal
+			if reason, blocked := licensed.check("run_command", runArgs(okCmd)); blocked {
+				t.Fatalf("%q: read-licensed destination blocked: %q", okCmd, reason)
+			}
+		}
+	}
+}
+
+func TestWriteGuardCaseInsensitiveArgumentKeys(t *testing.T) {
+	unread := filepath.Join(t.TempDir(), "unread.txt")
+	for _, args := range []string{
+		`{"Command":"tee ` + unread + `"}`,
+		`{"CMD":"tee ` + unread + `"}`,
+		`{"Text":"tee ` + unread + `"}`,
+	} {
+		paths, writes := writePathsForTool("bash", json.RawMessage(args))
+		if !writes || len(paths) == 0 {
+			t.Fatalf("writePathsForTool(bash,%s) = %v,%v; want write target", args, paths, writes)
+		}
+		g := newWriteGuard()
+		if reason, blocked := g.check("bash", json.RawMessage(args)); !blocked {
+			t.Fatalf("guard.check(bash,%s) allowed: %q", args, reason)
+		}
+	}
+	dup := `{"command":"echo ok","Command":"tee ` + unread + `"}`
+	if !ambiguousWriteArgsForTool("bash", json.RawMessage(dup)) {
+		t.Fatalf("ambiguousWriteArgsForTool(bash,%s) = false; duplicate case keys must fail closed", dup)
+	}
+	if reason, blocked := newWriteGuard().check("bash", json.RawMessage(dup)); !blocked {
+		t.Fatalf("guard.check(bash,%s) allowed duplicate case keys: %q", dup, reason)
+	}
+	body, ok := writeContent(json.RawMessage(`{"Content":"payload"}`))
+	if !ok || body != "payload" {
+		t.Fatalf("writeContent(Content) = %q,%v; want payload", body, ok)
+	}
+	if ambiguousWriteArgsForTool("write_file", json.RawMessage(`{"Path":"/tmp/a","Content":"x"}`)) {
+		t.Fatal("single case-variant path/body flagged ambiguous")
+	}
+	g := newWriteGuard()
+	if reason, blocked := g.check("write_file", json.RawMessage(`{"Path":"`+unread+`","Content":"x"}`)); !blocked {
+		t.Fatalf("write_file with case-variant keys allowed: %q", reason)
+	}
+}

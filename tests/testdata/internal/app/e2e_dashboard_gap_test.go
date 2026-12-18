@@ -130,7 +130,7 @@ func TestGapSoReleaseComplete(t *testing.T) {
 		t.Fatal("plain-http remote endpoint accepted")
 	}
 
-	const complete = `{"model":"clef","answers":{"release":{"type":"choice","choice":"complete","confidence":0.9}}}`
+	const complete = `{"model":"clef","answers":{"release":{"type":"choice","choice":"complete","confidence":0.9,"probabilities":{"complete":0.9,"incomplete":0.1}}}}`
 	srv, key, sent := gapSOStub(t, http.StatusOK, complete, "")
 	defer srv.Close()
 	soEndpoint, soClient = srv.URL, srv.Client()
@@ -197,6 +197,7 @@ func TestGapSoReleaseComplete(t *testing.T) {
 		`{"model":"clef","answers":{"release":{"type":"choice","choice":"complete","confidence":0.9,"noul":true}}}`,
 		`{"model":"clef","answers":{"release":{"type":"noul","choice":"complete","confidence":0.9}}}`,
 		`{"model":"clef","answers":{"release":{"type":"choice","choice":"complete","confidence":0.9,"probabilities":{"complete":0.9,"incomplete":0.05}}}}`,
+		`{"model":"clef","answers":{"release":{"type":"choice","choice":"complete","confidence":0.95,"probabilities":{"complete":0.52,"incomplete":0.48}}}}`,
 		`{"model":"other/model","answers":{"release":{"type":"choice","choice":"complete","confidence":0.9}}}`,
 		`{"model":"clef","answers":{}}`,
 	} {

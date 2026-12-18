@@ -480,6 +480,9 @@ func toolsDecideWithBridge(item, state, phase string, strict bool, bridge *decis
 	if d.TimedOut {
 		return toolsError("model timeout")
 	}
+	if lowMargin(d) {
+		return toolsError("invalid_probabilities")
+	}
 	if d.AnswerType == "noul" || d.Choice == "" {
 		if d.Reason == "no-applicable-question" {
 			return toolsError("question inapplicable: missing required state fields")
@@ -573,7 +576,7 @@ func toolsAudit(limit int, errorsOnly bool) (string, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 50
 	}
-	home, err := os.UserHomeDir()
+	home, err := userHomeDir()
 	if err != nil {
 		return "", errAuditUnavailable
 	}

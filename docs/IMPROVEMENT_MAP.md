@@ -7,7 +7,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 ## Yöntem
 
 - grepika ile 312 dosya indekslendi. 64 üretim Go dosyasının sembol haritası çıkarıldı.
-- Güncel ağaçta 65 üretim Go dosyasının toplamı 22.958 satır. The current tree has 65 production Go files.
+- Güncel ağaçta 65 üretim Go dosyasının toplamı 23.228 satır. The current tree has 65 production Go files.
 - Embedding modeli `qwen/qwen3-embedding-8b`, 256 boyut.
 - Rerank modeli `qwen/qwen3-vl-reranker-8b`. Her bulgu için en yüksek rerank skoru kaydedildi.
 - System One modeli `clef`. Her madde için sınıflandırma, öncelik ve efor ayrı `choice` sorularıyla onaylandı.
@@ -25,9 +25,9 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 | Durum ve güvenlik | 6 dosya | 0700/0600 state, anahtar redaction, receipt zinciri | 5/5 |
 | Dashboard ve UI | 5 dosya | Web UI, süreç başlatma, tek sahiplik claim dosyası | 4/5 |
 | Doğrulama araçları | 5 CLI, 14 CI workflow, 24 finalgate claim | Digest pinleme, transcript, sürüm kapıları | 5/5 disiplin, 3/5 maliyet |
-| Testler | 141 dosya, 48.522 satır | 1024 test fonksiyonu, 868 app testi | 4/5 kapsam, 2/5 bakım |
+| Testler | 141 dosya, 48.831 satır | 1031 test fonksiyonu, 875 app testi | 4/5 kapsam, 2/5 bakım |
 
-Üretim kodu 22.958 satır. Test kodu 48.522 satır. Oran 2.1 test satırı karşılığı 1 üretim satırı.
+Üretim kodu 23.228 satır. Test kodu 48.831 satır. Oran 2.1 test satırı karşılığı 1 üretim satırı.
 
 ## Güçlü yönler
 
@@ -61,7 +61,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 
 ### F01 Test accretion dominates the tree
 
-- Kanıt: 141 Go test files and 48323 test LOC versus 65 production Go files and 22711 LOC. 2 sim_* files are 84 LOC and 8 fix* files are 372 LOC.
+- Kanıt: 141 Go test files and 48807 test LOC versus 65 production Go files and 23203 LOC. 2 sim_* files are 84 LOC and 8 fix* files are 372 LOC.
 - Sınıf: overengineering (`answer_confidence=0.8440`, `confidence=0.3754`, `p=0.8440`)
 - Öncelik: P1 (`answer_confidence=0.8266`, `confidence=0.3345`, `p=0.8266`)
 - Efor: medium (`answer_confidence=0.9556`, `confidence=0.7380`, `p=0.9556`)
@@ -173,7 +173,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 
 ### F15 Weakest finalgate claim is close to the floor
 
-- Kanıt: FINALGATE-CURRENT.txt reports 24/24 closed claims, aggregate 0.8584 and minimum score 0.8146.
+- Kanıt: FINALGATE-CURRENT.txt reports 24/24 closed claims, aggregate 0.8590 and minimum score 0.8120.
 - Sınıf: improvement (`answer_confidence=0.8933`, `confidence=0.5101`, `p=0.8933`)
 - Öncelik: P2 (`answer_confidence=0.9344`, `confidence=0.6505`, `p=0.9344`)
 - Efor: low (`answer_confidence=0.9299`, `confidence=0.6339`, `p=0.9299`)

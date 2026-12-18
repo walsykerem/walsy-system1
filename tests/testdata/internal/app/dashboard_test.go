@@ -849,3 +849,26 @@ func TestProviderViewRejectsUnreadableKeyState(t *testing.T) {
 		t.Fatal("providerView accepted unreadable key state")
 	}
 }
+
+func TestDashboardListenerLoopbackOnly(t *testing.T) {
+	for _, addr := range []string{":0", "127.0.0.1:0", "[::1]:0", "localhost:0", "0"} {
+		t.Run("accept_"+addr, func(t *testing.T) {
+			ln, err := dashboardListener(addr)
+			if err != nil {
+				t.Fatalf("dashboardListener(%q): %v", addr, err)
+			}
+			if err := ln.Close(); err != nil {
+				t.Fatalf("close dashboardListener(%q): %v", addr, err)
+			}
+		})
+	}
+	for _, addr := range []string{"0.0.0.0:0", "[::]:0", "192.168.1.5:0", "127.0.0.1.evil:0", "localhost.evil:0"} {
+		t.Run("reject_"+addr, func(t *testing.T) {
+			ln, err := dashboardListener(addr)
+			if err == nil {
+				ln.Close()
+				t.Fatalf("dashboardListener(%q) accepted non-loopback host", addr)
+			}
+		})
+	}
+}

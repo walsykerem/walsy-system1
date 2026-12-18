@@ -22,6 +22,7 @@ func TestAskAcceptsProviderReplyShape(t *testing.T) {
 		{"no model named", `{"answers":{"claim":{"type":"choice","choice":"done","confidence":0.93}}}`, "", "names no model"},
 		{"other model named", `{"model":"other","answers":{"claim":{"type":"choice","choice":"done","confidence":0.93}}}`, "", "is not clef"},
 		{"wrong answer type", `{"model":"clef","answers":{"claim":{"type":"score","choice":"done","confidence":0.93}}}`, "", "not choice"},
+		{"low margin", `{"model":"clef","answers":{"claim":{"type":"choice","choice":"done","confidence":0.95,"probabilities":{"done":0.52,"missing":0.48}}}}`, "", "invalid_probabilities"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

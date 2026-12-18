@@ -304,8 +304,8 @@ func TestLoadReceiptChainAcceptsInitialEmptyStore(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(hp, []byte(hex.EncodeToString(prev)+"\n"), 0600); err != nil {
-			t.Fatal(err)
+		if _, err := os.Lstat(hp); !os.IsNotExist(err) {
+			t.Fatalf("test setup: sidecar must be absent: %v", err)
 		}
 		c := loadReceiptChain()
 		if c == nil {
@@ -313,6 +313,13 @@ func TestLoadReceiptChainAcceptsInitialEmptyStore(t *testing.T) {
 		}
 		if c.seq != 2 {
 			t.Fatalf("seq = %d, want 2", c.seq)
+		}
+		gotHead, err := os.ReadFile(hp)
+		if err != nil {
+			t.Fatalf("legacy load did not repair sidecar: %v", err)
+		}
+		if want := hex.EncodeToString(prev) + "\n"; string(gotHead) != want {
+			t.Fatalf("repaired sidecar = %q, want %q", gotHead, want)
 		}
 		if _, err := c.appendReceipt(receipt{Event: "decision", Decision: decPin}); err != nil {
 			t.Fatalf("append after legacy lines: %v", err)

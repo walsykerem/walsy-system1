@@ -123,7 +123,7 @@ var syncReceiptDir = func(dir string) error {
 
 // receiptLockPath is stable even when the store is replaced.
 func receiptLockPath() (string, error) {
-	home, err := os.UserHomeDir()
+	home, err := userHomeDir()
 	if err != nil {
 		return "", err
 	}
@@ -167,7 +167,7 @@ func withReceiptLock(fn func() error) error {
 // receiptPath is the evidence-facing path: the chain lives in the per-user
 // evidence directory convention used by the arch-map artifacts.
 func receiptPath() (string, error) {
-	home, err := os.UserHomeDir()
+	home, err := userHomeDir()
 	if err != nil {
 		return "", err
 	}
@@ -177,7 +177,7 @@ func receiptPath() (string, error) {
 // receiptStorePath is the physical chain. The evidence path is a hard link to
 // the same inode, so there is one chain and old readers keep working.
 func receiptStorePath() (string, error) {
-	home, err := os.UserHomeDir()
+	home, err := userHomeDir()
 	if err != nil {
 		return "", err
 	}
@@ -221,7 +221,7 @@ func linkReceiptEvidence(store, evidence string) error {
 // It records the newest digest, so an empty, shorter or rewritten store is
 // truncation/loss, not a fresh chain.
 func receiptHeadPath() (string, error) {
-	home, err := os.UserHomeDir()
+	home, err := userHomeDir()
 	if err != nil {
 		return "", err
 	}

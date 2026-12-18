@@ -255,21 +255,28 @@ func proxyHTTP(ctx context.Context, upstream string, body []byte, r *http.Reques
 }
 
 func (d *decisionBridge) advisoryHTTP(ctx context.Context, request []byte, f frame) {
+	home, _ := userHomeDir()
+	d.advisoryHTTPAt(home, ctx, request, f)
+}
+
+func (d *decisionBridge) advisoryHTTPAt(home string, ctx context.Context, request []byte, f frame) {
 	if ctx.Err() != nil {
 		return
 	}
-	r, _ := d.decideFrameDetailed(request)
-	if ctx.Err() != nil {
-		return
-	}
-	d.advisoryHooks(request)
-	recordDecisionReason(r.Reason)
-	// Outbound (server -> client) mirror: the HTTP response is already written
-	// and flushed, so chain the decision for this direction without delaying it.
-	det := receiptDetails{Event: "outbound_response", Force: true,
-		FrameID: safeReceiptField(receiptFrameID(f)),
-		TS:      time.Now().UTC().Format(time.RFC3339)}
-	d.emitReceiptDetailed(r, "response", "", det)
+	withGoroutineHome(home, func() {
+		r, _ := d.decideFrameDetailed(request)
+		if ctx.Err() != nil {
+			return
+		}
+		d.advisoryHooks(request)
+		recordDecisionReason(r.Reason)
+		// Outbound (server -> client) mirror: the HTTP response is already written
+		// and flushed, so chain the decision for this direction without delaying it.
+		det := receiptDetails{Event: "outbound_response", Force: true,
+			FrameID: safeReceiptField(receiptFrameID(f)),
+			TS:      time.Now().UTC().Format(time.RFC3339)}
+		d.emitReceiptDetailed(r, "response", "", det)
+	})
 }
 
 // mcpHTTPHandler is the Streamable HTTP JSON-RPC endpoint. With no upstream it
@@ -472,13 +479,14 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 		if !enforcing && !upstreamFailed {
 			ctx, cancel := context.WithCancel(r.Context())
 			done := make(chan struct{})
+			home, _ := userHomeDir()
 			advisoryWG.Add(1)
 			go func() {
 				defer close(done)
 				defer cancel()
 				defer advisoryWG.Done()
 				defer func() { _ = recover() }()
-				d.advisoryHTTP(ctx, body, f)
+				d.advisoryHTTPAt(home, ctx, body, f)
 			}()
 			select {
 			case <-done:

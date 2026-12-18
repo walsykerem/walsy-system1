@@ -925,7 +925,7 @@ func soReleaseComplete() bool {
 		return false
 	}
 	valid, _, ok := validSOAnswer(a, releaseQ)
-	if !ok || valid.Choice != "complete" || valid.Confidence < 0.8 {
+	if !ok || lowMarginProb(valid.Probabilities) || valid.Choice != "complete" || valid.Confidence < 0.8 {
 		return false
 	}
 	models := []string{out.Model, out.RoutedModel}

@@ -734,6 +734,71 @@ func TestHtpAdvisoryWaitIsBounded(t *testing.T) {
 	t.Logf("reply in %v while the advisory SO was still held", elapsed)
 }
 
+func TestHtpAdvisoryWorkerKeepsSpawnHome(t *testing.T) {
+	homeA, homeB := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", homeA)
+	t.Setenv("EVREN_API_KEY", "htp-advisory-dummy")
+	t.Setenv("WALSY_SO_MODE", "")
+	t.Setenv("WALSY_SO_APPROVER", "")
+	release := make(chan struct{})
+	var once sync.Once
+	var mu sync.Mutex
+	calls, inFlight := 0, 0
+	so := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		mu.Lock()
+		calls++
+		inFlight++
+		mu.Unlock()
+		<-release
+		mu.Lock()
+		inFlight--
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"model":"clef","answers":{},"usage":{}}`)
+	}))
+	t.Cleanup(so.Close)
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
+	oldEndpoint, oldTimeout := soEndpoint, soTimeout
+	soEndpoint, soTimeout = so.URL, 1500*time.Millisecond
+	t.Cleanup(func() { soEndpoint, soTimeout = oldEndpoint, oldTimeout })
+	routerReset()
+	t.Cleanup(routerReset)
+
+	srv := httptest.NewServer(mcpHTTPHandlerUpstream(""))
+	t.Cleanup(srv.Close)
+	body := []byte(`{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"state":"classify the http frame","need_label":true,"no_scratch":true,"safe":true,"reversible":true,"authority":true,"calibrated":true,"opt_in":true,"phase":"before-model"}}`)
+	resp, out := htp_do(t, htp_client(), srv.URL, http.MethodPost, body, map[string]string{mcpProtocolVersionHeader: "2025-06-18"})
+	if resp.StatusCode != http.StatusOK || !bytes.Equal(out, body) {
+		t.Fatalf("reply = %d %q, want 200 echo", resp.StatusCode, out)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		mu.Lock()
+		started, held := calls >= 1, inFlight >= 1
+		mu.Unlock()
+		if started && held {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("advisory never reached the stub: calls>=1=%v inFlight>=1=%v", started, held)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Setenv("HOME", homeB)
+	// Remove anything pre-SO hooks wrote under the spawn HOME. Only a worker
+	// bound to homeA recreates it after release; resolving HOME at write time
+	// would land under homeB instead.
+	if err := os.RemoveAll(filepath.Join(homeA, routerDir)); err != nil {
+		t.Fatalf("clear spawn HOME state: %v", err)
+	}
+	once.Do(func() { close(release) })
+	advisoryWG.Wait()
+	if _, err := os.Stat(filepath.Join(homeA, routerDir, routerAuditName)); err != nil {
+		t.Fatalf("async worker did not write audit under its spawn HOME: %v", err)
+	}
+}
+
 // Only a revision this endpoint speaks is echoed; anything else is refused
 // instead of being mirrored as if it had been negotiated.
 func TestHtpProtocolVersionValidation(t *testing.T) {

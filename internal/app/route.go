@@ -503,11 +503,6 @@ func routeInner(state string, p *pin) routeResult {
 	if isItem && !item.Gate {
 		return passResult("registry-local", false) // AGENTS.md:66 - the agent's own call, no model
 	}
-	admits := func(choice string) bool { return choice == "yes" }
-	if isItem {
-		admits = item.admits
-	}
-
 	var d soDecision
 	if isItem {
 		q := item.question()
@@ -520,6 +515,18 @@ func routeInner(state string, p *pin) routeResult {
 		d = askSOQ(state, q)
 	} else {
 		d = askSO(state)
+	}
+	var itemPtr *decisionItem
+	if isItem {
+		itemPtr = &item
+	}
+	return routeDecision(d, itemPtr, thr, p)
+}
+
+func routeDecision(d soDecision, item *decisionItem, thr float64, p *pin) routeResult {
+	admits := func(choice string) bool { return choice == "yes" }
+	if item != nil {
+		admits = item.admits
 	}
 	// LastDecision keeps labels/confidence out of logs and the cache; callers
 	// that need the raw answer (system1_decide) read it from this result.
@@ -554,13 +561,18 @@ func routeInner(state string, p *pin) routeResult {
 		return withRaw(passResult("so-degraded", true)) // HTTP!=200, parse error or a label outside the item's set
 	case invalidSOProbabilities(d.Probabilities):
 		// W35: a broken distribution is an abstain, not an admit on confidence alone.
+		if soMode() == soModeEnforcing {
+			r := routeResult{Decision: decDeny, Reason: "invalid_probabilities", Covered: true, Abstained: true}
+			r.Steer = withSteer("blocked", SteerText("invalid_probabilities", ""))
+			return withRaw(r)
+		}
 		return withRaw(passResult("invalid_probabilities", true))
 	case !admits(d.Choice):
 		// Outside the item's proceed list nothing is admitted. A registry item's
 		// own action is the steer; the generic question's label rides through
 		// unchanged (gate.go treats a non-yes label as "pass through", so a
 		// relay-side deny here would invert the gate).
-		if isItem {
+		if item != nil {
 			r := passResult("registry-nonproceed", true)
 			r.Label, r.Steer = d.Choice, item.Action[d.Choice]
 			return withRaw(r)
@@ -571,13 +583,13 @@ func routeInner(state string, p *pin) routeResult {
 	case d.Conf < thr:
 		r := passResult("so-low-conf", true)
 		r.Label = d.Choice
-		if isItem {
+		if item != nil {
 			// The item's own next step beats the generic "name the evidence"
 			// text: a below-cut label still knows which action it wanted.
 			r.Steer = item.Action[d.Choice]
 		}
 		return withRaw(r)
-	case d.MarginKnown && d.Margin < 0.10:
+	case lowMargin(d):
 		return withRaw(passResult("invalid_probabilities", true))
 	default:
 		bucket := confBucket(d.Conf)
@@ -585,7 +597,7 @@ func routeInner(state string, p *pin) routeResult {
 			p.markSuccess(p.current().Name)
 		}
 		r := routeResult{Decision: decPin, Reason: "so-admit", Covered: true, ConfBucket: bucket}
-		if isItem {
+		if item != nil {
 			r.Label, r.Steer = d.Choice, item.Action[d.Choice]
 		}
 		return withRaw(r)

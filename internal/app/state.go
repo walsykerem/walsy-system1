@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -66,6 +67,55 @@ func validModel(m string) bool {
 	return true
 }
 
+// Async decision workers resolve HOME-derived state at write time. Bind the
+// spawn-time home to the worker goroutine so a HOME change in tests cannot
+// redirect its audit or receipt writes into another home.
+var (
+	goroutineHomes     sync.Map // goroutine id -> home
+	goroutineHomeCount atomic.Int32
+)
+
+func userHomeDir() (string, error) {
+	if goroutineHomeCount.Load() > 0 {
+		if home, ok := goroutineHomes.Load(currentGoroutineID()); ok {
+			return home.(string), nil
+		}
+	}
+	return os.UserHomeDir()
+}
+
+func withGoroutineHome(home string, fn func()) {
+	if home == "" {
+		fn()
+		return
+	}
+	id := currentGoroutineID()
+	goroutineHomes.Store(id, home)
+	goroutineHomeCount.Add(1)
+	defer func() {
+		goroutineHomes.Delete(id)
+		goroutineHomeCount.Add(-1)
+	}()
+	fn()
+}
+
+func currentGoroutineID() uint64 {
+	var buf [64]byte
+	n := runtime.Stack(buf[:], false)
+	const prefix = "goroutine "
+	if n <= len(prefix) {
+		return 0
+	}
+	var id uint64
+	for _, c := range buf[len(prefix):n] {
+		if c < '0' || c > '9' {
+			break
+		}
+		id = id*10 + uint64(c-'0')
+	}
+	return id
+}
+
 // stateDirName is the single on-disk root for production state. Config,
 // models, combo and keys all resolve here; generated artifacts and caches never do.
 const stateDirName = ".walsy-system1"
@@ -73,7 +123,7 @@ const stateDirName = ".walsy-system1"
 // stateDirPath is the one canonical root derivation. No state path may be built
 // from a cache root (GOCACHE/XDG_CACHE_HOME), so a cache wipe cannot touch state.
 func stateDirPath() (string, error) {
-	home, err := os.UserHomeDir()
+	home, err := userHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("home unavailable")
 	}

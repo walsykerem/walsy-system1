@@ -452,7 +452,7 @@ func routerAudit(event string, kv ...string) {
 	if err != nil {
 		return
 	}
-	home, err := os.UserHomeDir()
+	home, err := userHomeDir()
 	if err != nil {
 		return
 	}
@@ -668,7 +668,7 @@ func routerConfigValue(key string) string {
 	if value, ok := os.LookupEnv("WALSY_ROUTER_" + strings.ToUpper(key)); ok {
 		return value
 	}
-	home, err := os.UserHomeDir()
+	home, err := userHomeDir()
 	if err != nil {
 		return ""
 	}

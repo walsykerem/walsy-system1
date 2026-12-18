@@ -400,3 +400,25 @@ func TestLedgerBlankMetadataStaysOpen(t *testing.T) {
 		}
 	}
 }
+
+func TestRouteDecisionInvalidProbabilitiesWithoutReason(t *testing.T) {
+	d := soDecision{Choice: "yes", Conf: 0.95,
+		Probabilities: map[string]float64{"yes": 0.5, "no": 0.4, "other": 0}}
+	t.Run("advisory", func(t *testing.T) {
+		t.Setenv("WALSY_SO_MODE", soModeAdvisory)
+		r := routeDecision(d, nil, defaultThreshold(), nil)
+		if r.Decision != decPass || r.Reason != "invalid_probabilities" || !r.Abstained || !r.Passthrough {
+			t.Fatalf("advisory invalid probabilities = %+v, want pass abstain", r)
+		}
+	})
+	t.Run("enforcing", func(t *testing.T) {
+		t.Setenv("WALSY_SO_MODE", soModeEnforcing)
+		r := routeDecision(d, nil, defaultThreshold(), nil)
+		if r.Decision != decDeny || r.Reason != "invalid_probabilities" || !r.Covered || !r.Abstained {
+			t.Fatalf("enforcing invalid probabilities = %+v, want deny abstain", r)
+		}
+		if !strings.Contains(r.Steer, "blocked") {
+			t.Fatalf("enforcing invalid probabilities steer = %q, want blocked", r.Steer)
+		}
+	})
+}

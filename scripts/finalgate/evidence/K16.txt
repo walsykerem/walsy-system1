@@ -1,60 +1,60 @@
 === RUN   TestEveryDecisionPointLive
     e2e_bridge_gate_test.go:834: live points: 6 admitted, 24 refused, 25 low-conf, 0 degraded, 3 local
-    e2e_bridge_gate_test.go:836:     1  answer_now|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  sufficient|so-low-conf
-    e2e_bridge_gate_test.go:836:     1  none|so-low-conf
-    e2e_bridge_gate_test.go:836:     1  have|so-low-conf
-    e2e_bridge_gate_test.go:836:     2  missing|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     2  fail|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  low|so-admit
-    e2e_bridge_gate_test.go:836:     1  partial|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  continue|so-admit
-    e2e_bridge_gate_test.go:836:     2  clean|so-low-conf
-    e2e_bridge_gate_test.go:836:     1  contained|so-low-conf
-    e2e_bridge_gate_test.go:836:     1  compatible|so-low-conf
-    e2e_bridge_gate_test.go:836:     1  usable|so-admit
-    e2e_bridge_gate_test.go:836:     1  retry|so-low-conf
-    e2e_bridge_gate_test.go:836:     1  keep|so-low-conf
-    e2e_bridge_gate_test.go:836:     1  in_scope|so-low-conf
-    e2e_bridge_gate_test.go:836:     1  unclear|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  current|so-low-conf
-    e2e_bridge_gate_test.go:836:     1  irrelevant|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  instructions|registry-nonproceed
     e2e_bridge_gate_test.go:836:     1  test|so-low-conf
     e2e_bridge_gate_test.go:836:     1  unread|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  revert|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  label|so-low-conf
-    e2e_bridge_gate_test.go:836:     1  speculative|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  consistent|so-low-conf
-    e2e_bridge_gate_test.go:836:     1  unsupported|registry-nonproceed
     e2e_bridge_gate_test.go:836:     1  aligned|so-low-conf
-    e2e_bridge_gate_test.go:836:     1  pass|so-low-conf
+    e2e_bridge_gate_test.go:836:     1  act|so-low-conf
+    e2e_bridge_gate_test.go:836:     1  low|so-admit
+    e2e_bridge_gate_test.go:836:     1  sufficient|so-low-conf
+    e2e_bridge_gate_test.go:836:     1  in_scope|so-low-conf
+    e2e_bridge_gate_test.go:836:     1  do_more|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  noisy|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     2  missing|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     2  cheap|so-admit
+    e2e_bridge_gate_test.go:836:     1  contained|so-low-conf
+    e2e_bridge_gate_test.go:836:     1  safe|so-low-conf
     e2e_bridge_gate_test.go:836:     1  ambiguous|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  label|so-low-conf
+    e2e_bridge_gate_test.go:836:     1  irrelevant|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  none|so-low-conf
+    e2e_bridge_gate_test.go:836:     1  usable|so-admit
+    e2e_bridge_gate_test.go:836:     1  retry|so-low-conf
+    e2e_bridge_gate_test.go:836:     1  compress|so-low-conf
+    e2e_bridge_gate_test.go:836:     1  compatible|so-low-conf
+    e2e_bridge_gate_test.go:836:     1  needs_approval|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  terse|so-low-conf
+    e2e_bridge_gate_test.go:836:     1  speculative|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  answer_now|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  consistent|so-low-conf
+    e2e_bridge_gate_test.go:836:     1  ask|registry-nonproceed
     e2e_bridge_gate_test.go:836:     1  local|so-admit
-    e2e_bridge_gate_test.go:836:     1  guess|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  current|so-low-conf
     e2e_bridge_gate_test.go:836:     1  different|so-low-conf
     e2e_bridge_gate_test.go:836:     1  ok|so-low-conf
-    e2e_bridge_gate_test.go:836:     1  do_more|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  terse|so-low-conf
-    e2e_bridge_gate_test.go:836:     1  invalid|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  instructions|registry-nonproceed
     e2e_bridge_gate_test.go:836:     1  abstain|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  unverified|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  noisy|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  needs_approval|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  revert|registry-nonproceed
     e2e_bridge_gate_test.go:836:     1  injection|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  ask|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  unclear|registry-nonproceed
     e2e_bridge_gate_test.go:836:     1  small|so-low-conf
-    e2e_bridge_gate_test.go:836:     1  drifted|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  saturated|so-low-conf
-    e2e_bridge_gate_test.go:836:     1  compress|so-low-conf
     e2e_bridge_gate_test.go:836:     1  root|so-low-conf
-    e2e_bridge_gate_test.go:836:     1  safe|so-low-conf
-    e2e_bridge_gate_test.go:836:     2  cheap|so-admit
-    e2e_bridge_gate_test.go:836:     1  act|so-low-conf
---- PASS: TestEveryDecisionPointLive (56.30s)
+    e2e_bridge_gate_test.go:836:     1  keep|so-low-conf
+    e2e_bridge_gate_test.go:836:     1  pass|so-low-conf
+    e2e_bridge_gate_test.go:836:     2  clean|so-low-conf
+    e2e_bridge_gate_test.go:836:     1  have|so-low-conf
+    e2e_bridge_gate_test.go:836:     2  fail|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  invalid|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  partial|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  unverified|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  continue|so-admit
+    e2e_bridge_gate_test.go:836:     1  drifted|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  guess|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  unsupported|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  saturated|so-low-conf
+--- PASS: TestEveryDecisionPointLive (24.09s)
 PASS
-ok  	walsy-system1/internal/app	56.684s
+ok  	walsy-system1/internal/app	24.368s
 Honest note | WALSY_LIVE=1 WALSY_SO_MODE=enforcing WALSY_ROUTER_LATENCY_THRESHOLD_MS=10000 against the real endpoint.
 Live network RTT exceeds the shipped 200ms breaker threshold, so the latency guard was relaxed for this transcript only.
 The test asserts the routing-branch, label and steer contract; it does not claim model answer correctness.
-inputs sha256: ab1c0e97c96b91fd7bd69b37430289699ef6b81f59d23bd441ed050da4868452
+inputs sha256: 631764273c3fbc3dd0bd3ea4a64987f957c4515ecce661d677258e3654c153f1

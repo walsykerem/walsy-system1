@@ -6,9 +6,9 @@ before an item can be marked done.
 | ID | Task | Who | When | Done |
 | --- | --- | --- | --- | --- |
 | M1 | Release approval owner recorded | m16221 | pending | unverified: value found, env grant and build pins still required |
-| M4 | Evidence storage | research | B70 | done: `TestSimM4EvidenceStorage` |
-| M5 | Ownership fields | research | B70 | done: `TestSimM5OwnershipFields` |
-| Q1-Q6 | Static report corrections | research | B70 | done: `Test_w21_Q1_HeadingAndFailOpen`, `Test_w21_Q2_NoVerbatimDigest`, `TestSimQ3`, `TestSimQ4`, `TestSimQ5`, `TestSimQ6` |
+| M4 | Evidence storage | research | B70 | historical: B70 check pruned in fix14 (528e9c8); current evidence check: `TestRcpAppendLinksRecomputeAndRejectCorruption` |
+| M5 | Ownership fields | research | B70 | historical: B70 check pruned in fix14 (528e9c8); current ledger checks: `TestTodoLedgerFrom`, `TestFinalAuditTodos` |
+| Q1-Q6 | Static report corrections | research | B70 | current: `Test_w21_Q1_HeadingAndFailOpen`, `Test_w21_Q2_NoVerbatimDigest`; Q3-Q6 B70 checks pruned in fix14 (528e9c8) |
 
 ## M1 release approval guard
 

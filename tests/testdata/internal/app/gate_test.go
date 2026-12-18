@@ -316,3 +316,34 @@ func TestSOAnswerRejectsProbabilityAboveOne(t *testing.T) {
 		t.Fatalf("validSOAnswer() = reason %q,%v, want invalid_probabilities,false", reason, ok)
 	}
 }
+
+func TestLowMarginValidatorAndToolsReject(t *testing.T) {
+	crit := []string{"complete", "incomplete"}
+	low := SOAnswerCheck{Type: "choice", Choice: "complete", Confidence: 0.95,
+		Probabilities: map[string]float64{"complete": 0.52, "incomplete": 0.48}}
+	if _, reason, ok := ValidateSOChoiceAnswer(low, crit); ok || reason != "invalid_probabilities" {
+		t.Fatalf("low-margin export check = %q,%v, want invalid_probabilities,false", reason, ok)
+	}
+	high := SOAnswerCheck{Type: "choice", Choice: "complete", Confidence: 0.95,
+		Probabilities: map[string]float64{"complete": 0.9, "incomplete": 0.1}}
+	if _, reason, ok := ValidateSOChoiceAnswer(high, crit); !ok || reason != "" {
+		t.Fatalf("high-margin export check = %q,%v, want ok", reason, ok)
+	}
+
+	got := toolsDecideWithBridge("intake.intent", "classify low-margin request", "before-model", false,
+		newDecisionBridge(), soDecision{Choice: "build", Conf: 0.95, AnswerType: "choice",
+			MarginKnown: true, Margin: 0.04})
+	if got != `{"error":"invalid_probabilities"}` {
+		t.Fatalf("frame toolsDecide = %s, want invalid_probabilities error", got)
+	}
+
+	w33_Home(t)
+	srv, _ := w33_SO(t, func([]byte) string {
+		return `{"model":"clef","answers":{"gate":{"type":"choice","choice":"build","confidence":0.95,"probabilities":{"build":0.35,"label":0.30,"answer":0.20,"chat":0.15}}}}`
+	})
+	w33_Attach(t, srv)
+	routerReset()
+	if got := toolsDecide("intake.intent", "classify low-margin request", "before-model", false); got != `{"error":"invalid_probabilities"}` {
+		t.Fatalf("live toolsDecide = %s, want invalid_probabilities error", got)
+	}
+}

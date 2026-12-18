@@ -1,30 +1,30 @@
 FINALGATE RUN CURRENT
-app test functions: 868
-lrecon digest: 908646dfd44942d39e3da8b18db0f31f4dd915b94a46e47a88d99dcf36db1045
-K1   done    0.8884
+app test functions: 875
+lrecon digest: 2c8c5414f5edeefaa3506053e9b2a80d52932a8534aaef6a5f94a47daa3f6a27
+K1   done    0.8892
 K2   done    0.8483
-K3   done    0.8735
-K4   done    0.8381
+K3   done    0.8744
+K4   done    0.8370
 K5   done    0.8669
 K6   done    0.8833
-K7   done    0.8948
+K7   done    0.8940
 K8   done    0.8716
-K9   done    0.8730
-K10  done    0.8952
-K11  done    0.8381
-K12  done    0.8526
-K13  done    0.8236
+K9   done    0.8693
+K10  done    0.8978
+K11  done    0.8416
+K12  done    0.8461
+K13  done    0.8334
 K15  done    0.8842
-K16  done    0.8816
+K16  done    0.8824
 K14  done    0.8762
-K17  done    0.8224
-K18  done    0.8172
-K19  done    0.8146
+K17  done    0.8249
+K18  done    0.8249
+K19  done    0.8120
 K20  done    0.8816
 K21  done    0.8185
 K23  done    0.8261
 K24  done    0.8842
 K22  done    0.8472
-CLAIMTEXT 773ae4b3fc128effaaac2a9259e50025d583eb72c5e6ec2014f171628035520b closed 24/24
-AGGREGATE 0.8584 mean over 24 closed claims, min 0.8146, open 0
+CLAIMTEXT e8bd7716e067e27155123009ba6a611b1b7cadb8d559dac312561c448b6f92aa closed 24/24
+AGGREGATE 0.8590 mean over 24 closed claims, min 0.8120, open 0
 VERDICT COMPLETE 24/24
