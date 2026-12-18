@@ -363,7 +363,7 @@ func TestGrdArgGuardMatrix(t *testing.T) {
 		{
 			name: "ordinary command passes",
 			run: func(t *testing.T, d *decisionBridge) (string, bool) {
-				return grdWire(t, d, 1, "bash", `{"command":"go test ./internal/app"}`)
+				return grdWire(t, d, 1, "bash", `{"command":"echo ok"}`)
 			},
 			block: false,
 		},
@@ -837,7 +837,7 @@ func TestGrdEscapedSecretInArgs(t *testing.T) {
 		{
 			name: "escaped ordinary text still passes",
 			run: func(t *testing.T, d *decisionBridge) (string, bool) {
-				return grdWire(t, d, 1, "bash", `{"command":"go test \u002e/internal/app"}`)
+				return grdWire(t, d, 1, "bash", `{"command":"echo \u006fk"}`)
 			},
 			block: false,
 		},

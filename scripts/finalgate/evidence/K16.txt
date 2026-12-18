@@ -57,4 +57,4 @@ ok  	walsy-system1/internal/app	24.368s
 Honest note | WALSY_LIVE=1 WALSY_SO_MODE=enforcing WALSY_ROUTER_LATENCY_THRESHOLD_MS=10000 against the real endpoint.
 Live network RTT exceeds the shipped 200ms breaker threshold, so the latency guard was relaxed for this transcript only.
 The test asserts the routing-branch, label and steer contract; it does not claim model answer correctness.
-inputs sha256: 723a500b9dc2ab8ffc5246f1911ab155c512767be484f28a28b5365806570784
+inputs sha256: ad26984b5de007e2870bd4a542bf25f8218bed5eb7e38f093cc1581824e0ac29

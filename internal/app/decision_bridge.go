@@ -1208,6 +1208,14 @@ func (d *decisionBridge) enforcingGateLocked(guardKey string, request []byte, id
 	if m == "" {
 		return nil, false
 	}
+	if m == "notifications/cancelled" {
+		var p struct {
+			RequestID json.RawMessage `json:"requestId"`
+		}
+		if json.Unmarshal(f.Params, &p) == nil {
+			d.guard.cancel(rpcIDKey(p.RequestID))
+		}
+	}
 	// JSON-RPC 2.0 forbids replying to a notification (no id): gate it silently.
 	block := func(msg string) ([]byte, bool) {
 		if len(f.ID) == 0 {

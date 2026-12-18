@@ -385,6 +385,20 @@ func (g *writeGuard) noteForward(id string) bool {
 	return true
 }
 
+func (g *writeGuard) cancel(id string) {
+	if id == "" {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if n := g.inflight[id]; n > 1 {
+		g.inflight[id] = n - 1
+	} else {
+		delete(g.inflight, id)
+	}
+	delete(g.readTxn, id)
+}
+
 // resolveRead activates a pending read license only when the upstream response
 // reports success; an error or unusable reply discards the pending paths.
 func (g *writeGuard) resolveRead(id string, frame []byte) {
@@ -771,7 +785,7 @@ func shellWrites(tool string, args json.RawMessage) ([]string, bool) {
 		}
 		switch v := matched[0].(type) {
 		case string:
-			targets, ok := shellWriteTargetsChecked(v, true)
+			targets, ok := shellWriteTargetsChecked(v)
 			if !ok {
 				return nil, false
 			}
@@ -780,35 +794,89 @@ func shellWrites(tool string, args json.RawMessage) ([]string, bool) {
 			parts := make([]string, 0, len(v))
 			for _, item := range v {
 				body, ok := item.(string)
-				if !ok || body == "" {
-					continue
+				if !ok {
+					return nil, false
 				}
 				parts = append(parts, body)
-				targets, ok := shellWriteTargetsChecked(body, false)
-				if !ok {
-					return nil, false
-				}
-				out = append(out, targets...)
 			}
-			if len(parts) > 1 {
-				// Joined parts lose the argv quotes around -c; only the parts
-				// themselves can name a script file unambiguously.
-				targets, ok := shellWriteTargetsChecked(strings.Join(parts, " "), false)
-				if !ok {
-					return nil, false
-				}
-				out = append(out, targets...)
+			targets, ok := argvWriteTargets(parts)
+			if !ok {
+				return nil, false
 			}
+			out = append(out, targets...)
 		}
 	}
 	return out, true
 }
 
 func shellWriteTargets(body string) ([]string, bool) {
-	return shellWriteTargetsChecked(body, true)
+	return shellWriteTargetsChecked(body)
 }
 
-func shellWriteTargetsChecked(body string, checkScripts bool) ([]string, bool) {
+var shellRunnerCommands = stringKeySet("sh", "bash", "zsh", "dash", "ksh", "fish", ".", "source")
+
+func argvWriteTargets(argv []string) ([]string, bool) {
+	if len(argv) == 0 {
+		return nil, true
+	}
+	words := make([]shellWord, len(argv))
+	for i, text := range argv {
+		words[i] = shellWord{text: text, sep: i == 0}
+	}
+	return commandWriteTargetsWords(words)
+}
+
+func argvShellWriteTargets(args []shellWord) ([]string, bool) {
+	for i := 0; i < len(args); i++ {
+		t := args[i].text
+		if t == "" {
+			continue
+		}
+		if strings.HasPrefix(t, "--") {
+			switch t {
+			case "--command":
+				if i+1 >= len(args) {
+					return nil, false
+				}
+				return shellWriteTargetsChecked(args[i+1].text)
+			case "--help", "--version":
+				return nil, true
+			case "--rcfile", "--init-file":
+				i++
+				if i >= len(args) {
+					return nil, false
+				}
+			case "--noprofile", "--norc", "--posix", "--login", "--restricted", "--verbose",
+				"--noediting", "--debugger":
+			default:
+				return nil, false
+			}
+			continue
+		}
+		if strings.HasPrefix(t, "-") && t != "-" {
+			if strings.ContainsRune(t[1:], 'c') {
+				if i+1 >= len(args) {
+					return nil, false
+				}
+				return shellWriteTargetsChecked(args[i+1].text)
+			}
+			if strings.ContainsRune(t[1:], 's') {
+				return nil, false
+			}
+			if t == "-o" || t == "+o" {
+				i++
+				if i >= len(args) {
+					return nil, false
+				}
+			}
+			continue
+		}
+		return nil, false
+	}
+	return nil, false
+}
+
+func shellWriteTargetsChecked(body string) ([]string, bool) {
 	if shellExpansion(body) || shellGuardExpansion(body) {
 		// The shell resolves the real operand, so no static path is trustworthy.
 		return nil, false
@@ -823,12 +891,7 @@ func shellWriteTargetsChecked(body string, checkScripts bool) ([]string, bool) {
 		return nil, false
 	}
 	out = append(out, cmds...)
-	nested, ok := embeddedWriteTargets(body)
-	if !ok {
-		return nil, false
-	}
-	out = append(out, nested...)
-	if inlineCodeRunnerWrites(body) || (checkScripts && shellScriptRunnerWrites(body)) {
+	if inlineCodeRunnerWrites(body) || shellScriptRunnerWrites(body) {
 		return nil, false
 	}
 	return out, true
@@ -994,72 +1057,6 @@ func shellScriptRunnerWrites(body string) bool {
 	return false
 }
 
-// embeddedWriteTargets inspects quoted operands passed to sh -c, eval and
-// friends. The outer command can write through a nested shell even when the
-// outer body has no redirect of its own. shellWords has already removed the
-// outer quotes, so every operand is inspected rather than only those that
-// still carry a quote character: stripping an operand's own quotes would
-// unbalance a nested quoted redirect target.
-func embeddedWriteTargets(body string) ([]string, bool) {
-	return embeddedWriteTargetsDepth(body, 0)
-}
-
-// shortcut: a nesting depth and nested-body size cap, not a full parse; upgrade
-// when a legitimate command body needs deeper nesting than this.
-const (
-	maxNestedShellDepth = 4
-	maxNestedShellBody  = 1 << 16
-)
-
-func embeddedWriteTargetsDepth(body string, depth int) ([]string, bool) {
-	if depth > maxNestedShellDepth {
-		// Past this depth the body is not worth proving safe: fail closed.
-		return nil, false
-	}
-	if depth > 0 && len(body) > maxNestedShellBody {
-		return nil, false
-	}
-	var out []string
-	words := shellWords(body)
-	for _, w := range words {
-		if w.text == "" || w.sep || isShellOperator(w.text) {
-			continue
-		}
-		inner := w.text
-		if inner == "" || inner == body {
-			continue
-		}
-		// The inner body is another shell command: it expands its own variables
-		// at run time, so a literal path primed by a read cannot license it.
-		if shellExpansion(inner) || shellGuardExpansion(inner) {
-			return nil, false
-		}
-		redirects, ok := redirectTargetsChecked(inner)
-		if !ok {
-			return nil, false
-		}
-		out = append(out, redirects...)
-		cmds, ok := commandWriteTargets(inner)
-		if !ok {
-			return nil, false
-		}
-		out = append(out, cmds...)
-		if inlineCodeRunnerWrites(inner) || shellScriptRunnerWrites(inner) {
-			return nil, false
-		}
-		nested, ok := embeddedWriteTargetsDepth(inner, depth+1)
-		if !ok {
-			return nil, false
-		}
-		out = append(out, nested...)
-	}
-	return out, true
-}
-
-var shellOperators = stringKeySet(">", ">>", ">|", "<", "<<", "&&", "||", ";")
-
-func isShellOperator(word string) bool { return shellOperators[word] }
-
 // redirectTargets is the test-facing form. shellWrites carries the strictness
 // flag that lets an ambiguous quote fail closed.
 func redirectTargets(cmd string) []string {
@@ -1219,6 +1216,7 @@ func commandName(words []shellWord, at int) (string, int, []string, bool) {
 	}
 	name := filepath.Base(words[at].text)
 	for commandWrappers.has(name) {
+		tasksetList := false
 		at = skipAssignments(words, at+1)
 		for at < len(words) {
 			text := words[at].text
@@ -1263,6 +1261,9 @@ func commandName(words []shellWord, at int) (string, int, []string, bool) {
 					return "", at, out, false
 				}
 			}
+			if name == "taskset" && (canonical == "--cpu-list" || strings.HasPrefix(option, "-c")) {
+				tasksetList = true
+			}
 			// time's -o writes a timing file even when its own command is
 			// read-only, so the wrapper target must survive the skip below.
 			if name == "time" && (canonical == "--output" || canonical == "--append" || strings.HasPrefix(option, "-o") || strings.HasPrefix(option, "-a")) {
@@ -1291,8 +1292,10 @@ func commandName(words []shellWord, at int) (string, int, []string, bool) {
 			at++
 		}
 		at = skipAssignments(words, at)
-		// timeout, chrt and taskset take positional operands before the command.
-		if (name == "timeout" || name == "chrt" || name == "taskset") && at < len(words) &&
+		// timeout and chrt always take one positional operand; taskset omits its
+		// mask when -c/--cpu-list already supplied the CPU list.
+		needsOperand := name == "timeout" || name == "chrt" || (name == "taskset" && !tasksetList)
+		if needsOperand && at < len(words) &&
 			words[at].text != "" && !strings.HasPrefix(words[at].text, "-") && !words[at].sep {
 			at++
 			at = skipAssignments(words, at)
@@ -1434,9 +1437,7 @@ var (
 		"--text", "--merge", "--follow-symlinks", "--remove-empty-files", "--quiet",
 		"--silent", "--verbose", "--version", "--help", "--no-backup-if-mismatch",
 		"--posix", "--set-time", "--set-utc", "--global-reject-file")
-	touchValueOpts      = opts("-d", "--date", "-r", "--reference", "-t")
-	schedulingValueOpts = opts("-i", "-o", "-e", "-p", "-n", "-c", "-s", "-k", "--input", "--output",
-		"--error", "--pid", "--class", "--classdata", "--cpu-list", "--signal", "--kill-after")
+	touchValueOpts   = opts("-d", "--date", "-r", "--reference", "-t")
 	wrapperValueOpts = map[string]optionSet{
 		"sudo":    opts("-u", "-U", "-g", "-C", "-R", "-h", "-p", "-r", "-t", "-T", "-D", "-a", "--user", "--other-user", "--group", "--close-from", "--prompt", "--chdir", "--chroot", "--host"),
 		"env":     opts("-u", "-C", "--unset", "--chdir"),
@@ -1444,11 +1445,11 @@ var (
 		"time":    opts("-o", "--output", "-a", "--append"),
 		"exec":    opts("-a"),
 		"doas":    opts("-u", "-C"),
-		"stdbuf":  schedulingValueOpts,
-		"chrt":    schedulingValueOpts,
-		"ionice":  schedulingValueOpts,
-		"taskset": schedulingValueOpts,
-		"timeout": schedulingValueOpts,
+		"stdbuf":  opts("-i", "-o", "-e", "--input", "--output", "--error"),
+		"chrt":    opts("-T", "--sched-runtime", "--sched-period", "--sched-deadline"),
+		"ionice":  opts("-c", "--class", "-n", "--classdata", "-p", "--pid"),
+		"taskset": opts("-c", "--cpu-list"),
+		"timeout": opts("-s", "--signal", "-k", "--kill-after"),
 	}
 	wrapperFlagOpts = map[string]optionSet{
 		"sudo": opts("-A", "--askpass", "-b", "--background", "-E", "--preserve-env", "-e", "--edit",
@@ -1466,10 +1467,11 @@ var (
 		"setsid":   opts("-c", "--ctty", "-f", "--fork", "-w", "--wait"),
 		"unbuffer": opts("-p"),
 		"stdbuf":   opts("--help", "--version"),
-		"chrt":     opts("--help", "--version"),
-		"ionice":   opts("--help", "--version"),
-		"taskset":  opts("--help", "--version"),
-		"timeout":  opts("-v", "--verbose", "--foreground", "--preserve-status", "--help", "--version"),
+		"chrt": opts("-b", "--batch", "-d", "--deadline", "-f", "--fifo", "-i", "--idle",
+			"-o", "--other", "-r", "--rr", "-a", "--all-tasks", "-m", "--max", "--help", "--version"),
+		"ionice":  opts("-t", "--ignore", "-h", "--help", "-V", "--version"),
+		"taskset": opts("-a", "--all-tasks", "--help", "--version"),
+		"timeout": opts("-v", "--verbose", "--foreground", "--preserve-status", "--help", "--version"),
 	}
 )
 
@@ -1483,18 +1485,6 @@ func patchOutputOption(option string) bool {
 // wrapperValueOption reports whether a wrapper option consumes the next word.
 func wrapperValueOption(wrapper, option string) bool {
 	return wrapperValueOpts[wrapper].has(option)
-}
-
-func wrapperOptionTakesNext(wrapper, text string) bool {
-	option := optionName(text)
-	if wrapperValueOption(wrapper, option) {
-		return true
-	}
-	if strings.Contains(text, "=") || !strings.HasPrefix(option, "-") || strings.HasPrefix(option, "--") || len(option) <= 2 {
-		return false
-	}
-	takesNext, ok := wrapperShortParse(wrapper, option)
-	return ok && takesNext
 }
 
 func wrapperShortValue(wrapper, option string) bool {
@@ -1759,9 +1749,90 @@ func copyTargetsFailClosed(name string, args []shellWord) bool {
 // copyTargets judges cp/mv/install destinations and truncate/shred operands.
 // Options that create derived or backup files name no path this guard can see,
 // so they fail closed.
+func installDirectoryMode(args []shellWord) bool {
+	valueShorts, _ := copyValueOptions("install")
+	endOpts := false
+	for i := 0; i < len(args); i++ {
+		w := args[i].text
+		if !endOpts && w == "--" {
+			endOpts = true
+			continue
+		}
+		if endOpts || w == "" || w == "-" || !strings.HasPrefix(w, "-") {
+			continue
+		}
+		if strings.HasPrefix(w, "--") {
+			opt, _, hasEq := strings.Cut(w, "=")
+			if len(opt) > 2 && strings.HasPrefix("--directory", opt) {
+				return true
+			}
+			if copyLongValueOption("install", opt) && !hasEq && i+1 < len(args) {
+				i++
+			}
+			continue
+		}
+		letters := w[1:]
+		for k := 0; k < len(letters); k++ {
+			c := letters[k]
+			if c == 'd' {
+				return true
+			}
+			if strings.IndexByte(valueShorts, c) >= 0 {
+				if k+1 == len(letters) && i+1 < len(args) {
+					i++
+				}
+				break
+			}
+		}
+	}
+	return false
+}
+
+func installDirectoryTargets(args []shellWord) ([]string, bool) {
+	valueShorts, _ := copyValueOptions("install")
+	endOpts := false
+	var out []string
+	for i := 0; i < len(args); i++ {
+		w := args[i].text
+		if !endOpts && w == "--" {
+			endOpts = true
+			continue
+		}
+		if !endOpts && w == "-" {
+			continue
+		}
+		if !endOpts && strings.HasPrefix(w, "-") {
+			if strings.HasPrefix(w, "--") {
+				opt, _, hasEq := strings.Cut(w, "=")
+				if copyLongValueOption("install", opt) && !hasEq && i+1 < len(args) {
+					i++
+				}
+				continue
+			}
+			letters := w[1:]
+			for k := 0; k < len(letters); k++ {
+				if strings.IndexByte(valueShorts, letters[k]) >= 0 {
+					if k+1 == len(letters) && i+1 < len(args) {
+						i++
+					}
+					break
+				}
+			}
+			continue
+		}
+		if p := rawPath(w); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out, true
+}
+
 func copyTargets(name string, args []shellWord) ([]string, bool) {
 	if copyTargetsFailClosed(name, args) {
 		return nil, false
+	}
+	if name == "install" && installDirectoryMode(args) {
+		return installDirectoryTargets(args)
 	}
 	var dirs []string
 	rest := args
@@ -1846,6 +1917,9 @@ func modeTargets(_ string, args []shellWord) ([]string, bool) {
 			opt := optionName(w)
 			matched, ok := resolveLongOption(opt, "--reference", "--recursive", "--changes", "--silent",
 				"--quiet", "--verbose", "--no-preserve-root", "--preserve-root", "--help", "--version")
+			if ok && matched == "--recursive" || strings.HasPrefix(opt, "-") && !strings.HasPrefix(opt, "--") && strings.ContainsRune(opt[1:], 'R') {
+				return nil, false
+			}
 			if opt == "-r" || (ok && matched == "--reference") {
 				reference = true
 				if !strings.Contains(w, "=") && j+1 < len(args) {
@@ -1936,9 +2010,25 @@ func sortTargets(_ string, args []shellWord) ([]string, bool) {
 				out = append(out, p)
 			}
 		case strings.HasPrefix(w, "--"):
-			opt, _, hasEq := strings.Cut(w, "=")
+			opt, val, hasEq := strings.Cut(w, "=")
+			if strings.HasPrefix("--compress-program", opt) && len(opt) > 2 {
+				return nil, false
+			}
 			if !sortLongKnown(opt) {
 				return nil, false
+			}
+			if opt == "--temporary-directory" {
+				if !hasEq {
+					if j+1 >= len(args) {
+						return nil, false
+					}
+					j++
+					val = args[j].text
+				}
+				if p := rawPath(val); p != "" {
+					out = append(out, p)
+				}
+				continue
 			}
 			if sortLongValue.has(opt) && !hasEq {
 				if j+1 >= len(args) {
@@ -1962,7 +2052,16 @@ func sortTargets(_ string, args []shellWord) ([]string, bool) {
 					break
 				}
 				if strings.IndexByte("ktST", c) >= 0 {
-					if k+1 == len(letters) && j+1 < len(args) {
+					if c == 'T' {
+						value := letters[k+1:]
+						if value == "" && j+1 < len(args) {
+							j++
+							value = args[j].text
+						}
+						if p := rawPath(value); p != "" {
+							out = append(out, p)
+						}
+					} else if k+1 == len(letters) && j+1 < len(args) {
 						j++
 					}
 					break
@@ -2092,15 +2191,41 @@ func writeExtractorFor(name string) (writeExtractor, bool) {
 	return nil, false
 }
 
+var readOnlyCommands = stringKeySet(
+	"echo", "printf", "cat", "head", "tail", "less", "more", "grep", "egrep", "fgrep",
+	"rg", "ag", "wc", "ls", "stat", "file", "pwd", "true", "false", "test", "[", "id",
+	"whoami", "date", "uname", "sleep", "seq", "cut", "tr", "uniq", "comm", "diff", "cmp",
+	"md5sum", "sha1sum", "sha256sum", "shasum", "cksum", "readlink", "realpath", "basename",
+	"dirname", "which", "type", "ps", "df", "du", "lsof", "netstat", "ss", "ip", "ifconfig",
+	"ping", "getent", "printenv", "sh", "bash", "zsh", "dash", "ksh", "fish", ".", "source",
+	":", "break", "continue", "return", "shift", "set", "unset", "export", "local", "readonly",
+	"read", "cd", "exit", "ulimit", "wait", "umask", "alias", "unalias", "hash",
+)
+
 // commandWriteTargets names files written by shell commands that carry no
 // redirect. Only destinations are judged: a copy source is a read, not a write.
-// The bool is false when the command writes but its destination cannot be named
-// statically; the caller then fails closed.
+// Commands outside the explicit read-only allowlist fail closed because their
+// side effects cannot be named statically.
 func commandWriteTargets(cmd string) ([]string, bool) {
-	words := shellWords(cmd)
+	return commandWriteTargetsWords(shellWords(cmd))
+}
+
+func commandWriteTargetsWords(words []shellWord) ([]string, bool) {
 	var out []string
 	for i := 0; i < len(words); i++ {
 		if !words[i].sep || words[i].text == "" {
+			continue
+		}
+		if words[i].text == "case" && words[i].sep {
+			j := i + 1
+			for j < len(words) && words[j].text != "in" {
+				j++
+			}
+			j++
+			for j < len(words) && !words[j].sep {
+				j++
+			}
+			i = j - 1
 			continue
 		}
 		if shellControlKeywords.has(words[i].text) {
@@ -2122,18 +2247,48 @@ func commandWriteTargets(cmd string) ([]string, bool) {
 		for end < len(words) && !words[end].sep {
 			end++
 		}
-		if extract, ok := writeExtractorFor(name); ok {
-			targets, ok := extract(name, words[i+1:end])
+		args := words[i+1 : end]
+		if shellRunnerCommands.has(name) {
+			targets, ok := argvShellWriteTargets(args)
 			if !ok {
 				return nil, false
 			}
 			out = append(out, targets...)
+			continue
 		}
+		if extract, ok := writeExtractorFor(name); ok {
+			targets, ok := extract(name, args)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, targets...)
+			continue
+		}
+		if readOnlyCommands.has(name) || versionOnlyCommand(name, args) {
+			continue
+		}
+		return nil, false
 	}
 	return out, true
 }
 
-var shellControlKeywords = stringKeySet("if", "then", "elif", "else", "while", "until", "do", "for", "select", "case", "function", "coproc")
+var versionOnlyCommands = stringKeySet("python", "python3", "node", "nodejs", "perl", "ruby", "php", "deno", "bun")
+
+func versionOnlyCommand(name string, args []shellWord) bool {
+	if !versionOnlyCommands.has(name) || len(args) == 0 {
+		return false
+	}
+	for _, arg := range args {
+		switch arg.text {
+		case "--version", "-V", "--help", "-h":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+var shellControlKeywords = stringKeySet("if", "then", "elif", "else", "fi", "while", "until", "do", "done", "for", "select", "case", "esac", "in", "function", "coproc")
 
 // compressionTargets names files rewritten by stream compressors. Compressors
 // replace their file operands in place (or create a sibling archive), so each
@@ -2382,6 +2537,9 @@ func gitWriteTargets(args []shellWord) ([]string, bool) {
 			break
 		}
 		name := optionName(text)
+		if name == "-c" || strings.HasPrefix(name, "-c") || strings.HasPrefix(name, "--config") {
+			return nil, false
+		}
 		if name == "-C" || strings.HasPrefix(name, "-C") || name == "--git-dir" || name == "--work-tree" {
 			globalPathOptions = append(globalPathOptions, text)
 			if !strings.Contains(text, "=") && !(strings.HasPrefix(name, "-C") && len(name) > 2) {
@@ -2456,11 +2614,15 @@ func gitWriteTargets(args []shellWord) ([]string, bool) {
 	if gitFailClosedSubs.has(sub) {
 		return nil, false
 	}
-	return nil, true
+	if gitReadOnlySubs.has(sub) {
+		return nil, true
+	}
+	return nil, false
 }
 
 var (
 	gitOutputSubs     = stringKeySet("archive", "diff", "show", "log")
+	gitReadOnlySubs   = stringKeySet("status", "log", "show", "diff", "ls-files", "rev-parse", "cat-file", "describe", "blame", "grep", "show-ref", "for-each-ref", "ls-tree", "ls-remote", "merge-base", "rev-list", "name-rev", "var", "version", "help", "count-objects", "check-ignore", "diff-tree", "diff-index", "diff-files")
 	gitFailClosedSubs = stringKeySet("clean", "config", "format-patch", "reset",
 		"apply", "am", "stash", "merge", "merge-file", "rebase", "pull", "cherry-pick", "revert",
 		"switch", "worktree", "submodule", "init", "update-index", "checkout-index", "sparse-checkout",
@@ -3916,6 +4078,10 @@ func shellGuardExpansion(body string) bool {
 
 func sqliteGuardedTargets(cmd string, args []shellWord) ([]string, bool) {
 	for _, w := range args {
+		opt := optionName(w.text)
+		if opt == "-init" || opt == "--init" || opt == "-cmd" || opt == "--cmd" {
+			return nil, false
+		}
 		if sqliteInlineWrite(w.text) {
 			return nil, false
 		}
@@ -3934,7 +4100,40 @@ var sqliteReadOnlyDots = stringKeySet(
 func stripSQLComments(s string) string {
 	var b strings.Builder
 	for i := 0; i < len(s); {
-		if s[i] == '-' && i+1 < len(s) && s[i+1] == '-' {
+		c := s[i]
+		if c == '\'' || c == '"' || c == '`' {
+			quote := c
+			b.WriteByte(c)
+			i++
+			for i < len(s) {
+				b.WriteByte(s[i])
+				if s[i] == quote {
+					if i+1 < len(s) && s[i+1] == quote {
+						b.WriteByte(s[i+1])
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
+		if c == '[' {
+			b.WriteByte(c)
+			i++
+			for i < len(s) {
+				b.WriteByte(s[i])
+				if s[i] == ']' {
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
+		if c == '-' && i+1 < len(s) && s[i+1] == '-' {
 			b.WriteByte(' ')
 			i += 2
 			for i < len(s) && s[i] != '\n' {
@@ -3942,7 +4141,7 @@ func stripSQLComments(s string) string {
 			}
 			continue
 		}
-		if s[i] == '/' && i+1 < len(s) && s[i+1] == '*' {
+		if c == '/' && i+1 < len(s) && s[i+1] == '*' {
 			b.WriteByte(' ')
 			end := strings.Index(s[i+2:], "*/")
 			if end < 0 {
@@ -3952,7 +4151,7 @@ func stripSQLComments(s string) string {
 			i += end + 4
 			continue
 		}
-		b.WriteByte(s[i])
+		b.WriteByte(c)
 		i++
 	}
 	return b.String()

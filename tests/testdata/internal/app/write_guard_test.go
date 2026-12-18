@@ -2490,4 +2490,140 @@ func TestWriteGuardRound7Findings(t *testing.T) {
 			t.Fatalf("response frames filled in-flight table: %d entries", len(d.guard.inflight))
 		}
 	})
+
+	t.Run("round 8 wrapper and list options", func(t *testing.T) {
+		unread := filepath.Join(t.TempDir(), "unread.txt")
+		for _, cmd := range []string{
+			"taskset -c 0 tee " + unread,
+			"taskset --cpu-list 0 tee " + unread,
+			"taskset --cpu-list=0 tee " + unread,
+			"taskset -a 0x1 tee " + unread,
+			"chrt -i 0 tee " + unread,
+			"chrt -o 0 tee " + unread,
+			"chrt --fifo 0 tee " + unread,
+		} {
+			blockedCmd(t, cmd)
+		}
+		g := newWriteGuard()
+		g.check("read_file", readArgs(unread))
+		allowedCmd(t, g, "taskset -c 0 tee "+unread)
+		allowedCmd(t, g, "chrt -i 0 tee "+unread)
+	})
+
+	t.Run("round 8 shell arrays stay argv", func(t *testing.T) {
+		unread := filepath.Join(t.TempDir(), "unread.txt")
+		arrayArgs := func(items ...any) json.RawMessage {
+			b, err := json.Marshal(map[string]any{"argv": items})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return b
+		}
+		if reason, blocked := newWriteGuard().check("run_command", arrayArgs("bash", "/tmp/script.sh")); !blocked {
+			t.Fatalf("bash script array allowed: %q", reason)
+		}
+		if reason, blocked := newWriteGuard().check("run_command", arrayArgs("sh", "-c", "tee "+unread)); !blocked {
+			t.Fatalf("sh -c array allowed: %q", reason)
+		}
+		first := "/tmp/read;licensed"
+		cmd := "tee " + first
+		if reason, blocked := newWriteGuard().check("run_command", arrayArgs("tee", first+";"+unread)); !blocked {
+			t.Fatalf("array operand split into literal write allowed: %q", reason)
+		}
+		g := newWriteGuard()
+		g.check("read_file", readArgs(strings.TrimPrefix(cmd, "tee ")))
+		if reason, blocked := g.check("run_command", runArgs("tee "+first+";"+unread)); !blocked {
+			t.Fatalf("shell-form semicolon command not split: %q", reason)
+		}
+	})
+
+	t.Run("round 8 sqlite init cmd and comments", func(t *testing.T) {
+		for _, cmd := range []string{
+			"sqlite3 -init /tmp/evil.sql :memory:",
+			"sqlite3 -init=/tmp/evil.sql :memory:",
+			"sqlite3 -cmd '.shell touch /tmp/x' :memory:",
+			`sqlite3 :memory: "SELECT '--'; ATTACH '/tmp/x' AS x"`,
+			`sqlite3 :memory: "SELECT '/*'; CREATE TABLE x(y)"`,
+		} {
+			blockedCmd(t, cmd)
+		}
+	})
+
+	t.Run("round 8 install directory and recursive modes", func(t *testing.T) {
+		dir := t.TempDir()
+		read := filepath.Join(dir, "read.txt")
+		dirA := filepath.Join(dir, "inst-a")
+		dirB := filepath.Join(dir, "inst-b")
+		cmd := "install -d " + dirA + " " + dirB
+		targets, ok := shellWriteTargets(cmd)
+		if !ok || !strings.Contains(strings.Join(targets, "|"), dirA) || !strings.Contains(strings.Join(targets, "|"), dirB) {
+			t.Fatalf("install -d targets = %v,%v", targets, ok)
+		}
+		g := &writeGuard{}
+		g.check("read_file", readArgs(dirA))
+		if reason, blocked := g.check("run_command", runArgs(cmd)); !blocked {
+			t.Fatalf("install -d with one unread dir allowed: %q", reason)
+		}
+		g.check("read_file", readArgs(dirB))
+		allowedCmd(t, g, cmd)
+		for _, c := range []string{
+			"chmod -R 777 " + read,
+			"chmod --recursive 777 " + read,
+			"chown -R root " + read,
+			"chgrp --recursive staff " + read,
+			"chflags -R hidden " + read,
+		} {
+			g2 := &writeGuard{}
+			g2.check("read_file", readArgs(read))
+			if reason, blocked := g2.check("run_command", runArgs(c)); !blocked {
+				t.Fatalf("%q recursive mode allowed: %q", c, reason)
+			}
+		}
+	})
+
+	t.Run("round 8 git read-only allowlist", func(t *testing.T) {
+		for _, cmd := range []string{
+			"git -c alias.pwn='!touch /tmp/x' pwn",
+			"git -c core.fsmonitor=evil status",
+			"git -c core.bare=false reset --hard",
+			"git pwn",
+			"git branch new-branch",
+		} {
+			blockedCmd(t, cmd)
+		}
+		allowedCmd(t, &writeGuard{}, "git status --short")
+		allowedCmd(t, &writeGuard{}, "git -C . status --short")
+		allowedCmd(t, &writeGuard{}, "git rev-parse HEAD")
+	})
+
+	t.Run("round 8 sort and unknown commands fail closed", func(t *testing.T) {
+		dir := t.TempDir()
+		outPath := filepath.Join(dir, "sorted.txt")
+		g := &writeGuard{}
+		g.check("read_file", readArgs(outPath))
+		for _, c := range []string{
+			"sort -o " + outPath + " --compress-program='sh -c \"touch /tmp/x\"' " + outPath,
+			"sort -o " + outPath + " --temporary-directory " + filepath.Join(dir, "sort-tmp") + " " + outPath,
+		} {
+			if reason, blocked := g.check("run_command", runArgs(c)); !blocked {
+				t.Fatalf("%q sort option allowed: %q", c, reason)
+			}
+		}
+		blockedCmd(t, "make -f /tmp/evil.mk")
+		blockedCmd(t, "osascript -e 'do shell script \"touch /tmp/x\"'")
+		allowedCmd(t, &writeGuard{}, "echo hello")
+	})
+
+	t.Run("round 8 cancellation clears in-flight", func(t *testing.T) {
+		d := newDecisionBridge()
+		if !d.guard.noteForward("n:7") {
+			t.Fatal("noteForward n:7 failed")
+		}
+		if out, blocked := d.enforcingGateLocked("", []byte(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}`)); blocked || out != nil {
+			t.Fatalf("cancel notification blocked=%v out=%s", blocked, out)
+		}
+		if len(d.guard.inflight) != 0 {
+			t.Fatalf("cancel left inflight=%d", len(d.guard.inflight))
+		}
+	})
 }
