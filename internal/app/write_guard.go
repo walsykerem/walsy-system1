@@ -219,7 +219,7 @@ func (g *writeGuard) inspectWith(id string, deferRead bool, tool string, args js
 	if !writes {
 		// Only a real read licenses a later write. Tool names with path-like
 		// arguments but no read verb are not observations of the file.
-		if !isReadTool(tool) {
+		if !isReadTool(tool) && !editorViewRead(tool, args) {
 			return guardCheck{}
 		}
 		// A read notification has no reply that can confirm success, so it
@@ -542,7 +542,7 @@ func ambiguousWriteArgsForTool(tool string, args json.RawMessage) bool {
 	meta := foldedKeySet(metaArgs...)
 	bodies, unknown := 0, 0
 	writePaths, _ := writePathsForTool(tool, args)
-	write := isWriteTool(tool) || len(writePaths) > 0 || (!isCommandTool(tool) && hasWriteBodyForTool(tool, args))
+	write := (isWriteTool(tool) && !editorViewRead(tool, args)) || len(writePaths) > 0 || (!isCommandTool(tool) && hasWriteBodyForTool(tool, args))
 	for k, v := range m {
 		fk := lowerArgKey(k)
 		if pathSet[fk] || meta[fk] {
@@ -616,6 +616,35 @@ func writeContent(args json.RawMessage) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// editorViewRead reports a pure editor view call. A view carrying any body
+// key stays a write so an unrecognised sub-command cannot smuggle content.
+func editorViewRead(tool string, args json.RawMessage) bool {
+	if !isEditorTool(tool) {
+		return false
+	}
+	var m map[string]any
+	if json.Unmarshal(args, &m) != nil {
+		return false
+	}
+	view := false
+	for k, v := range m {
+		if lowerArgKey(k) == "command" {
+			if s, ok := v.(string); ok && strings.EqualFold(strings.TrimSpace(s), "view") {
+				view = true
+			}
+		}
+	}
+	if !view {
+		return false
+	}
+	for _, k := range contentArgs {
+		if _, found, _ := argValueFold(m, lowerArgKey(k)); found {
+			return false
+		}
+	}
+	return true
 }
 
 // writeContentForTool picks the body an editor call would write, chosen by its
@@ -702,7 +731,11 @@ func firstArgumentPathRaw(args json.RawMessage) string {
 		return ""
 	}
 	for _, k := range pathArgs {
-		for _, raw := range argValuesFold(m, lowerArgKey(k)) {
+		vals := argValuesFold(m, lowerArgKey(k))
+		if len(vals) > 1 {
+			return ""
+		}
+		for _, raw := range vals {
 			v, ok := raw.(string)
 			if !ok || v == "" {
 				continue
@@ -748,7 +781,7 @@ func argumentPathsRaw(args json.RawMessage) []string {
 // still writes when it carries a body. Path recording alone is not a write.
 func writePathsForTool(tool string, args json.RawMessage) ([]string, bool) {
 	paths := argumentPathsRaw(args)
-	if isWriteTool(tool) {
+	if isWriteTool(tool) && !editorViewRead(tool, args) {
 		return paths, true
 	}
 	if isCommandTool(tool) {
@@ -768,7 +801,7 @@ func writePathsForTool(tool string, args json.RawMessage) ([]string, bool) {
 }
 
 func hasWriteBodyForTool(tool string, args json.RawMessage) bool {
-	if isReadTool(tool) {
+	if isReadTool(tool) || editorViewRead(tool, args) {
 		return false
 	}
 	var m map[string]any
@@ -850,6 +883,9 @@ func argvWriteTargets(argv []string) ([]string, bool) {
 	words := make([]shellWord, len(argv))
 	for i, text := range argv {
 		words[i] = shellWord{text: text, sep: i == 0}
+	}
+	if inlineCodeRunnerWritesWords(words) || shellScriptRunnerWritesWords(words) {
+		return nil, false
 	}
 	return commandWriteTargetsWords(words)
 }
@@ -1000,7 +1036,10 @@ func inlineCodeRunnerWrites(body string) bool {
 	if strings.Contains(body, "<<") {
 		return true
 	}
-	words := shellWords(body)
+	return inlineCodeRunnerWritesWords(shellWords(body))
+}
+
+func inlineCodeRunnerWritesWords(words []shellWord) bool {
 	for i := 0; i < len(words); i++ {
 		if words[i].text == "" {
 			continue
@@ -1041,7 +1080,10 @@ func inlineCodeRunnerWrites(body string) bool {
 // shellScriptRunnerWrites fails closed when a shell is given a script file. Its
 // writes live in the file, so no outer redirect names the paths it touches.
 func shellScriptRunnerWrites(body string) bool {
-	words := shellWords(body)
+	return shellScriptRunnerWritesWords(shellWords(body))
+}
+
+func shellScriptRunnerWritesWords(words []shellWord) bool {
 	for i, w := range words {
 		if w.text == "." && !w.sep {
 			continue
@@ -1931,6 +1973,23 @@ func resolveLongOption(option string, candidates ...string) (string, bool) {
 	return "", false
 }
 
+func symbolicMode(s string) bool {
+	if s == "" || (s[0] != '-' && s[0] != '+' && s[0] != '=') {
+		return false
+	}
+	for _, part := range strings.Split(s, ",") {
+		if len(part) < 2 || (part[0] != '-' && part[0] != '+' && part[0] != '=') {
+			return false
+		}
+		for _, r := range part[1:] {
+			if !strings.ContainsRune("rwxXstugoa", r) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func modeTargets(_ string, args []shellWord) ([]string, bool) {
 	mode, reference := false, false
 	endOpts := false
@@ -1939,6 +1998,10 @@ func modeTargets(_ string, args []shellWord) ([]string, bool) {
 		w := args[j].text
 		if !endOpts && w == "--" {
 			endOpts = true
+			continue
+		}
+		if !endOpts && !mode && !reference && symbolicMode(w) {
+			mode = true
 			continue
 		}
 		if !endOpts && (w == "" || strings.HasPrefix(w, "-")) {
@@ -2113,12 +2176,17 @@ var (
 func uniqTargets(args []shellWord) ([]string, bool) {
 	valueOpts := opts("-f", "-s", "-w", "--skip-fields", "--skip-chars", "--check-chars")
 	var operands []string
+	endOpts := false
 	for i := 0; i < len(args); i++ {
 		w := args[i].text
-		if w == "" || w == "--" {
+		if w == "" {
 			continue
 		}
-		if strings.HasPrefix(w, "-") && w != "-" {
+		if !endOpts && w == "--" {
+			endOpts = true
+			continue
+		}
+		if !endOpts && strings.HasPrefix(w, "-") && w != "-" {
 			if valueOpts.has(optionName(w)) && !strings.Contains(w, "=") {
 				if i+1 >= len(args) {
 					return nil, false
@@ -2261,8 +2329,8 @@ func writeExtractorFor(name string) (writeExtractor, bool) {
 }
 
 var readOnlyCommands = stringKeySet(
-	"echo", "printf", "cat", "head", "tail", "less", "more", "grep", "egrep", "fgrep",
-	"rg", "ag", "wc", "ls", "stat", "file", "pwd", "true", "false", "test", "[", "id",
+	"echo", "printf", "cat", "head", "tail", "grep", "egrep", "fgrep",
+	"wc", "ls", "stat", "file", "pwd", "true", "false", "test", "[", "id",
 	"whoami", "date", "uname", "sleep", "seq", "cut", "tr", "comm", "diff", "cmp",
 	"md5sum", "sha1sum", "sha256sum", "shasum", "cksum", "readlink", "realpath", "basename",
 	"dirname", "which", "type", "ps", "df", "du", "lsof", "netstat", "ss", "ip", "ifconfig",
@@ -4276,12 +4344,15 @@ func sqliteInlineWrite(arg string) bool {
 			return true
 		}
 	}
-	norm := strings.Join(strings.Fields(low), " ")
-	for _, kw := range []string{"vacuum", "attach ", "create ", "insert ", "update ", "delete ", "drop ", "alter ", "replace ",
-		"writefile", "edit(", "edit (", "load_extension"} {
-		if strings.Contains(norm, kw) {
+	words := strings.FieldsFunc(low, func(r rune) bool {
+		return !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_')
+	})
+	for _, w := range words {
+		switch w {
+		case "vacuum", "attach", "create", "insert", "update", "delete", "drop", "alter", "replace",
+			"writefile", "load_extension":
 			return true
 		}
 	}
-	return false
+	return strings.Contains(low, "edit(") || strings.Contains(low, "edit (")
 }

@@ -2731,3 +2731,108 @@ func testRound9WriteGuardEdges(t *testing.T) {
 		}
 	})
 }
+
+func TestWriteGuardArgvInlineRunnersFailClosed(t *testing.T) {
+	for _, argv := range []string{
+		`{"command":["perl","-e","unlink q(/tmp/victim)"]}`,
+		`{"args":["awk","BEGIN{print 1 > \"/tmp/victim\"}"]}`,
+		`{"command":["ruby","-e","File.write(\"/tmp/victim\",\"x\")"]}`,
+		`{"argv":["sh","/tmp/script.sh"]}`,
+	} {
+		if paths, writes := writePathsForTool("run_command", json.RawMessage(argv)); !writes || len(paths) != 0 {
+			t.Fatalf("writePathsForTool(%s) = (%q,%v), want fail closed", argv, paths, writes)
+		}
+	}
+}
+
+func TestWriteGuardReadOnlyExecHooks(t *testing.T) {
+	for _, cmd := range []string{
+		`rg --pre 'touch /tmp/pwn' foo /etc/hosts`,
+		`ag --pager 'touch /tmp/pwn' foo /etc/hosts`,
+		`less -o /tmp/pwn /etc/hosts`,
+		`more /etc/hosts`,
+	} {
+		if targets, ok := shellWriteTargets(cmd); ok {
+			t.Fatalf("shellWriteTargets(%q) = %q, true; want fail closed", cmd, targets)
+		}
+	}
+}
+
+func TestWriteGuardChmodSymbolicModes(t *testing.T) {
+	for _, tc := range []struct {
+		cmd  string
+		want string
+	}{
+		{"chmod -x /tmp/a", "/tmp/a"},
+		{"chmod -w,+s /tmp/b", "/tmp/b"},
+		{"chmod -- -x /tmp/c", "/tmp/c"},
+		{"chmod 644 /tmp/d", "/tmp/d"},
+	} {
+		targets, ok := shellWriteTargets(tc.cmd)
+		if !ok || len(targets) != 1 || targets[0] != tc.want {
+			t.Fatalf("shellWriteTargets(%q) = (%q,%v), want [%q] true", tc.cmd, targets, ok, tc.want)
+		}
+	}
+	if targets, ok := shellWriteTargets("chmod -R -x /tmp/tree"); ok {
+		t.Fatalf("recursive chmod returned targets %q, want fail closed", targets)
+	}
+}
+
+func TestWriteGuardEditorViewIsRead(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "view.txt")
+	view := json.RawMessage(`{"command":"view","path":"` + target + `"}`)
+	g := &writeGuard{}
+	if reason, blocked := g.check("str_replace_editor", view); blocked {
+		t.Fatalf("editor view blocked: %s", reason)
+	}
+	edit := json.RawMessage(`{"command":"create","path":"` + target + `","file_text":"x"}`)
+	if reason, blocked := g.check("str_replace_editor", edit); blocked {
+		t.Fatalf("edit after view blocked: %s", reason)
+	}
+	smuggle := json.RawMessage(`{"command":"view","path":"` + target + `","new_str":"x"}`)
+	if _, writes := writePathsForTool("str_replace_editor", smuggle); !writes {
+		t.Fatal("view with body must stay a write")
+	}
+}
+
+func TestWriteGuardDuplicatePathKeyRead(t *testing.T) {
+	dir := t.TempDir()
+	read := filepath.Join(dir, "read.txt")
+	unread := filepath.Join(dir, "unread.txt")
+	dup := json.RawMessage(`{"path":"` + read + `","Path":"` + unread + `"}`)
+	g := &writeGuard{}
+	if reason, blocked := g.check("read_file", dup); blocked {
+		t.Fatalf("read call unexpectedly blocked: %s", reason)
+	}
+	w := json.RawMessage(`{"path":"` + unread + `","content":"x"}`)
+	if reason, blocked := g.check("write_file", w); !blocked || !strings.Contains(reason, "never touched") {
+		t.Fatalf("write to unread path after duplicate-key read: blocked=%v reason=%q", blocked, reason)
+	}
+}
+
+func TestSQLiteInlineWriteTokenBoundaries(t *testing.T) {
+	for _, sql := range []string{
+		`ATTACH'/tmp/a.db'AS"x"`,
+		`ATTACH DATABASE '/tmp/a.db' AS x`,
+		`UPDATE"x"."t"SET"a"='pwned'`,
+		`SELECT load_extension('x')`,
+		`.shell rm /tmp/x`,
+	} {
+		if !sqliteInlineWrite(sql) {
+			t.Errorf("sqliteInlineWrite(%q) = false, want true", sql)
+		}
+	}
+	for _, sql := range []string{`SELECT 1`, `.tables`, `SELECT 'ok'`} {
+		if sqliteInlineWrite(sql) {
+			t.Errorf("sqliteInlineWrite(%q) = true, want false", sql)
+		}
+	}
+}
+
+func TestWriteGuardUniqEndOfOptions(t *testing.T) {
+	targets, ok := shellWriteTargets("uniq -- /tmp/in.txt -out.txt")
+	if !ok || len(targets) == 0 || !strings.HasSuffix(targets[0], "-out.txt") {
+		t.Fatalf("shellWriteTargets uniq -- = (%q,%v), want -out.txt target", targets, ok)
+	}
+}

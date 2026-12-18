@@ -87,3 +87,19 @@ func TestTextNormBoundedReads(t *testing.T) {
 		t.Fatalf("oversize line error = %v, want %v", err, errReceiptLineTooLarge)
 	}
 }
+
+func TestTextNormScrubSeparatedCredentials(t *testing.T) {
+	for _, raw := range []string{
+		"password= hunter2",
+		"Authorization=Bearer abc123secrettoken",
+		"secret= \"quoted secret value\"",
+	} {
+		got := scrubText(raw)
+		if strings.Contains(got, "hunter2") || strings.Contains(got, "abc123secrettoken") || strings.Contains(got, "quoted secret value") {
+			t.Errorf("scrubText(%q) leaked secret: %q", raw, got)
+		}
+		if strings.Contains(scrubUntrustedField(raw), "hunter2") {
+			t.Errorf("scrubUntrustedField(%q) leaked secret", raw)
+		}
+	}
+}

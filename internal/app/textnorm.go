@@ -226,6 +226,10 @@ func scrubText(s string) string {
 			continue
 		}
 		if i := strings.IndexByte(f, '='); i >= 0 && dropKey(f[:i]) {
+			rhs := strings.ToLower(strings.Trim(f[i+1:], ":,;\"'"))
+			if rhs == "" || schemeSkips[rhs] > 0 {
+				skip = 1
+			}
 			continue
 		}
 		if strings.HasSuffix(f, ":") && dropKey(strings.TrimSuffix(f, ":")) {
