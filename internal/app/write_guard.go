@@ -2342,7 +2342,7 @@ func shortClusterHas(w string, r byte) bool {
 
 // curlWriterOpts are curl options whose value names a written file.
 var curlWriterOpts = opts("-c", "--cookie-jar", "-D", "--dump-header", "--trace", "--trace-ascii",
-	"--libcurl", "--hsts", "--etag-save", "--alt-svc", "--trace-config")
+	"--libcurl", "--hsts", "--etag-save", "--alt-svc", "--trace-config", "--stderr")
 
 // curlTargets names files curl writes. -O derives the name from the URL at run
 // time, so it cannot be named here and fails closed. -c/-D/--trace/-ascii/--libcurl
@@ -2366,6 +2366,9 @@ func curlTargets(args []shellWord) ([]string, bool) {
 				i++
 			}
 		case w == "-O" || w == "--remote-name" || strings.HasPrefix(w, "--remote-name-"):
+			return nil, false
+		case w == "--config" || strings.HasPrefix(w, "--config=") ||
+			(w != "--" && strings.HasPrefix(w, "-K") && !strings.HasPrefix(w, "--")):
 			return nil, false
 		case curlWriterOpts.has(w):
 			if i+1 >= len(args) {
@@ -2401,7 +2404,7 @@ func curlTargets(args []shellWord) ([]string, bool) {
 			cluster := w[1:]
 			for k := 0; k < len(cluster); k++ {
 				c := cluster[k]
-				if c == 'O' {
+				if c == 'O' || c == 'K' {
 					return nil, false
 				}
 				if c == 'o' || c == 'c' || c == 'D' {
@@ -2423,7 +2426,7 @@ func curlTargets(args []shellWord) ([]string, bool) {
 					k = len(cluster)
 					continue
 				}
-				if strings.IndexByte("AbCdeEFHKmPrTuUwxXyYz", c) >= 0 {
+				if strings.IndexByte("AbCdeEFHmPrTuUwxXyYz", c) >= 0 {
 					if k+1 == len(cluster) && i+1 < len(args) {
 						i++
 					}
@@ -2691,23 +2694,30 @@ func unzipTargets(args []shellWord) ([]string, bool) {
 	return nil, false
 }
 
-// opensslTargets names the files an openssl subcommand writes with -out and
-// -keyout.
+var opensslOutfileOpts = opts("-out", "-keyout", "-writerand", "-sess_out", "-keylogfile", "-msgfile")
+
+// opensslTargets names the files an openssl subcommand writes through its
+// outfile options.
 func opensslTargets(args []shellWord) []string {
 	var out []string
+	add := func(target string) {
+		if p := rawPath(target); p != "" {
+			out = append(out, p)
+		}
+	}
 	for i := 0; i < len(args); i++ {
-		switch w := args[i].text; {
-		case w == "-out" || w == "-keyout":
-			if i+1 < len(args) {
-				if p := rawPath(args[i+1].text); p != "" {
-					out = append(out, p)
-				}
-				i++
-			}
-		case strings.HasPrefix(w, "-out=") || strings.HasPrefix(w, "-keyout="):
-			if p := rawPath(w[strings.IndexByte(w, '=')+1:]); p != "" {
-				out = append(out, p)
-			}
+		w := args[i].text
+		opt, value, hasEq := strings.Cut(w, "=")
+		if !opensslOutfileOpts.has(opt) && !opensslOutfileOpts.has(w) {
+			continue
+		}
+		if hasEq {
+			add(value)
+			continue
+		}
+		if i+1 < len(args) {
+			add(args[i+1].text)
+			i++
 		}
 	}
 	return out
@@ -2719,13 +2729,13 @@ var (
 		"--quota", "--limit-rate", "--header", "--user", "--password", "--http-user",
 		"--http-password", "--ftp-user", "--ftp-password", "--proxy-user", "--proxy-password",
 		"--referer", "--user-agent", "--post-data", "--post-file", "--body-data", "--body-file",
-		"--method", "--load-cookies", "--save-cookies", "--ca-certificate", "--certificate",
+		"--method", "--load-cookies", "--ca-certificate", "--certificate",
 		"--private-key", "--ca-directory", "--bind-address", "--dns-timeout", "--connect-timeout",
 		"--read-timeout", "--waitretry", "--level", "--accept", "--reject", "--domains",
 		"--exclude-domains", "--follow-tags", "--ignore-tags", "--include-directories",
-		"--exclude-directories", "--execute", "--config", "--restrict-file-names", "--cut-dirs",
+		"--exclude-directories", "--restrict-file-names", "--cut-dirs",
 		"--default-page", "--progress", "--local-encoding", "--remote-encoding",
-		"--secure-protocol", "--ciphers", "--hsts-file", "--warc-file", "--warc-header",
+		"--secure-protocol", "--ciphers", "--warc-header",
 		"--warc-max-size", "--warc-dedup", "--output-file", "--append-output")
 	wgetLongFlag = opts("--quiet", "--verbose", "--no-verbose", "--background", "--continue",
 		"--timestamping", "--no-clobber", "--server-response", "--spider", "--recursive",
@@ -2762,6 +2772,15 @@ func wgetTargets(args []shellWord) ([]string, bool) {
 			logTargets = append(logTargets, p)
 		}
 	}
+	addWarc := func(target string) {
+		if target == "" || target == "-" {
+			return
+		}
+		addLog(target)
+		if !strings.HasSuffix(target, ".warc.gz") {
+			addLog(target + ".warc.gz")
+		}
+	}
 	for i := 0; i < len(args); i++ {
 		w := args[i].text
 		if w == "" {
@@ -2771,6 +2790,26 @@ func wgetTargets(args []shellWord) ([]string, bool) {
 			break
 		}
 		switch {
+		case w == "-e" || w == "--execute" || strings.HasPrefix(w, "--execute=") ||
+			w == "--config" || strings.HasPrefix(w, "--config=") ||
+			(strings.HasPrefix(w, "-e") && !strings.HasPrefix(w, "--")):
+			return nil, false
+		case w == "--save-cookies" || w == "--hsts-file" || w == "--warc-file":
+			if i+1 >= len(args) {
+				return nil, false
+			}
+			if w == "--warc-file" {
+				addWarc(args[i+1].text)
+			} else {
+				addLog(args[i+1].text)
+			}
+			i++
+		case strings.HasPrefix(w, "--save-cookies=") || strings.HasPrefix(w, "--hsts-file="):
+			_, v, _ := strings.Cut(w, "=")
+			addLog(v)
+		case strings.HasPrefix(w, "--warc-file="):
+			_, v, _ := strings.Cut(w, "=")
+			addWarc(v)
 		case w == "-O" || w == "--output-document":
 			named = true
 			if i+1 >= len(args) {
@@ -2827,6 +2866,9 @@ func wgetTargets(args []shellWord) ([]string, bool) {
 			cluster := w[1:]
 			for k := 0; k < len(cluster); k++ {
 				c := cluster[k]
+				if c == 'e' {
+					return nil, false
+				}
 				if c == 'O' || c == 'P' || c == 'o' || c == 'a' {
 					value := cluster[k+1:]
 					if value == "" {
@@ -2850,7 +2892,7 @@ func wgetTargets(args []shellWord) ([]string, bool) {
 					k = len(cluster)
 					continue
 				}
-				if strings.IndexByte("eUtTwQlDARiBIX", c) >= 0 {
+				if strings.IndexByte("UtTwQlDARiBIX", c) >= 0 {
 					if k+1 == len(cluster) && i+1 < len(args) {
 						i++
 					}

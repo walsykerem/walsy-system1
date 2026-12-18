@@ -1937,6 +1937,83 @@ func TestWriteGuardOptionalLongOptionsDoNotHideTargets(t *testing.T) {
 	}
 }
 
+func TestWriteGuardShadowedCurlOpensslWgetTargets(t *testing.T) {
+	dir := t.TempDir()
+	read := filepath.Join(dir, "read.txt")
+	unread := filepath.Join(dir, "unread.txt")
+	script := filepath.Join(dir, "config.txt")
+	runArgs := func(cmd string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	readArgs := func(path string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"path": path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for _, cmd := range []string{
+		"curl --config " + script,
+		"curl --config=" + script,
+		"curl -K " + script,
+		"curl -K" + script,
+		"curl -sK " + script,
+		"curl --stderr " + unread + " https://example.test/x",
+		"curl --stderr=" + unread + " https://example.test/x",
+		"openssl req -new -key " + read + " -out " + unread,
+		"openssl req -new -key " + read + " -out=" + unread,
+		"openssl genrsa -keyout " + unread + " 2048",
+		"openssl genrsa -keyout=" + unread + " 2048",
+		"openssl req -new -key " + read + " -writerand " + unread,
+		"openssl req -new -key " + read + " -writerand=" + unread,
+		"openssl s_client -connect example.test:443 -sess_out " + unread,
+		"openssl s_client -connect example.test:443 -sess_out=" + unread,
+		"openssl s_client -connect example.test:443 -keylogfile " + unread,
+		"openssl s_client -connect example.test:443 -keylogfile=" + unread,
+		"openssl s_client -connect example.test:443 -msgfile " + unread,
+		"openssl s_client -connect example.test:443 -msgfile=" + unread,
+		"wget --save-cookies " + unread + " -O " + read + " https://example.test/x",
+		"wget --save-cookies=" + unread + " -O " + read + " https://example.test/x",
+		"wget --hsts-file " + unread + " -O " + read + " https://example.test/x",
+		"wget --hsts-file=" + unread + " -O " + read + " https://example.test/x",
+		"wget --warc-file " + unread + " -O " + read + " https://example.test/x",
+		"wget --warc-file=" + unread + " -O " + read + " https://example.test/x",
+		"wget -e output_document=" + unread + " https://example.test/x",
+		"wget -eoutput_document=" + unread + " https://example.test/x",
+		"wget --execute=output_document=" + unread + " https://example.test/x",
+		"wget --config " + script,
+		"wget --config=" + script,
+	} {
+		g := &writeGuard{}
+		g.check("read_file", readArgs(read))
+		g.check("read_file", readArgs(script))
+		if reason, blocked := g.check("run_command", runArgs(cmd)); !blocked {
+			t.Fatalf("%q: write target allowed: %q", cmd, reason)
+		}
+	}
+	g := &writeGuard{}
+	g.check("read_file", readArgs(read))
+	if reason, blocked := g.check("run_command", runArgs("curl --stderr "+read+" https://example.test/x")); blocked {
+		t.Fatalf("read-licensed curl stderr blocked: %q", reason)
+	}
+	g = &writeGuard{}
+	g.check("read_file", readArgs(read))
+	if reason, blocked := g.check("run_command", runArgs("openssl genrsa -writerand "+read+" -out "+read+" 2048")); blocked {
+		t.Fatalf("read-licensed openssl outputs blocked: %q", reason)
+	}
+	g = &writeGuard{}
+	g.check("read_file", readArgs(read))
+	warc := filepath.Join(dir, "capture.warc.gz")
+	g.check("read_file", readArgs(warc))
+	if reason, blocked := g.check("run_command", runArgs("wget --save-cookies "+read+" --warc-file "+warc+" -O "+read+" https://example.test/x")); blocked {
+		t.Fatalf("read-licensed wget outputs blocked: %q", reason)
+	}
+}
+
 func TestWriteGuardCaseInsensitiveArgumentKeys(t *testing.T) {
 	unread := filepath.Join(t.TempDir(), "unread.txt")
 	for _, args := range []string{
