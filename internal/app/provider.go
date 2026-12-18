@@ -109,6 +109,10 @@ func loadRegistryFromWithOverrides(path string) ([]provider, map[string]bool, er
 		}
 		out = kept
 	}
+	index := make(map[string]int, len(out)+len(lines))
+	for i, p := range out {
+		index[p.Name] = i
+	}
 	overrides := make(map[string]bool)
 	for _, p := range lines {
 		if enforcing && soProviderOverrideDeniedLine(p) {
@@ -116,15 +120,10 @@ func loadRegistryFromWithOverrides(path string) ([]provider, map[string]bool, er
 			continue
 		}
 		overrides[p.Name] = true
-		replaced := false
-		for i := range out {
-			if out[i].Name == p.Name {
-				out[i] = p // a later line for the same name wins
-				replaced = true
-				break
-			}
-		}
-		if !replaced {
+		if i, ok := index[p.Name]; ok {
+			out[i] = p // a later line for the same name wins
+		} else {
+			index[p.Name] = len(out)
 			out = append(out, p)
 		}
 	}
@@ -185,6 +184,9 @@ func parseRegistryLines(data []byte) ([]provider, error) {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
+		if len(out) >= maxProviders {
+			return nil, fmt.Errorf("registry has too many providers")
+		}
 		if strings.Contains(line, "\r") {
 			return nil, fmt.Errorf("registry line has CR")
 		}
@@ -234,6 +236,9 @@ func writeRegistryLines(lines []provider) error {
 	}
 	if _, err := stateRootIfSafe(dir); err != nil {
 		return fmt.Errorf("registry dir failed")
+	}
+	if len(lines) > maxProviders {
+		return fmt.Errorf("registry has too many providers")
 	}
 	var b strings.Builder
 	for _, p := range lines {

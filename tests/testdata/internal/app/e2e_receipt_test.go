@@ -1584,3 +1584,50 @@ func TestReceiptFix9RotationRecoversCollidedArchive(t *testing.T) {
 		t.Fatalf("stale canonical archive changed: %q, %v", stale, err)
 	}
 }
+
+func TestSimReceiptAppendCacheAndInPlaceTamper(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	chain := loadReceiptChain()
+	if chain == nil {
+		t.Fatal("fresh chain should load")
+	}
+	if _, err := chain.appendReceipt(receipt{Event: "decision", Decision: decPin, Tool: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	before := receiptStoreReadBytes.Load()
+	if _, err := chain.appendReceipt(receipt{Event: "decision", Decision: decPin, Tool: "second"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := receiptStoreReadBytes.Load() - before; got != 0 {
+		t.Fatalf("unchanged-store append read %d bytes, want cached verification", got)
+	}
+
+	path, err := receiptStorePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered := bytes.Replace(raw, []byte(`"tool":"first"`), []byte(`"tool":"firsT"`), 1)
+	if bytes.Equal(raw, tampered) {
+		t.Fatal("tamper fixture did not match stored line")
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, tampered, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, fi.ModTime(), fi.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := chain.appendReceipt(receipt{Event: "decision", Decision: decPin, Tool: "third"}); err == nil {
+		t.Fatal("append accepted in-place tampered store with restored mtime")
+	}
+	if got := len(rcp_lines(t)); got != 2 {
+		t.Fatalf("store lines = %d, want 2", got)
+	}
+}

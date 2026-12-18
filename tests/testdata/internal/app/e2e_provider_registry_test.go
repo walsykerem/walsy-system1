@@ -1081,3 +1081,25 @@ func TestAddProviderFlowUIToAPI(t *testing.T) {
 		}
 	}
 }
+
+func TestProviderRegistryCapped(t *testing.T) {
+	prv_home(t)
+	lines := make([]provider, 0, maxProviders+1)
+	for i := 0; i <= maxProviders; i++ {
+		lines = append(lines, provider{
+			Name:   fmt.Sprintf("P%03d", i),
+			Base:   "https://api.example.com/v1/systemone",
+			KeyEnv: fmt.Sprintf("KEY_%03d", i),
+		})
+	}
+	if err := writeRegistryLines(lines[:maxProviders]); err != nil {
+		t.Fatalf("at cap: %v", err)
+	}
+	if err := writeRegistryLines(lines); err == nil {
+		t.Fatal("registry over cap accepted")
+	}
+	data := strings.Repeat("P,https://api.example.com/v1/systemone,K\n", maxProviders+1)
+	if _, err := parseRegistryLines([]byte(data)); err == nil {
+		t.Fatal("parse accepted registry over cap")
+	}
+}

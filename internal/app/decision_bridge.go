@@ -418,17 +418,31 @@ func buildSOStateDetailed(request string) (string, error) {
 	// absent the prompt lives under "request" (buildState's fallback,
 	// route.go:357); read it here too, or the synthesized prefix shadows it and
 	// the decision is made on empty text.
-	s, _ := obj["state"].(string)
+	s := ""
+	if v, ok := obj["state"]; ok && v != nil {
+		if str, ok := v.(string); ok {
+			s = str
+		} else if raw, err := json.Marshal(v); err == nil {
+			s = string(raw)
+		}
+	}
 	if s == "" {
 		s, _ = obj["request"].(string)
 	}
-	if !isLabelShaped(s) && !staticShortCircuit(s) {
+	if s != "" && !isLabelShaped(s) && !staticShortCircuit(s) {
 		obj["state"] = "decide: " + s
 	}
 	b, _ := json.Marshal(obj)
 	var e stateEnvelope
 	if json.Unmarshal([]byte(buildState(string(b))), &e) != nil {
 		return "", nil
+	}
+	if s == "" && e.State != "" && e.State != "{}" && !isLabelShaped(e.State) && !staticShortCircuit(e.State) {
+		obj["state"] = "decide: " + e.State
+		b, _ = json.Marshal(obj)
+		if json.Unmarshal([]byte(buildState(string(b))), &e) != nil {
+			return "", nil
+		}
 	}
 	// Prompt bodies never enter this state: only their ids and SHA-256 go on
 	// the wire, and the whole payload is rune-capped before any POST.
@@ -1482,10 +1496,20 @@ func scrubbedMirror(request []byte) []byte {
 	return b
 }
 
+const mirrorCanaryMaxInFlight = 8
+
+var mirrorCanarySlots = make(chan struct{}, mirrorCanaryMaxInFlight)
+
 func mirrorCanary(mirrorURL string, request []byte) {
 	// Caller holds soConfigMu.RLock; taking it again deadlocks behind a writer.
 	body := scrubbedMirror(request)
+	select {
+	case mirrorCanarySlots <- struct{}{}:
+	default:
+		return
+	}
 	go func() {
+		defer func() { <-mirrorCanarySlots }()
 		req, err := http.NewRequest(http.MethodPost, mirrorURL, bytes.NewReader(body))
 		if err != nil {
 			return

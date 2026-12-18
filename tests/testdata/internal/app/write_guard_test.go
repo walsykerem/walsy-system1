@@ -1628,6 +1628,11 @@ func checkWriteGuardUnquotedGlobAndTildeUserFailClosed(t *testing.T) {
 	if p := rawPath("~root/x"); p != "" {
 		t.Fatalf("~user path licensed as %q", p)
 	}
+	for _, body := range []string{"tee >~root/x", "cat <~root/x", "A=~root/x tee out", "echo :~root/x"} {
+		if !shellGuardExpansion(body) {
+			t.Fatalf("unquoted tilde expansion after operator not caught: %q", body)
+		}
+	}
 }
 
 func TestWriteGuardRsyncWriterOptionsAreTargets(t *testing.T) {

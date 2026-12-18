@@ -21,10 +21,9 @@ import (
 
 // receiptStoreReadBytes counts bytes read from the store by the loaders. A
 // focused test uses it to prove an oversized store is rejected without reading
-// past the cap. Production code never reads it. There is no tail cache: every
-// append reloads and re-verifies the whole chain under the lock, because a
-// cached head cannot prove that bytes this process already wrote were not
-// edited in place at the same size and mtime.
+// past the cap. Production code never reads it. An append reuses verified
+// state only while the store inode, size, mtime and ctime still match; any
+// change, including an in-place edit that restores mtime, forces a full reload.
 var receiptStoreReadBytes atomic.Int64
 
 // receipt is the minimal, redacted audit record. It carries no prompt, key,
@@ -88,6 +87,34 @@ type receiptChain struct {
 	head   []byte
 	seq    int
 	frames map[string]bool // FrameIDs already chained by an inbound decision receipt
+	stamp  receiptStamp    // verified store state after the last append
+}
+
+type receiptStamp struct {
+	info   os.FileInfo
+	size   int64
+	modNS  int64
+	change int64
+}
+
+func receiptStampFrom(fi os.FileInfo) (receiptStamp, bool) {
+	if fi == nil || !fi.Mode().IsRegular() {
+		return receiptStamp{}, false
+	}
+	change, ok := receiptFileChangeNS(fi)
+	if !ok {
+		return receiptStamp{}, false
+	}
+	return receiptStamp{info: fi, size: fi.Size(), modNS: fi.ModTime().UnixNano(), change: change}, true
+}
+
+func (s receiptStamp) matches(fi os.FileInfo) bool {
+	if s.info == nil || fi == nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	change, ok := receiptFileChangeNS(fi)
+	return ok && os.SameFile(s.info, fi) && s.size == fi.Size() &&
+		s.modNS == fi.ModTime().UnixNano() && s.change == change
 }
 
 var errReceiptUnsafeFile = errors.New("receipt.chain is not a regular file")
@@ -795,10 +822,18 @@ func (c *receiptChain) appendReceipt(r receipt) (string, error) {
 	defer c.mu.Unlock()
 	var out string
 	err := withReceiptLock(func() error {
-		// The cached head covers bytes this process never re-read. A writer
-		// can edit those bytes in place with the same size and mtime, so only
-		// a full re-verification under the lock proves the chain is intact.
-		disk := loadReceiptChainLocked()
+		path, err := receiptStorePath()
+		if err != nil {
+			return err
+		}
+		disk := (*receiptChain)(nil)
+		cacheUsed := false
+		if fi, statErr := os.Lstat(path); statErr == nil && c.stamp.matches(fi) {
+			disk = &receiptChain{head: c.head, seq: c.seq, frames: c.frames}
+			cacheUsed = true
+		} else {
+			disk = loadReceiptChainLocked()
+		}
 		if disk == nil {
 			return errReceiptUnsafeFile
 		}
@@ -828,10 +863,6 @@ func (c *receiptChain) appendReceipt(r receipt) (string, error) {
 			return err
 		}
 		sum := chainHash(disk.head, body)
-		path, err := receiptStorePath()
-		if err != nil {
-			return err
-		}
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			return err
 		}
@@ -887,6 +918,8 @@ func (c *receiptChain) appendReceipt(r receipt) (string, error) {
 			return err
 		} else if !st.Mode().IsRegular() {
 			return errReceiptUnsafeFile
+		} else if cacheUsed && !rotated && !c.stamp.matches(st) {
+			return errReceiptUnsafeFile
 		}
 		if err := f.Chmod(0600); err != nil {
 			return err
@@ -905,6 +938,7 @@ func (c *receiptChain) appendReceipt(r receipt) (string, error) {
 		// The line is durable now: advance before the sidecar steps, or a later
 		// failure reuses this seq and breaks every later append.
 		c.head, c.seq = sum[:], r.Seq
+		c.stamp = receiptStamp{}
 		if r.Event != "outbound_response" && r.FrameID != "" {
 			if c.frames == nil {
 				c.frames = map[string]bool{}
@@ -924,6 +958,11 @@ func (c *receiptChain) appendReceipt(r receipt) (string, error) {
 		}
 		if err := writeReceiptHead(hp, sum); err != nil {
 			return err
+		}
+		if st, statErr := f.Stat(); statErr == nil {
+			if stamp, ok := receiptStampFrom(st); ok {
+				c.stamp = stamp
+			}
 		}
 		out = hex.EncodeToString(sum[:])
 		return nil

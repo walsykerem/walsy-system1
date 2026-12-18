@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -309,13 +308,12 @@ func dashboardReachable(addr string) bool {
 	if _, err := dashboardURL(addr); err != nil {
 		return false
 	}
-	client := http.Client{Timeout: 300 * time.Millisecond}
-	resp, err := client.Get("http://" + addr + "/")
+	conn, err := net.DialTimeout("tcp", addr, 300*time.Millisecond)
 	if err != nil {
 		return false
 	}
-	resp.Body.Close()
-	return resp.StatusCode < http.StatusInternalServerError
+	conn.Close()
+	return true
 }
 
 func openDashboardURL(rawURL string) error {

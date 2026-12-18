@@ -4234,7 +4234,7 @@ func shellGuardExpansion(body string) bool {
 			continue
 		}
 		switch c {
-		case ' ', '\t', '\n', ';', '|', '&', '(', ')':
+		case ' ', '\t', '\n', ';', '|', '&', '(', ')', '>', '<', '=', ':':
 			wordStart = true
 			continue
 		case '*', '?', '[':

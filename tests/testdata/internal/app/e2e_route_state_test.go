@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -457,6 +458,47 @@ func TestGapDecisionMirrorCanaryLoopback(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("mirror canary did not POST to loopback server")
+	}
+}
+
+func TestGapMirrorCanaryBoundedConcurrency(t *testing.T) {
+	release := make(chan struct{})
+	var entered atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		entered.Add(1)
+		<-release
+		return
+	}))
+	defer srv.Close()
+
+	for i := 0; i < mirrorCanaryMaxInFlight+10; i++ {
+		mirrorCanary(srv.URL, []byte(`{}`))
+	}
+	deadline := time.After(3 * time.Second)
+	for entered.Load() < int32(mirrorCanaryMaxInFlight) {
+		select {
+		case <-deadline:
+			close(release)
+			t.Fatalf("only %d of %d mirror slots reached server", entered.Load(), mirrorCanaryMaxInFlight)
+		default:
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+	got := entered.Load()
+	if got != int32(mirrorCanaryMaxInFlight) {
+		close(release)
+		t.Fatalf("mirror concurrency = %d, want cap %d", got, mirrorCanaryMaxInFlight)
+	}
+	close(release)
+	deadline = time.After(3 * time.Second)
+	for len(mirrorCanarySlots) != 0 {
+		select {
+		case <-deadline:
+			t.Fatalf("mirror slots not released: %d held", len(mirrorCanarySlots))
+		default:
+			time.Sleep(5 * time.Millisecond)
+		}
 	}
 }
 

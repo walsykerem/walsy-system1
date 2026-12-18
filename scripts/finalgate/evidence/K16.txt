@@ -54,4 +54,4 @@
 --- PASS: TestEveryDecisionPointLive (24.70s)
 PASS
 ok  	walsy-system1/internal/app	25.073s
-inputs sha256: 46cfb517093e237ba605849ff745f45062bf7b1f461b5115e1e6bd917357051f
+inputs sha256: 6c30a1c503f27a98c603fc20775ecc6e9665604436f74d30616b7e7a155a4ac9

@@ -190,4 +190,45 @@ func TestR2DashboardReachableRejectsNonLoopback(t *testing.T) {
 	if !ok || got.PID != 42 {
 		t.Fatalf("claimOwner = %+v ok=%v, want replaced non-loopback claim", got, ok)
 	}
+
+	hit := make(chan struct{}, 1)
+	ln2, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv2 := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case hit <- struct{}{}:
+		default:
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+	})}
+	go func() { _ = srv2.Serve(ln2) }()
+	defer srv2.Close()
+	if !dashboardReachable(ln2.Addr().String()) {
+		t.Fatal("listening loopback dashboard not reachable")
+	}
+	select {
+	case <-hit:
+		t.Fatal("reachability probe hit dashboard HTTP handler")
+	default:
+	}
+}
+
+func TestR2BuildSOStateKeepsToolArgumentsWithoutStringState(t *testing.T) {
+	raw := `{"method":"tools/call","tool":"read_file","arguments":{"path":"/tmp/proof"},"opt_in":true}`
+	state, err := buildSOStateDetailed(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var e stateEnvelope
+	if err := json.Unmarshal([]byte(state), &e); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(e.State, `"arguments"`) || !strings.Contains(e.State, "/tmp/proof") {
+		t.Fatalf("tool arguments dropped from SO state: %q", e.State)
+	}
+	if e.State == "decide: " || strings.TrimSpace(e.State) == "decide:" {
+		t.Fatalf("empty prompt synthesized a shadowing state: %q", e.State)
+	}
 }

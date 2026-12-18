@@ -27,6 +27,7 @@ const (
 	maxModelsPerProvider = 50
 	maxComboSteps        = 50
 	maxProviderNameLen   = 128
+	maxProviders         = 256
 	maxKeysPerProvider   = 8
 	maxStateFileBytes    = 1 << 20
 )
