@@ -1,5 +1,12 @@
 # Changelog
 
+## fix14 loop (2026-12-18) - unreleased (M1 approval pending)
+
+- Receipt chain repair and dashboard concurrency fixes, plus a regression for malformed System One replies (`malformed_response`) and the dashboard listen path.
+- `scripts/verify` now builds its lrecon probe with the same `GOFLAGS='-tags=' CGO_ENABLED=0` flags as stage 3 so the digest matches the manifest. `scripts/verifykit/facts.go` counts the ASCII scan set from the same globs it checks. `scripts/releasegate` cross-checks the aggregate mean/min against the per-claim scores.
+- Rebuilt the local Mach-O binary: digest `908646dfd44942d39e3da8b18db0f31f4dd915b94a46e47a88d99dcf36db1045` (size `14469138`, `pclntab:11578`). `walsy-system1.digest.json`, finalgate K12/K13, `docs/VERIFY.md`, `docs/IMPROVEMENT_MAP.md`, K15/K16 and `scripts/relay56/TRANSCRIPT.txt` re-pinned.
+- Full `scripts/verify.sh` with `WALSY_VERIFY_LRECON=1` is green (`app test functions: 868`, `ascii clean: 207 files`, `PASS 9/10, skipped: 9`, `EXIT=0`). Live finalgate rescore: `CLAIMTEXT 773ae4b3fc128effaaac2a9259e50025d583eb72c5e6ec2014f171628035520b closed 24/24`, `AGGREGATE 0.8584 mean over 24 closed claims, min 0.8146, open 0` / `VERDICT COMPLETE 24/24`.
+
 ## fix17 (2026-12-17) - unreleased (M1 approval pending)
 
 - Removed dead code with no production caller: `destructive_approval.go`, `so_request_template.go`, `version_upgrade.go`, `archive_legacy_test.go` and their tests (-900 lines).

@@ -269,6 +269,58 @@ func TestLoadReceiptChainAcceptsInitialEmptyStore(t *testing.T) {
 	if st, err := os.Lstat(lockPath); err != nil || st.Mode()&os.ModeNamedPipe == 0 {
 		t.Fatalf("lock FIFO was replaced: %v %v", err, st)
 	}
+
+	// A store written by a build without the redacted evidence keys must stay
+	// verifiable and appendable after the upgrade, not be dropped as tampering.
+	t.Run("legacy lines survive the upgrade", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		path, err := receiptStorePath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		var prev []byte
+		var lines []string
+		for i := 1; i <= 2; i++ {
+			nonce := hex.EncodeToString([]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, byte(i)})
+			body, err := canonicalJSON(legacyReceipt{
+				Seq: i, Nonce: nonce, Prev: hex.EncodeToString(prev), Event: "decision",
+				Decision: "pin", Reason: "so-admit", Method: "initialize", Bucket: "0.9",
+				ResponseID: "none",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sum := chainHash(prev, body)
+			prev = sum[:]
+			lines = append(lines, string(body))
+		}
+		if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		hp, err := receiptHeadPath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(hp, []byte(hex.EncodeToString(prev)+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		c := loadReceiptChain()
+		if c == nil {
+			t.Fatal("a legacy store must load after the upgrade")
+		}
+		if c.seq != 2 {
+			t.Fatalf("seq = %d, want 2", c.seq)
+		}
+		if _, err := c.appendReceipt(receipt{Event: "decision", Decision: decPin}); err != nil {
+			t.Fatalf("append after legacy lines: %v", err)
+		}
+		if got := loadReceiptChain(); got == nil || got.seq != 3 {
+			t.Fatalf("reloaded chain = %v, want seq 3", got)
+		}
+	})
 }
 
 // A tail dropped or rewritten at a line boundary still parses as a shorter,

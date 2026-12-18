@@ -1435,11 +1435,30 @@ func writeNotFound(w http.ResponseWriter, r *http.Request) {
 // the MCP HTTP server, so a slow client cannot pin a connection. The write
 // deadline outlasts buildTimeout or a slow build's status page is cut off.
 func RunDashboard(addr string) error {
-	ln, err := net.Listen("tcp", "127.0.0.1:"+strings.TrimPrefix(addr, ":"))
+	ln, err := dashboardListener(addr)
 	if err != nil {
 		return err
 	}
 	return serveDashboard(ln)
+}
+
+// dashboardListener accepts the documented bare port and the host:port form a
+// user is likely to pass to -listen, and refuses to bind off loopback.
+func dashboardListener(addr string) (net.Listener, error) {
+	host, port := "127.0.0.1", strings.TrimPrefix(addr, ":")
+	if addr == "" {
+		port = "0"
+	}
+	if h, p, err := net.SplitHostPort(addr); err == nil {
+		host, port = h, p
+	}
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	if !isLoopbackHost(host) {
+		return nil, fmt.Errorf("dashboard listen host must be loopback")
+	}
+	return net.Listen("tcp", net.JoinHostPort(host, port))
 }
 
 // serveDashboard serves the dashboard on an already bound loopback listener.
@@ -1515,7 +1534,7 @@ func startDashboardWithMCP(ctx context.Context, port string) func() {
 		cleanupMu.Unlock()
 		fn()
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:"+port)
+	ln, err := dashboardListener(port)
 	if err == nil {
 		serve(ln)
 		return cleanupFn
@@ -1534,7 +1553,7 @@ func startDashboardWithMCP(ctx context.Context, port string) func() {
 				return
 			case <-ticker.C:
 			}
-			ln, err := net.Listen("tcp", "127.0.0.1:"+port)
+			ln, err := dashboardListener(port)
 			if err == nil {
 				serve(ln)
 				return

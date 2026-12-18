@@ -2,20 +2,21 @@
 == 2/10 go vet ==
 == 3/10 go build ==
 == 4/10 go test -race ==
+?   	walsy-system1	[no test files]
 ?   	walsy-system1/cmd/walsy-system1	[no test files]
-ok  	walsy-system1/internal/app	355.065s
-ok  	walsy-system1/scripts	83.368s
-ok  	walsy-system1/scripts/asciiscan	3.152s
-ok  	walsy-system1/scripts/finalgate	18.997s
-ok  	walsy-system1/scripts/recondigest	5.614s
-ok  	walsy-system1/scripts/relay56	12.390s
-ok  	walsy-system1/scripts/releasegate	8.622s
-ok  	walsy-system1/scripts/verifykit	2.618s
-ok  	walsy-system1/scripts/verifykit/cmd/evidencecheck	3.040s
-ok  	walsy-system1/internal/app	152.862s
+ok  	walsy-system1/internal/app	479.855s
+ok  	walsy-system1/scripts	146.623s
+ok  	walsy-system1/scripts/asciiscan	4.094s
+ok  	walsy-system1/scripts/finalgate	28.270s
+ok  	walsy-system1/scripts/recondigest	5.668s
+ok  	walsy-system1/scripts/relay56	11.237s
+ok  	walsy-system1/scripts/releasegate	6.049s
+ok  	walsy-system1/scripts/verifykit	5.741s
+ok  	walsy-system1/scripts/verifykit/cmd/evidencecheck	2.177s
+ok  	walsy-system1/internal/app	177.450s
 app test functions: 868
 == 5/10 lrecon digest ==
-lrecon digest: 8c2704e620c9d347ee88a2a9262020a535250925d21283ba46fbf47070f25654
+lrecon digest: 908646dfd44942d39e3da8b18db0f31f4dd915b94a46e47a88d99dcf36db1045
 lrecon kind: macho
 lrecon digest matches manifest
 == 6/10 non-ascii scan ==
@@ -23,7 +24,7 @@ ascii clean: 207 files
 == 7/10 subpackage vet ==
 == 8/10 decision_items checksum ==
 internal/app/decision_items.json: OK
-evidence pins: OK (24 claims, fingerprint d3e18af477b2973d753055a5c8eda867c2f7785923660b62a98ddba42347965e)
+evidence pins: OK (24 claims, fingerprint 773ae4b3fc128effaaac2a9259e50025d583eb72c5e6ec2014f171628035520b)
 == 9/10 release gate ==
 SKIP 9/10: set WALSY_VERIFY_RELEASE=1 with RELEASE_APPROVAL and a config m1_approval_owner (compiled default endpoint also needs EVREN_API_KEY; validated override is keyless; M1 approval is pending)
 == 10/10 verdict ==

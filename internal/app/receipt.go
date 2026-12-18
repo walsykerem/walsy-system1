@@ -61,6 +61,24 @@ type receipt struct {
 	BuildSHA      string `json:"build_sha"`
 }
 
+// legacyReceipt is the pre-evidence wire shape. An older build wrote receipts
+// without the redacted evidence keys, so re-serialising such a line under
+// receipt would add unconditional fields and fail the chain at the first old
+// record. Accepting both shapes keeps an upgraded store verifiable; the hash
+// still covers the body exactly as it was written.
+type legacyReceipt struct {
+	Seq        int    `json:"seq"`
+	Nonce      string `json:"nonce"`
+	Prev       string `json:"prev"`
+	Event      string `json:"event"`
+	Decision   string `json:"decision,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+	Method     string `json:"method,omitempty"`
+	Tool       string `json:"tool,omitempty"`
+	Bucket     string `json:"bucket,omitempty"`
+	ResponseID string `json:"response_id"`
+}
+
 // receiptChain is a hash chain persisted as newline-delimited JSON. Each append
 // covers the previous digest, so an edited or dropped line breaks verification.
 // A cross-process lock covers load, hash, write and head update; the on-disk
@@ -515,10 +533,14 @@ type receiptVerifier struct {
 	digests   [][]byte
 	hasHeader bool
 	total     int
+	// legacy stays true while every record predates the evidence keys. Such a
+	// store was written by a build that had no head sidecar, so a missing
+	// sidecar is expected rather than rollback evidence.
+	legacy bool
 }
 
 func newReceiptVerifier() *receiptVerifier {
-	return &receiptVerifier{frames: map[string]bool{}}
+	return &receiptVerifier{frames: map[string]bool{}, legacy: true}
 }
 
 func (v *receiptVerifier) addLine(line []byte) bool {
@@ -551,9 +573,12 @@ func (v *receiptVerifier) addLine(line []byte) bool {
 	if r.Event != "outbound_response" && r.FrameID != "" {
 		v.frames[r.FrameID] = true
 	}
-	body, err := canonicalJSON(r)
-	if err != nil || !bytes.Equal(line, body) {
+	body, legacy, ok := receiptLineBody(line, r)
+	if !ok {
 		return false
+	}
+	if !legacy {
+		v.legacy = false
 	}
 	sum := chainHash(v.prev, body)
 	v.prev = sum[:]
@@ -570,7 +595,7 @@ func (v *receiptVerifier) finish(populated bool) *receiptChain {
 	if v.lines == 0 && !v.hasHeader {
 		return nil
 	}
-	if populated && !verifyReceiptSidecar(v.digests, v.total, v.hasHeader) {
+	if populated && !verifyReceiptSidecar(v.digests, v.total, v.hasHeader, v.legacy) {
 		return nil
 	}
 	return &receiptChain{head: v.prev, seq: v.baseSeq + v.lines, frames: v.frames}
@@ -578,10 +603,11 @@ func (v *receiptVerifier) finish(populated bool) *receiptChain {
 
 // verifyReceiptSidecar checks the durable head. A torn sidecar is a crash
 // artifact and is repaired; a different complete digest is a rollback unless
-// it is exactly one verified record behind. A missing sidecar is repaired only
-// for a one-record chain without a segment header, the only window where no
-// sidecar write was due.
-func verifyReceiptSidecar(digests [][]byte, total int, hasHeader bool) bool {
+// it is exactly one verified record behind. A missing sidecar is repaired for
+// a one-record chain without a segment header, the only window where no sidecar
+// write was due, and for an all-legacy store written by a build that had no
+// sidecar at all.
+func verifyReceiptSidecar(digests [][]byte, total int, hasHeader, legacy bool) bool {
 	if len(digests) == 0 {
 		return false
 	}
@@ -592,7 +618,7 @@ func verifyReceiptSidecar(digests [][]byte, total int, hasHeader bool) bool {
 	prev := digests[len(digests)-1]
 	recorded, err := readReceiptHead(hp)
 	if err != nil {
-		if !os.IsNotExist(err) || total > 1 || hasHeader {
+		if !os.IsNotExist(err) || hasHeader || (total > 1 && !legacy) {
 			return false
 		}
 		return writeReceiptHead(hp, receiptHeadSum(prev)) == nil
@@ -692,6 +718,22 @@ func verifyReceiptChain(raw []byte, populated bool) *receiptChain {
 		}
 	}
 	return v.finish(populated)
+}
+
+// receiptLineBody returns the line bytes when they are canonical for either the
+// current receipt shape or the legacy one, so an upgraded store keeps appending.
+func receiptLineBody(line []byte, r receipt) ([]byte, bool, bool) {
+	if body, err := canonicalJSON(r); err == nil && bytes.Equal(line, body) {
+		return body, false, true
+	}
+	var l legacyReceipt
+	if err := json.Unmarshal(line, &l); err != nil {
+		return nil, false, false
+	}
+	if body, err := canonicalJSON(l); err == nil && bytes.Equal(line, body) {
+		return body, true, true
+	}
+	return nil, false, false
 }
 
 // lastReceiptLineParses reports whether the unterminated tail after the last

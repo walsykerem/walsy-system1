@@ -148,7 +148,7 @@ func writeEvidence(t *testing.T, root string) {
 	}
 	bodies := []string{
 		currentRunMarker + "\napp test functions: 0\nlrecon digest: " + fixtureDigest + "\nCLAIMTEXT " + digest + " closed 24/24\n" +
-			transcript.String() + "AGGREGATE 0.9000 mean over 24 claims, min 0.9000, open 0\nVERDICT COMPLETE 24/24\n",
+			transcript.String() + "AGGREGATE 0.9000 mean over 24 closed claims, min 0.9000, open 0\nVERDICT COMPLETE 24/24\n",
 		"== 1/10 gofmt ==\napp test functions: 0\nlrecon digest: " + fixtureDigest + "\nPASS 10/10\nEXIT=0\n",
 		"=== RUN   TestEveryDecisionPointSteers\n--- PASS: TestEveryDecisionPointSteers (0.12s)\nPASS\nok  \twalsy-system1\t0.513s\ninputs sha256: " + inputs + "\n",
 		"=== RUN   TestEveryDecisionPointLive\n--- PASS: TestEveryDecisionPointLive (10.02s)\nPASS\nok  \twalsy-system1\t10.430s\ninputs sha256: " + inputs + "\n",
@@ -525,7 +525,7 @@ func TestCheckEvidenceRejectsSummaries(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		summary := currentRunMarker + "\napp test functions: 0\nlrecon digest: " + fixtureDigest + "\nCLAIMTEXT " + claimDigest + "\nK1 done 0.9\nAGGREGATE 0.9 mean over 1 claims\nVERDICT COMPLETE 1/1\n"
+		summary := currentRunMarker + "\napp test functions: 0\nlrecon digest: " + fixtureDigest + "\nCLAIMTEXT " + claimDigest + "\nK1 done 0.9000\nAGGREGATE 0.9000 mean over 1 closed claims, min 0.9000, open 0\nVERDICT COMPLETE 1/1\n"
 		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(evidenceFiles[0])), []byte(summary), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -553,6 +553,27 @@ func TestCheckEvidenceRejectsSummaries(t *testing.T) {
 		}
 		if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "64-hex lrecon digest") {
 			t.Fatalf("checkEvidence(no digest) = %v, want refusal", err)
+		}
+	})
+	// A per-claim score is the source of the aggregate. Editing one up while
+	// leaving the mean untouched must not close the gate.
+	t.Run("claim score that the aggregate does not follow", func(t *testing.T) {
+		root := t.TempDir()
+		writeEvidence(t, root)
+		p := filepath.Join(root, filepath.FromSlash(evidenceFiles[0]))
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		edited := strings.Replace(string(raw), "K1   done    0.9000", "K1   done    0.9999", 1)
+		if edited == string(raw) {
+			t.Fatal("fixture has no K1 score to edit")
+		}
+		if err := os.WriteFile(p, []byte(edited), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "does not follow from the recorded claim confidences") {
+			t.Fatalf("checkEvidence(edited score) = %v, want aggregate refusal", err)
 		}
 	})
 	t.Run("verify transcript skips lrecon stage", func(t *testing.T) {

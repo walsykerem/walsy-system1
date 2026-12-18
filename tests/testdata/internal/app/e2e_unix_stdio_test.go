@@ -1974,6 +1974,30 @@ func TestSimYC5WholeAnswerNoReArgmax(t *testing.T) {
 		})
 	}
 
+	// Enforcing: an oversized reply is a typed gate failure and must deny with
+	// a block steer, while a 200 with an unparseable body stays the documented
+	// fail-open degrade.
+	t.Run("enforcing malformed response", func(t *testing.T) {
+		w33_Home(t)
+		t.Setenv("WALSY_SO_MODE", soModeEnforcing)
+		srv, stub := w33_SO(t, func([]byte) string { return strings.Repeat("x", 1<<20+1) })
+		w33_Attach(t, srv)
+		routerReset()
+		r := route(w33_Envelope("classify yc5 decide", true), &pin{})
+		if r.Decision != decDeny || r.Reason != "malformed_response" {
+			t.Fatalf("oversized route = %+v, want deny malformed_response", r)
+		}
+		if !strings.Contains(r.Steer, "blocked") {
+			t.Fatalf("steer = %q, want a block steer", r.Steer)
+		}
+
+		w33_SetReply(stub, func([]byte) string { return "not json" })
+		routerReset()
+		r = route(w33_Envelope("classify yc5 decide", true), &pin{})
+		if r.Decision == decDeny || r.Reason != "so-degraded" {
+			t.Fatalf("bad json route = %+v, want fail-open so-degraded", r)
+		}
+	})
 	t.Run("route-keeps-declared-label", func(t *testing.T) {
 		home := w33_Home(t)
 		srv, _ := w33_SO(t, func([]byte) string {

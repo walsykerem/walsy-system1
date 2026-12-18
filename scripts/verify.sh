@@ -6,11 +6,9 @@ set -euo pipefail
 trap 'echo "EXIT=$?"' EXIT
 
 # Stage 4 counts grep output; a missing tool would turn that count into an
-# error that reads as "0 test functions" while the script carries on. git and
-# awk feed stage 6's source list; their failure must not shrink the scan.
-# read in stage 6 consumes one line per call, so the tracked-file list needs a
-# loop; a single read would scan only the first tracked file.
-for t in go gofmt grep wc tr git awk dirname find; do
+# error that reads as "0 test functions" while the script carries on. find
+# feeds stage 6's source list, so its failure must not shrink the scan.
+for t in go gofmt grep wc tr dirname find; do
   command -v "$t" >/dev/null 2>&1 || { echo "verify: missing required tool: $t" >&2; exit 1; }
 done
 
@@ -85,7 +83,12 @@ else
   # A predictable path lets a planted symlink capture the write and race a
   # crafted report past recondigest.
   RECON="$(mktemp "${TMPDIR:-/tmp}/walsy_verify_lrecon.XXXXXX")"
-  "$LRECON" --json ./walsy-system1 > "$RECON"
+  # Digest the build stage 3 just made, not whatever sits at the repo root: a
+  # leftover artifact from an earlier build would pass for the wrong bytes.
+  lrecon_bin="$(mktemp "${TMPDIR:-/tmp}/walsy-system1-lrecon.XXXXXX")"
+  GOFLAGS='-tags=' CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$lrecon_bin" ./cmd/walsy-system1
+  "$LRECON" --json "$lrecon_bin" > "$RECON"
+  rm -f "$lrecon_bin"
   report="$(go run ./scripts/recondigest "$RECON")"
   rm -f "$RECON"
   got="$(printf '%s\n' "$report" | sed -n 's/^lrecon digest: //p' | head -1)"

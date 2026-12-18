@@ -187,6 +187,7 @@ func finalgateShape(root, body string) error {
 	}
 	want := verifykit.ClaimIDs(claims)
 	got := map[string]bool{}
+	scores := map[string]float64{}
 	var malformedClaim error
 	for _, line := range strings.Split(body, "\n") {
 		if recordedClaimLine.MatchString(line) && recordedClaim.FindStringSubmatch(line) == nil {
@@ -203,6 +204,7 @@ func finalgateShape(root, body string) error {
 			return fmt.Errorf("evidence FINALGATE-CURRENT.txt claim K%s confidence %s is outside [%v, 1]", m[1], m[2], minClaimConfidence)
 		}
 		got[m[1]] = true
+		scores[m[1]] = score
 	}
 	for _, id := range want {
 		if !got[id] {
@@ -248,8 +250,25 @@ func finalgateShape(root, body string) error {
 		return errors.New("evidence FINALGATE-CURRENT.txt lacks an AGGREGATE ... open n line")
 	}
 	a := aggregateLines[0]
-	if a[1] != "0" {
-		return fmt.Errorf("evidence FINALGATE-CURRENT.txt records %s open claims", a[1])
+	if a[4] != "0" {
+		return fmt.Errorf("evidence FINALGATE-CURRENT.txt records %s open claims", a[4])
+	}
+	if a[2] != strconv.Itoa(len(want)) {
+		return fmt.Errorf("evidence FINALGATE-CURRENT.txt aggregate covers %s claims, the final gate asserts %d", a[2], len(want))
+	}
+	// The per-claim scores are the source of the aggregate. Without this check a
+	// single score can be edited into a passing value while the untouched mean
+	// still closes the gate.
+	sum, low := 0.0, 1.0
+	for _, id := range want {
+		sum += scores[id]
+		if scores[id] < low {
+			low = scores[id]
+		}
+	}
+	mean := sum / float64(len(want))
+	if fmt.Sprintf("%.4f", mean) != a[1] || fmt.Sprintf("%.4f", low) != a[3] {
+		return fmt.Errorf("evidence FINALGATE-CURRENT.txt aggregate mean %s min %s does not follow from the recorded claim confidences (mean %.4f, min %.4f)", a[1], a[3], mean, low)
 	}
 	digest, err := claimTextFingerprint(root)
 	if err != nil {
@@ -332,7 +351,7 @@ var (
 	recordedClaimLine    = regexp.MustCompile(`^K[0-9]+[ \t]`)
 	recordedClaimText    = regexp.MustCompile(`^CLAIMTEXT ([0-9a-f]{64}) closed ([0-9]+)/([0-9]+)$`)
 	recordedVerdict      = regexp.MustCompile(`(?m)^VERDICT COMPLETE ([0-9]+)/([0-9]+)$`)
-	recordedAggregate    = regexp.MustCompile(`(?m)^AGGREGATE .* open ([0-9]+)$`)
+	recordedAggregate    = regexp.MustCompile(`(?m)^AGGREGATE ([0-9]\.[0-9]{4}) mean over ([0-9]+) closed claims, min ([0-9]\.[0-9]{4}), open ([0-9]+)$`)
 	recordedEvidencePins = regexp.MustCompile(`(?m)^evidence pins: OK \(([0-9]+) claims, fingerprint ([0-9a-f]{64})\)$`)
 	recordedOK           = regexp.MustCompile(`(?m)^ok\s+\S+\s+\S+$`)
 	recordedInputs       = regexp.MustCompile(`(?m)^inputs sha256: ([0-9a-f]{64})$`)

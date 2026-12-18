@@ -78,55 +78,62 @@ func countTestFuncs(dir string) (int, error) {
 }
 
 func countASCIIFiles(root string) (int, error) {
-	n := 0
-	count := func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if !d.IsDir() {
-			n++
-		}
-		return nil
+	// Mirrors stage 6 of scripts/verify.sh: the quoted count must cover exactly
+	// the files the scan opens, no more and no less.
+	var files []string
+	top := []string{
+		filepath.Join(root, "internal", "app"),
+		filepath.Join(root, "internal", "app", "web"),
 	}
-	top, err := os.ReadDir(filepath.Join(root, "internal", "app"))
-	if err != nil {
-		return 0, err
-	}
-	for _, e := range top {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".go") {
-			n++
-		}
-	}
-	if err := filepath.WalkDir(filepath.Join(root, "internal", "app", "web"), count); err != nil {
-		return 0, err
-	}
-	for _, dir := range []string{filepath.Join(root, "cmd"), filepath.Join(root, "scripts")} {
-		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if d.IsDir() {
-				return nil
-			}
-			rel, err := filepath.Rel(root, path)
-			if err != nil {
-				return err
-			}
-			parts := strings.Split(filepath.ToSlash(rel), "/")
-			if dir == filepath.Join(root, "cmd") {
-				if len(parts) >= 3 && strings.HasSuffix(path, ".go") {
-					n++
-				}
-				return nil
-			}
-			if strings.HasSuffix(path, ".go") {
-				n++
-			}
-			return nil
-		})
+	for i, dir := range top {
+		entries, err := os.ReadDir(dir)
 		if err != nil {
 			return 0, err
 		}
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			// The web directory is scanned by its own glob, which has no
+			// extension filter, so its assets count the same as the sources.
+			if i == 0 && !strings.HasSuffix(e.Name(), ".go") {
+				continue
+			}
+			files = append(files, filepath.Join(dir, e.Name()))
+		}
 	}
-	return n, nil
+	cmds, err := os.ReadDir(filepath.Join(root, "cmd"))
+	if err != nil {
+		return 0, err
+	}
+	for _, c := range cmds {
+		if !c.IsDir() {
+			continue
+		}
+		entries, err := os.ReadDir(filepath.Join(root, "cmd", c.Name()))
+		if err != nil {
+			return 0, err
+		}
+		for _, e := range entries {
+			if !e.IsDir() && strings.HasSuffix(e.Name(), ".go") {
+				files = append(files, filepath.Join(root, "cmd", c.Name(), e.Name()))
+			}
+		}
+	}
+	err = filepath.WalkDir(filepath.Join(root, "scripts"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() && strings.HasSuffix(path, ".go") {
+			files = append(files, path)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	if len(files) == 0 {
+		return 0, fmt.Errorf("ascii scan set is empty")
+	}
+	return len(files), nil
 }
