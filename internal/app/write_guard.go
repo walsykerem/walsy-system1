@@ -233,7 +233,11 @@ func (g *writeGuard) inspectWith(id string, deferRead bool, tool string, args js
 		for _, txn := range g.readTxn {
 			queuedTotal += len(txn.paths)
 		}
-		for _, path := range argumentPathsRaw(args) {
+		var readPaths []string
+		if p := firstArgumentPathRaw(args); p != "" {
+			readPaths = []string{p}
+		}
+		for _, path := range readPaths {
 			key := licenseKey(path)
 			if key == "" {
 				continue
@@ -396,7 +400,10 @@ func (g *writeGuard) cancel(id string) {
 	} else {
 		delete(g.inflight, id)
 	}
-	delete(g.readTxn, id)
+	if txn, ok := g.readTxn[id]; ok {
+		txn.paths = nil
+		txn.poisoned = true
+	}
 }
 
 // resolveRead activates a pending read license only when the upstream response
@@ -685,6 +692,27 @@ func argumentPaths(args json.RawMessage) []string {
 		}
 	}
 	return out
+}
+
+// firstArgumentPathRaw returns only the single path a read tool observed, so
+// extra path-like keys cannot license a write the tool never read.
+func firstArgumentPathRaw(args json.RawMessage) string {
+	var m map[string]any
+	if json.Unmarshal(args, &m) != nil {
+		return ""
+	}
+	for _, k := range pathArgs {
+		for _, raw := range argValuesFold(m, lowerArgKey(k)) {
+			v, ok := raw.(string)
+			if !ok || v == "" {
+				continue
+			}
+			if p := normalizedPath(v); p != "" {
+				return v
+			}
+		}
+	}
+	return ""
 }
 
 // argumentPathsRaw keeps .. components so canonicalPath can see which file a
@@ -2082,6 +2110,35 @@ var (
 		"--zero-terminated", "--debug", "--help", "--version", "--merge", "--check")
 )
 
+func uniqTargets(args []shellWord) ([]string, bool) {
+	valueOpts := opts("-f", "-s", "-w", "--skip-fields", "--skip-chars", "--check-chars")
+	var operands []string
+	for i := 0; i < len(args); i++ {
+		w := args[i].text
+		if w == "" || w == "--" {
+			continue
+		}
+		if strings.HasPrefix(w, "-") && w != "-" {
+			if valueOpts.has(optionName(w)) && !strings.Contains(w, "=") {
+				if i+1 >= len(args) {
+					return nil, false
+				}
+				i++
+			}
+			continue
+		}
+		operands = append(operands, w)
+	}
+	if len(operands) < 2 {
+		return nil, true
+	}
+	p := rawPath(operands[len(operands)-1])
+	if p == "" {
+		return nil, false
+	}
+	return []string{p}, true
+}
+
 func sortLongKnown(opt string) bool {
 	return sortLongValue.has(opt) || sortLongFlag.has(opt)
 }
@@ -2134,6 +2191,7 @@ func failClosed(_ string, _ []shellWord) ([]string, bool) { return nil, false }
 // -readonly flag is judged as a write too, which over-blocks and never under.
 func sqliteTargets(_ string, args []shellWord) ([]string, bool) {
 	valueOpts := opts("-init", "-cmd", "-separator", "-nullvalue", "-mmap", "-vfs")
+	db, sqlSeen := "", false
 	for i := 0; i < len(args); i++ {
 		w := args[i].text
 		if w == "" {
@@ -2145,14 +2203,25 @@ func sqliteTargets(_ string, args []shellWord) ([]string, bool) {
 			}
 			continue
 		}
-		if w == ":memory:" {
-			return nil, true
+		if db == "" {
+			if w == ":memory:" {
+				db = w
+			} else if p := rawPath(w); p != "" {
+				db = p
+			}
+			continue
 		}
-		if p := rawPath(w); p != "" {
-			return []string{p}, true
-		}
+		sqlSeen = true
 	}
-	return nil, true
+	// SQL from stdin can ATTACH or .output any path the command does not name,
+	// so only inline SQL after the database operand is judged statically.
+	if db == "" || !sqlSeen {
+		return nil, false
+	}
+	if db == ":memory:" {
+		return nil, true
+	}
+	return []string{db}, true
 }
 
 // commandWriteExtractors is the tool registry. Related tools share one
@@ -2166,7 +2235,7 @@ var commandWriteExtractors = map[string]writeExtractor{
 	"perl": inplaceForbidden, "ruby": inplaceForbidden,
 	"sort": sortTargets, "chmod": modeTargets, "chown": modeTargets,
 	"chgrp": modeTargets, "chflags": modeTargets,
-	"patch": patchTargets, "find": findTargets, "dd": ddTargets,
+	"patch": patchTargets, "find": findTargets, "dd": ddTargets, "uniq": fromArgs(uniqTargets),
 	"sed": fromArgs(sedInPlaceTargets), "curl": fromArgs(curlTargets), "wget": fromArgs(wgetTargets),
 	"rsync": fromArgs(rsyncTargets), "tar": fromArgs(tarTargets), "unzip": fromArgs(unzipTargets),
 	"openssl": fromArgs(opensslCommandTargets), "git": fromArgs(gitWriteTargets),
@@ -2194,12 +2263,12 @@ func writeExtractorFor(name string) (writeExtractor, bool) {
 var readOnlyCommands = stringKeySet(
 	"echo", "printf", "cat", "head", "tail", "less", "more", "grep", "egrep", "fgrep",
 	"rg", "ag", "wc", "ls", "stat", "file", "pwd", "true", "false", "test", "[", "id",
-	"whoami", "date", "uname", "sleep", "seq", "cut", "tr", "uniq", "comm", "diff", "cmp",
+	"whoami", "date", "uname", "sleep", "seq", "cut", "tr", "comm", "diff", "cmp",
 	"md5sum", "sha1sum", "sha256sum", "shasum", "cksum", "readlink", "realpath", "basename",
 	"dirname", "which", "type", "ps", "df", "du", "lsof", "netstat", "ss", "ip", "ifconfig",
 	"ping", "getent", "printenv", "sh", "bash", "zsh", "dash", "ksh", "fish", ".", "source",
 	":", "break", "continue", "return", "shift", "set", "unset", "export", "local", "readonly",
-	"read", "cd", "exit", "ulimit", "wait", "umask", "alias", "unalias", "hash",
+	"read", "exit", "ulimit", "wait", "umask", "alias", "unalias", "hash",
 )
 
 // commandWriteTargets names files written by shell commands that carry no
@@ -2568,7 +2637,7 @@ func gitWriteTargets(args []shellWord) ([]string, bool) {
 		return nil, false
 	}
 	sub := args[subIdx].text
-	if len(globalPathOptions) > 0 && gitSubWrites(sub) {
+	if len(globalPathOptions) > 0 && (gitSubWrites(sub) || gitOutputSubs.has(sub)) {
 		return nil, false
 	}
 	rest := args[subIdx+1:]
@@ -2928,6 +2997,11 @@ var curlWriterOpts = opts("-c", "--cookie-jar", "-D", "--dump-header", "--trace"
 // curlTargets names files curl writes. -O derives the name from the URL at run
 // time, so it cannot be named here and fails closed. -c/-D/--trace/-ascii/--libcurl
 // write a file too; "-" is a stream, not a file.
+func curlWriteOutRisk(format string) bool {
+	low := strings.ToLower(strings.TrimSpace(format))
+	return strings.Contains(low, "%output{") || strings.HasPrefix(low, "@")
+}
+
 func curlTargets(args []shellWord) ([]string, bool) {
 	var out []string
 	// names collects -o/--output arguments, which --output-dir relocates.
@@ -2951,6 +3025,22 @@ func curlTargets(args []shellWord) ([]string, bool) {
 		case w == "--config" || strings.HasPrefix(w, "--config=") ||
 			(w != "--" && strings.HasPrefix(w, "-K") && !strings.HasPrefix(w, "--")):
 			return nil, false
+		case w == "--write-out" || w == "-w":
+			if i+1 >= len(args) || curlWriteOutRisk(args[i+1].text) {
+				return nil, false
+			}
+			i++
+			continue
+		case strings.HasPrefix(w, "--write-out="):
+			if curlWriteOutRisk(strings.TrimPrefix(w, "--write-out=")) {
+				return nil, false
+			}
+			continue
+		case strings.HasPrefix(w, "-w") && len(w) > 2 && !strings.HasPrefix(w, "--"):
+			if curlWriteOutRisk(w[2:]) {
+				return nil, false
+			}
+			continue
 		case curlWriterOpts.has(w):
 			if i+1 >= len(args) {
 				return nil, false
@@ -3006,6 +3096,20 @@ func curlTargets(args []shellWord) ([]string, bool) {
 					}
 					k = len(cluster)
 					continue
+				}
+				if c == 'w' {
+					value := cluster[k+1:]
+					if value == "" {
+						if i+1 >= len(args) {
+							return nil, false
+						}
+						value = args[i+1].text
+						i++
+					}
+					if curlWriteOutRisk(value) {
+						return nil, false
+					}
+					break
 				}
 				if strings.IndexByte("AbCdeEFHmPrTuUwxXyYz", c) >= 0 {
 					if k+1 == len(cluster) && i+1 < len(args) {
@@ -3573,7 +3677,7 @@ var rsyncLongOptions = map[string]rsyncOptionKind{
 	"--backup-dir": rsyncRelativeWrite,
 	"--suffix":     rsyncValue, "--chmod": rsyncValue, "--chown": rsyncValue,
 	"--usermap": rsyncValue, "--groupmap": rsyncValue, "--block-size": rsyncValue,
-	"--rsh": rsyncValue, "--rsync-path": rsyncValue, "--filter": rsyncValue,
+	"--rsh": rsyncBackup, "--rsync-path": rsyncBackup, "--filter": rsyncValue,
 	"--exclude": rsyncValue, "--exclude-from": rsyncValue, "--include": rsyncValue,
 	"--include-from": rsyncValue, "--files-from": rsyncValue, "--password-file": rsyncValue,
 	"--early-input": rsyncValue, "--log-file-format": rsyncValue, "--compare-dest": rsyncValue,
@@ -3655,7 +3759,7 @@ func rsyncTargets(args []shellWord) ([]string, bool) {
 			letters := w[1:]
 			for k := 0; k < len(letters); k++ {
 				c := letters[k]
-				if c == 'b' {
+				if c == 'b' || c == 'e' {
 					return nil, false
 				}
 				if strings.IndexByte("efTBM", c) < 0 {

@@ -190,7 +190,7 @@ var diffSecretPatterns = []*regexp.Regexp{
 // diffSecretAssign matches a credential key assigned a quoted or bare literal.
 // An auth scheme prefix (Bearer/Basic/...) is skipped so the literal after it
 // is judged, not the short scheme word.
-var diffSecretAssign = regexp.MustCompile(`(?i)\\?["']?\b(password|passwd|pwd|secret|api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|proxy[_-]?authorization|authorization|set[_-]?cookie|cookie|token|aws_secret_access_key|aws_access_key_id)\b\\?["']?\s*[:=]\s*(?:(?:bearer|basic|token|digest|negotiate)\s+)?("([^"]*)"|'([^']*)'|([^\s,;#]{6,}))`)
+var diffSecretAssign = regexp.MustCompile(`(?i)\\?["']?(password|passwd|pwd|secret|api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|proxy[_-]?authorization|authorization|set[_-]?cookie|cookie|token|aws_secret_access_key|aws_access_key_id)\b\\?["']?\s*[:=]\s*(?:(?:bearer|basic|token|digest|negotiate)\s+)?("([^"]*)"|'([^']*)'|([^\s,;#]{6,}))`)
 
 // credentialWithheld is the only replacement written to outbound text; the
 // raw shape never survives, and no secret is echoed.

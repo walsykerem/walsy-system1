@@ -149,7 +149,7 @@ func writeEvidence(t *testing.T, root string) {
 	bodies := []string{
 		currentRunMarker + "\napp test functions: 0\nlrecon digest: " + fixtureDigest + "\nCLAIMTEXT " + digest + " closed 24/24\n" +
 			transcript.String() + "AGGREGATE 0.9000 mean over 24 closed claims, min 0.9000, open 0\nVERDICT COMPLETE 24/24\n",
-		"== 1/10 gofmt ==\napp test functions: 0\nlrecon digest: " + fixtureDigest + "\nPASS 10/10\nEXIT=0\n",
+		"== 1/10 gofmt ==\napp test functions: 0\nlrecon digest: " + fixtureDigest + "\ninputs sha256: " + inputs + "\nPASS 10/10\nEXIT=0\n",
 		"=== RUN   TestEveryDecisionPointSteers\n--- PASS: TestEveryDecisionPointSteers (0.12s)\nPASS\nok  \twalsy-system1\t0.513s\ninputs sha256: " + inputs + "\n",
 		"=== RUN   TestEveryDecisionPointLive\n--- PASS: TestEveryDecisionPointLive (10.02s)\nPASS\nok  \twalsy-system1\t10.430s\ninputs sha256: " + inputs + "\n",
 	}
@@ -373,6 +373,13 @@ func TestCheckEvidenceRejectsStaleTranscript(t *testing.T) {
 	}
 	k12 := func(t *testing.T, root, body string) {
 		t.Helper()
+		if !strings.Contains(body, "inputs sha256: ") {
+			inputs, err := appInputDigest(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body = strings.Replace(body, "lrecon digest: ", "inputs sha256: "+inputs+"\nlrecon digest: ", 1)
+		}
 		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(evidenceFiles[1])), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -579,7 +586,11 @@ func TestCheckEvidenceRejectsSummaries(t *testing.T) {
 	t.Run("verify transcript skips lrecon stage", func(t *testing.T) {
 		root := t.TempDir()
 		writeEvidence(t, root)
-		noLrecon := "app test functions: 0\nSKIP 5/10: lrecon opt-in\nSKIP 9/10: M1 approval pending\nPASS 8/10, skipped: 5 9\nEXIT=0\n"
+		inputs, err := appInputDigest(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		noLrecon := "app test functions: 0\ninputs sha256: " + inputs + "\nSKIP 5/10: lrecon opt-in\nSKIP 9/10: M1 approval pending\nPASS 8/10, skipped: 5 9\nEXIT=0\n"
 		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(evidenceFiles[1])), []byte(noLrecon), 0o600); err != nil {
 			t.Fatal(err)
 		}

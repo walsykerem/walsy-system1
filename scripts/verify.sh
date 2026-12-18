@@ -51,6 +51,7 @@ case "$app_tests" in
   ''|*[!0-9]*) echo "invalid app test function count: $app_tests" >&2; exit 1 ;;
 esac
 echo "app test functions: $app_tests"
+echo "inputs sha256: $(go run ./scripts/releasegate -app-input-digest)"
 
 echo "== 5/10 lrecon digest =="
 # Opt-in: lrecon is a local walsyrea tool, so a fresh clone has no way to run it.

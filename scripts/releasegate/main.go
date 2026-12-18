@@ -52,7 +52,17 @@ const minClaimConfidence = 0.8
 
 func main() {
 	thr := flag.Float64("so-final-complete", minClaimConfidence, "minimum System One confidence")
+	inputDigestOnly := flag.Bool("app-input-digest", false, "print internal/app inputs sha256 and exit")
 	flag.Parse()
+	if *inputDigestOnly {
+		d, err := appInputDigest(".")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "app-input-digest failed:", err)
+			os.Exit(1)
+		}
+		fmt.Println(d)
+		return
+	}
 	if err := run(*thr); err != nil {
 		fmt.Fprintln(os.Stderr, "release gate failed:", redactKey(err.Error()))
 		os.Exit(1)
@@ -447,7 +457,7 @@ func freshEvidence(root, rel, body string) error {
 			return fmt.Errorf("evidence stale: %s digest %s, manifest %s", rel, m[1], want)
 		}
 	}
-	if rel == "scripts/finalgate/evidence/K15.txt" || rel == "scripts/finalgate/evidence/K16.txt" {
+	if rel == "scripts/finalgate/evidence/K12.txt" || rel == "scripts/finalgate/evidence/K15.txt" || rel == "scripts/finalgate/evidence/K16.txt" {
 		m := recordedInputs.FindStringSubmatch(body)
 		if m == nil {
 			return fmt.Errorf("evidence %s lacks inputs sha256 line", rel)

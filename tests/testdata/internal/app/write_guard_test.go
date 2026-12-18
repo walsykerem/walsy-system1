@@ -2627,3 +2627,107 @@ func TestWriteGuardRound7Findings(t *testing.T) {
 		}
 	})
 }
+
+func testRound9WriteGuardEdges(t *testing.T) {
+	dir := t.TempDir()
+	read := filepath.Join(dir, "read.txt")
+	unread := filepath.Join(dir, "unread.txt")
+	runArgs := func(cmd string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	readArgs := func(path string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"path": path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	blockedCmd := func(t *testing.T, g *writeGuard, cmd string) {
+		t.Helper()
+		if reason, blocked := g.check("run_command", runArgs(cmd)); !blocked {
+			t.Fatalf("%q: write target allowed: %q", cmd, reason)
+		}
+	}
+	allowedCmd := func(t *testing.T, g *writeGuard, cmd string) {
+		t.Helper()
+		if reason, blocked := g.check("run_command", runArgs(cmd)); blocked {
+			t.Fatalf("%q: read-licensed command blocked: %q", cmd, reason)
+		}
+	}
+
+	t.Run("uniq output operand", func(t *testing.T) {
+		g := &writeGuard{}
+		g.check("read_file", readArgs(read))
+		if reason, blocked := g.check("run_command", runArgs("uniq "+read+" "+unread)); !blocked {
+			t.Fatalf("uniq writing unread output allowed: %q", reason)
+		}
+		g.check("read_file", readArgs(unread))
+		allowedCmd(t, g, "uniq "+read+" "+unread)
+	})
+
+	t.Run("cd fails closed", func(t *testing.T) {
+		blockedCmd(t, &writeGuard{}, "cd "+dir+" && touch rel.txt")
+	})
+
+	t.Run("sqlite stdin fails closed", func(t *testing.T) {
+		blockedCmd(t, &writeGuard{}, `echo "ATTACH '/tmp/x' AS x" | sqlite3 :memory:`)
+		blockedCmd(t, &writeGuard{}, "sqlite3 "+read+" < /tmp/script.sql")
+		allowedCmd(t, &writeGuard{}, `sqlite3 :memory: ".tables"`)
+	})
+
+	t.Run("curl write-out", func(t *testing.T) {
+		for _, cmd := range []string{
+			`curl -w '%output{/tmp/pwn}' https://example.test`,
+			`curl --write-out=%output{/tmp/pwn} https://example.test`,
+			`curl -sw '%output{/tmp/pwn}' https://example.test`,
+			`curl -w @/tmp/format https://example.test`,
+		} {
+			blockedCmd(t, &writeGuard{}, cmd)
+		}
+	})
+
+	t.Run("git -C output fails closed", func(t *testing.T) {
+		blockedCmd(t, &writeGuard{}, "git -C . show --output=rel.patch HEAD")
+		allowedCmd(t, &writeGuard{}, "git -C . status --short")
+	})
+
+	t.Run("rsync rsh fails closed", func(t *testing.T) {
+		blockedCmd(t, &writeGuard{}, `rsync -e 'sh -c "touch /tmp/x"' a b`)
+		blockedCmd(t, &writeGuard{}, `rsync --rsh='sh -c "touch /tmp/x"' a b`)
+	})
+
+	t.Run("read licenses only first path", func(t *testing.T) {
+		g := &writeGuard{}
+		args, err := json.Marshal(map[string]string{"path": read, "target": unread})
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.check("read_file", args)
+		if reason, blocked := g.check("run_command", runArgs("touch "+unread)); !blocked {
+			t.Fatalf("extra read arg licensed write: %q", reason)
+		}
+	})
+
+	t.Run("cancel cannot prime reused id", func(t *testing.T) {
+		g := &writeGuard{}
+		g.noteForward("1")
+		c := g.inspectID("1", "read_file", readArgs(read))
+		if c.commit != nil {
+			c.commit()
+		}
+		g.cancel("1")
+		g.noteForward("1")
+		c2 := g.inspectID("1", "read_file", readArgs(unread))
+		if c2.commit != nil {
+			c2.commit()
+		}
+		g.resolveRead("1", []byte(`{"jsonrpc":"2.0","id":1,"result":{}}`))
+		if reason, blocked := g.check("run_command", runArgs("touch "+unread)); !blocked {
+			t.Fatalf("cancel plus reused id licensed unread write: %q", reason)
+		}
+	})
+}

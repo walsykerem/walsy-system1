@@ -38,6 +38,9 @@ func TestDiffSecurityCheck(t *testing.T) {
 		{"api key literal", "a.go", "", "api_key: sk_live_9f8e7d6c5b4a\n", "diff-secret"},
 		{"client_secret snake", "a.go", "", "client_secret = \"cs_9f8e7d6c5b4a3210\"\n", "diff-secret"},
 		{"clientSecret camel", "a.go", "", "clientSecret = \"cs_9f8e7d6c5b4a3220\"\n", "diff-secret"},
+		{"db password underscore", "a.go", "", "DB_PASSWORD = \"hunter2pass\"\n", "diff-secret"},
+		{"openai api key underscore", "a.go", "", "OPENAI_API_KEY = \"sk-proj-1234567890\"\n", "diff-secret"},
+		{"camel password prefix", "a.go", "", "dbPassword = \"hunter2pass\"\n", "diff-secret"},
 		{"private key literal", "a.go", "", "private_key = \"pk_9f8e7d6c5b4a3230\"\n", "diff-secret"},
 		{"bare token literal", "a.go", "", "token: abcdef1234567890\n", "diff-secret"},
 		{"aws secret access key", "a.go", "", "AWS_SECRET_ACCESS_KEY = wJalrXUtnFEMI/K7MDENG/bPxRfiCYzQ9vB2\n", "diff-secret"},
@@ -68,6 +71,7 @@ func TestDiffSecurityCheck(t *testing.T) {
 			t.Errorf("%s: steer leaks the secret", c.name)
 		}
 	}
+	t.Run("round9 write guard edges", testRound9WriteGuardEdges)
 }
 
 // oldContentOnDisk is what makes the wipe and pure-deletion arms reachable at
