@@ -158,6 +158,11 @@ func dashboardClaimMatches(path, addr, nonce string) bool {
 }
 
 func releaseDashboardClaim(path, addr, nonce string) {
+	// A late watcher release must not recreate the lock file after cleanup
+	// already removed the claim and its cache directory.
+	if !dashboardClaimMatches(path, addr, nonce) {
+		return
+	}
 	_ = withStateFileLock(path, 2*time.Second, func() error {
 		if !dashboardClaimMatches(path, addr, nonce) {
 			return nil

@@ -1872,6 +1872,71 @@ func TestWriteGuardCopyLongValueOptionsDoNotShiftDestination(t *testing.T) {
 	}
 }
 
+func TestWriteGuardOptionalLongOptionsDoNotHideTargets(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.txt")
+	unread := filepath.Join(dir, "unread.txt")
+	arc := filepath.Join(dir, "arc.tar")
+	diff := filepath.Join(dir, "change.diff")
+	runArgs := func(cmd string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	readArgs := func(path string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"path": path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for _, cmd := range []string{
+		"tar --backup -x -f " + arc,
+		"tar --atime-preserve -x -f " + arc,
+		"tar -cf " + arc + " --remove-files " + unread,
+		"cp " + src + " --reflink " + unread,
+		"cp " + src + " --preserve " + unread,
+		"cp " + src + " --update " + unread,
+		"mv " + src + " --update " + unread,
+		"mv " + src + " --context " + unread,
+		"install " + src + " --context " + unread,
+		"cp " + src + " --reflink=auto " + unread,
+		"patch --ifdef SYM < " + diff,
+		"patch --quoting-style shell < " + diff,
+		"patch --reject-format context < " + diff,
+		"patch --read-only ignore < " + diff,
+	} {
+		g := &writeGuard{}
+		g.check("read_file", readArgs(src))
+		g.check("read_file", readArgs(arc))
+		g.check("read_file", readArgs(diff))
+		for _, opt := range []string{"SYM", "shell", "context", "ignore"} {
+			g.check("read_file", readArgs(opt))
+		}
+		if reason, blocked := g.check("run_command", runArgs(cmd)); !blocked {
+			t.Fatalf("%q: unread target allowed: %q", cmd, reason)
+		}
+	}
+	g := &writeGuard{}
+	g.check("read_file", readArgs(arc))
+	if reason, blocked := g.check("run_command", runArgs("tar --backup -tf "+arc)); blocked {
+		t.Fatalf("tar listing with optional arg blocked: %q", reason)
+	}
+	g = &writeGuard{}
+	g.check("read_file", readArgs(src))
+	g.check("read_file", readArgs(unread))
+	if reason, blocked := g.check("run_command", runArgs("cp "+src+" --preserve "+unread)); blocked {
+		t.Fatalf("read-licensed cp destination blocked: %q", reason)
+	}
+	g = &writeGuard{}
+	g.check("read_file", readArgs(unread))
+	if reason, blocked := g.check("run_command", runArgs("patch --ifdef SYM "+unread)); blocked {
+		t.Fatalf("read-licensed explicit patch target blocked: %q", reason)
+	}
+}
+
 func TestWriteGuardCaseInsensitiveArgumentKeys(t *testing.T) {
 	unread := filepath.Join(t.TempDir(), "unread.txt")
 	for _, args := range []string{

@@ -1268,16 +1268,16 @@ var (
 	patchValueOption = opts("-o", "--output", "-i", "--input", "-r", "--reject-file", "-D", "--debug",
 		"-F", "--fuzz", "-p", "-B", "--prefix", "-Y", "--basename-prefix",
 		"-z", "--suffix", "-g", "--get", "-b", "--backup", "-V", "--version-control",
-		"-E", "--diff", "-T", "--file", "-d", "--directory").has
+		"-E", "--diff", "-T", "--file", "-d", "--directory", "--ifdef", "--quoting-style",
+		"--reject-format", "--read-only").has
 	patchOutputOpts = opts("-o", "--output", "-r", "--reject-file", "-B", "--prefix", "-Y", "--basename-prefix",
 		"-z", "--suffix", "-b", "--backup", "-V", "--version-control",
 		"-E", "--diff", "-T", "--file", "-d", "--directory")
 	patchFlagOpts = opts("--dry-run", "--force", "--batch", "--forward", "--reverse",
 		"--ignore-whitespace", "--normal", "--context", "--unified", "--ed", "--binary",
 		"--text", "--merge", "--follow-symlinks", "--remove-empty-files", "--quiet",
-		"--silent", "--verbose", "--version", "--help", "--read-only", "--no-backup-if-mismatch",
-		"--posix", "--set-time", "--set-utc", "--global-reject-file", "--ifdef", "--quoting-style",
-		"--reject-format")
+		"--silent", "--verbose", "--version", "--help", "--no-backup-if-mismatch",
+		"--posix", "--set-time", "--set-utc", "--global-reject-file")
 	touchValueOpts      = opts("-d", "--date", "-r", "--reference", "-t")
 	schedulingValueOpts = opts("-i", "-o", "-e", "-p", "-n", "-c", "-s", "-k", "--input", "--output",
 		"--error", "--pid", "--class", "--classdata", "--cpu-list", "--signal", "--kill-after")
@@ -1432,13 +1432,17 @@ func rmTargets(name string, args []shellWord) ([]string, bool) {
 }
 
 func copyValueOptions(name string) (string, []string) {
-	values := []string{"--suffix", "--target-directory", "--preserve", "--no-preserve",
-		"--sparse", "--reflink", "--context", "--update", "--backup"}
+	values := []string{"--suffix", "--target-directory", "--no-preserve", "--sparse"}
 	if name == "install" {
 		return "Stgmo", append(values, "--group", "--mode", "--owner", "--strip-program")
 	}
 	return "St", values
 }
+
+// GNU cp/mv/install accept these optional arguments only when attached with =.
+var copyLongOptionalValueOpts = opts("--preserve", "--reflink", "--update", "--context")
+
+func copyLongOptionalValueOption(opt string) bool { return copyLongOptionalValueOpts.has(opt) }
 
 var copyLongFlagOpts = map[string]optionSet{
 	"cp": opts("--copy-contents", "--dereference", "--force", "--interactive", "--link",
@@ -1463,7 +1467,7 @@ func copyLongValueOption(name, opt string) bool {
 }
 
 func copyLongKnownOption(name, opt string) bool {
-	return copyLongValueOption(name, opt) || copyLongFlagOpts[name].has(opt)
+	return copyLongValueOption(name, opt) || copyLongOptionalValueOption(opt) || copyLongFlagOpts[name].has(opt)
 }
 
 func copyTargetsFailClosed(name string, args []shellWord) bool {
@@ -2484,6 +2488,12 @@ func tarTargets(args []shellWord) ([]string, bool) {
 					out = append(out, p)
 				}
 			default:
+				if opt == "--remove-files" {
+					return nil, false
+				}
+				if tarLongOptionalValueOption(opt) {
+					continue
+				}
 				if !tarLongFlagOption(opt) && !tarLongValueOption(opt) {
 					return nil, false
 				}
@@ -2564,7 +2574,7 @@ func tarRunsCommand(args []shellWord) bool {
 					return true
 				}
 			}
-			if hasValue {
+			if hasValue || tarLongOptionalValueOption(opt) {
 				continue
 			}
 			if tarLongValueOption(opt) && i+1 < len(args) {
@@ -2621,12 +2631,17 @@ func tarLongValueOption(opt string) bool {
 		"--exclude-tag-under", "--exclude-ignore", "--exclude-ignore-recursive", "--starting-file",
 		"--newer", "--newer-mtime", "--after-date", "--label", "--format", "--checkpoint-action",
 		"--warning", "--quoting-style", "--pax-option", "--strip-components", "--transform",
-		"--xform", "--owner", "--group", "--mode", "--mtime", "--backup", "--suffix",
-		"--record-size", "--rsh-command", "--index-file", "--atime-preserve":
+		"--xform", "--owner", "--group", "--mode", "--mtime", "--suffix",
+		"--record-size", "--rsh-command", "--index-file":
 		return true
 	}
 	return false
 }
+
+// GNU tar accepts these optional arguments only when attached with =.
+var tarLongOptionalValueOpts = opts("--backup", "--atime-preserve")
+
+func tarLongOptionalValueOption(opt string) bool { return tarLongOptionalValueOpts.has(opt) }
 
 func tarLongFlagOption(opt string) bool { return tarLongFlagOpts.has(opt) }
 
