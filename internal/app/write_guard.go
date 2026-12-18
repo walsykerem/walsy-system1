@@ -1272,6 +1272,12 @@ var (
 	patchOutputOpts = opts("-o", "--output", "-r", "--reject-file", "-B", "--prefix", "-Y", "--basename-prefix",
 		"-z", "--suffix", "-b", "--backup", "-V", "--version-control",
 		"-E", "--diff", "-T", "--file", "-d", "--directory")
+	patchFlagOpts = opts("--dry-run", "--force", "--batch", "--forward", "--reverse",
+		"--ignore-whitespace", "--normal", "--context", "--unified", "--ed", "--binary",
+		"--text", "--merge", "--follow-symlinks", "--remove-empty-files", "--quiet",
+		"--silent", "--verbose", "--version", "--help", "--read-only", "--no-backup-if-mismatch",
+		"--posix", "--set-time", "--set-utc", "--global-reject-file", "--ifdef", "--quoting-style",
+		"--reject-format")
 	touchValueOpts      = opts("-d", "--date", "-r", "--reference", "-t")
 	schedulingValueOpts = opts("-i", "-o", "-e", "-p", "-n", "-c", "-s", "-k", "--input", "--output",
 		"--error", "--pid", "--class", "--classdata", "--cpu-list", "--signal", "--kill-after")
@@ -1426,14 +1432,42 @@ func rmTargets(name string, args []shellWord) ([]string, bool) {
 }
 
 func copyValueOptions(name string) (string, []string) {
+	values := []string{"--suffix", "--target-directory", "--preserve", "--no-preserve",
+		"--sparse", "--reflink", "--context", "--update", "--backup"}
 	if name == "install" {
-		return "Stgmo", []string{"--suffix", "--target-directory", "--group", "--mode", "--owner"}
+		return "Stgmo", append(values, "--group", "--mode", "--owner", "--strip-program")
 	}
-	return "St", []string{"--suffix", "--target-directory"}
+	return "St", values
+}
+
+var copyLongFlagOpts = map[string]optionSet{
+	"cp": opts("--copy-contents", "--dereference", "--force", "--interactive", "--link",
+		"--no-clobber", "--no-dereference", "--recursive", "--remove-destination",
+		"--strip-trailing-slashes", "--symbolic-link", "--verbose", "--one-file-system",
+		"--archive", "--attributes-only", "--debug", "--help", "--version", "--no-target-directory",
+		"--parents", "--backup"),
+	"mv": opts("--force", "--interactive", "--no-clobber", "--no-target-directory",
+		"--strip-trailing-slashes", "--verbose", "--debug", "--help", "--version", "--backup"),
+	"install": opts("--compare", "--directory", "--no-target-directory", "--preserve-timestamps",
+		"--strip", "--verbose", "--debug", "--help", "--version", "--backup", "--context"),
+}
+
+func copyLongValueOption(name, opt string) bool {
+	_, values := copyValueOptions(name)
+	for _, v := range values {
+		if opt == v {
+			return true
+		}
+	}
+	return false
+}
+
+func copyLongKnownOption(name, opt string) bool {
+	return copyLongValueOption(name, opt) || copyLongFlagOpts[name].has(opt)
 }
 
 func copyTargetsFailClosed(name string, args []shellWord) bool {
-	valueShorts, longValues := copyValueOptions(name)
+	valueShorts, _ := copyValueOptions(name)
 	endOpts := false
 	for i := 0; i < len(args); i++ {
 		w := args[i].text
@@ -1446,19 +1480,15 @@ func copyTargetsFailClosed(name string, args []shellWord) bool {
 		}
 		if strings.HasPrefix(w, "--") {
 			opt, _, hasEq := strings.Cut(w, "=")
+			if !copyLongKnownOption(name, opt) {
+				return true
+			}
 			if name == "cp" && opt == "--parents" ||
 				(name == "cp" || name == "mv" || name == "install") && opt == "--backup" {
 				return true
 			}
-			if !hasEq {
-				for _, lv := range longValues {
-					if opt == lv {
-						if i+1 < len(args) {
-							i++
-						}
-						break
-					}
-				}
+			if copyLongValueOption(name, opt) && !hasEq && i+1 < len(args) {
+				i++
 			}
 			continue
 		}
@@ -1589,6 +1619,9 @@ func patchTargets(_ string, args []shellWord) ([]string, bool) {
 			if patchOutputOption(name) {
 				return nil, false
 			}
+			if strings.HasPrefix(w, "--") && !patchValueOption(name) && !patchFlagOpts.has(name) {
+				return nil, false
+			}
 			if patchValueOption(name) && !strings.Contains(w, "=") && j+1 < len(args) {
 				j++
 			}
@@ -1624,6 +1657,17 @@ func sortTargets(_ string, args []shellWord) ([]string, bool) {
 			if p := rawPath(strings.TrimPrefix(w, "--output=")); p != "" {
 				out = append(out, p)
 			}
+		case strings.HasPrefix(w, "--"):
+			opt, _, hasEq := strings.Cut(w, "=")
+			if !sortLongKnown(opt) {
+				return nil, false
+			}
+			if sortLongValue.has(opt) && !hasEq {
+				if j+1 >= len(args) {
+					return nil, false
+				}
+				j++
+			}
 		case strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && len(w) > 1:
 			letters := w[1:]
 			for k := 0; k < len(letters); k++ {
@@ -1649,6 +1693,20 @@ func sortTargets(_ string, args []shellWord) ([]string, bool) {
 		}
 	}
 	return out, true
+}
+
+var (
+	sortLongValue = opts("--key", "--field-separator", "--buffer-size", "--temporary-directory",
+		"--files0-from", "--parallel", "--batch-size", "--compress-program", "--random-source",
+		"--sort")
+	sortLongFlag = opts("--reverse", "--unique", "--ignore-leading-blanks", "--ignore-case",
+		"--dictionary-order", "--ignore-nonprinting", "--numeric-sort", "--general-numeric-sort",
+		"--human-numeric-sort", "--month-sort", "--version-sort", "--random-sort", "--stable",
+		"--zero-terminated", "--debug", "--help", "--version", "--merge", "--check")
+)
+
+func sortLongKnown(opt string) bool {
+	return sortLongValue.has(opt) || sortLongFlag.has(opt)
 }
 
 func findTargets(_ string, args []shellWord) ([]string, bool) {
@@ -2069,6 +2127,10 @@ func awkInPlace(args []shellWord) bool {
 	return false
 }
 
+var sedLongFlagOpts = opts("--quiet", "--silent", "--separate", "--sandbox", "--unbuffered",
+	"--null-data", "--zero-terminated", "--follow-symlinks", "--posix", "--debug",
+	"--help", "--version", "--binary", "--regexp-extended")
+
 // sedInPlaceTargets names every file sed writes: the operands `sed -i`
 // rewrites, and any file a `w` command in the script writes. The script operand
 // is not a file, -e carries the script inline, and -f carries a script file
@@ -2097,21 +2159,34 @@ func sedInPlaceTargets(args []shellWord) ([]string, bool) {
 				return nil, false
 			}
 			inPlace = true
-		case w == "--expression" || strings.HasPrefix(w, "--expression="):
-			scriptGiven = true
-			if v := strings.TrimPrefix(w, "--expression="); v != w {
-				scripts = append(scripts, v)
-			} else {
-				if i+1 >= len(args) {
+		case strings.HasPrefix(w, "--"):
+			opt, val, hasEq := strings.Cut(w, "=")
+			switch opt {
+			case "--expression":
+				scriptGiven = true
+				if hasEq {
+					scripts = append(scripts, val)
+				} else {
+					if i+1 >= len(args) {
+						return nil, false
+					}
+					scripts = append(scripts, args[i+1].text)
+					i++
+				}
+			case "--file":
+				return nil, false
+			case "--line-length":
+				if !hasEq {
+					if i+1 >= len(args) {
+						return nil, false
+					}
+					i++
+				}
+			default:
+				if !sedLongFlagOpts.has(opt) || hasEq {
 					return nil, false
 				}
-				scripts = append(scripts, args[i+1].text)
-				i++
 			}
-		case w == "--file" || strings.HasPrefix(w, "--file="):
-			return nil, false
-		case strings.HasPrefix(w, "--"):
-			// A long option this guard does not model writes no file.
 		case strings.HasPrefix(w, "-") && len(w) > 1:
 			// Short options cluster, and -e/-f/-i take the rest of the word as
 			// their argument: -ne s/a/b/, -e's/a/b/', -nf script, -i.bak.
@@ -2385,21 +2460,38 @@ func tarTargets(args []shellWord) ([]string, bool) {
 			continue
 		}
 		if strings.HasPrefix(w, "--") {
-			switch {
-			case w == "--list" || w == "--diff" || w == "--compare" || w == "--test-label":
+			opt, val, hasEq := strings.Cut(w, "=")
+			switch opt {
+			case "--list", "--diff", "--compare", "--test-label":
+				if hasEq {
+					return nil, false
+				}
 				listing = true
-			case w == "--extract" || w == "--get":
+			case "--extract", "--get":
+				if hasEq {
+					return nil, false
+				}
 				extracting = true
-			case w == "--file":
-				if i+1 < len(args) {
-					if p := rawPath(args[i+1].text); p != "" {
-						out = append(out, p)
+			case "--file":
+				if !hasEq {
+					if i+1 >= len(args) {
+						return nil, false
 					}
+					val = args[i+1].text
 					i++
 				}
-			case strings.HasPrefix(w, "--file="):
-				if p := rawPath(strings.TrimPrefix(w, "--file=")); p != "" {
+				if p := rawPath(val); p != "" {
 					out = append(out, p)
+				}
+			default:
+				if !tarLongFlagOption(opt) && !tarLongValueOption(opt) {
+					return nil, false
+				}
+				if tarLongValueOption(opt) && !hasEq {
+					if i+1 >= len(args) {
+						return nil, false
+					}
+					i++
 				}
 			}
 			continue
@@ -2434,9 +2526,10 @@ func tarTargets(args []shellWord) ([]string, bool) {
 					}
 					i++
 				}
-				return tarArchiveTargets(out, listing, extracting)
+				goto nextArg
 			}
 		}
+	nextArg:
 	}
 	return tarArchiveTargets(out, listing, extracting)
 }
@@ -2503,15 +2596,39 @@ func tarRunsCommand(args []shellWord) bool {
 	return false
 }
 
+var tarLongFlagOpts = opts("--create", "--append", "--update", "--catenate", "--concatenate",
+	"--delete", "--verbose", "--gzip", "--gunzip", "--ungzip", "--bzip2", "--xz", "--lzma",
+	"--lzip", "--lzop", "--zstd", "--compress", "--auto-compress", "--no-auto-compress",
+	"--preserve-permissions", "--same-permissions", "--preserve-order", "--same-order",
+	"--keep-old-files", "--skip-old-files", "--overwrite", "--overwrite-dir", "--remove-files",
+	"--recursive-unlink", "--absolute-names", "--dereference", "--hard-dereference",
+	"--one-file-system", "--ignore-failed-read", "--ignore-zeros", "--read-full-records",
+	"--sparse", "--numeric-owner", "--same-owner", "--no-same-owner", "--same-group",
+	"--no-same-permissions", "--touch", "--no-overwrite-dir", "--acls", "--xattrs",
+	"--selinux", "--show-defaults", "--show-omitted-dirs", "--totals", "--checkpoint",
+	"--check-links", "--utc", "--full-time", "--exclude-backups", "--exclude-caches",
+	"--exclude-caches-all", "--exclude-caches-under", "--exclude-vcs", "--exclude-vcs-ignores",
+	"--no-recursion", "--recursion", "--null", "--no-null", "--verbatim-files-from",
+	"--no-verbatim-files-from", "--keep-directory-symlink", "--no-wildcards", "--wildcards",
+	"--no-wildcards-match-slash", "--wildcards-match-slash", "--anchored", "--no-anchored",
+	"--ignore-case", "--no-ignore-case", "--help", "--version", "--usage")
+
 func tarLongValueOption(opt string) bool {
 	switch opt {
 	case "--file", "--directory", "--blocking-factor", "--use-compress-program", "--to-command",
 		"--info-script", "--new-volume-script", "--tape-length", "--listed-incremental",
-		"--files-from", "--exclude-from", "--starting-file", "--newer", "--label", "--format":
+		"--files-from", "--exclude-from", "--exclude", "--exclude-tag", "--exclude-tag-all",
+		"--exclude-tag-under", "--exclude-ignore", "--exclude-ignore-recursive", "--starting-file",
+		"--newer", "--newer-mtime", "--after-date", "--label", "--format", "--checkpoint-action",
+		"--warning", "--quoting-style", "--pax-option", "--strip-components", "--transform",
+		"--xform", "--owner", "--group", "--mode", "--mtime", "--backup", "--suffix",
+		"--record-size", "--rsh-command", "--index-file", "--atime-preserve":
 		return true
 	}
 	return false
 }
+
+func tarLongFlagOption(opt string) bool { return tarLongFlagOpts.has(opt) }
 
 // tarModeCluster reports whether a dashless word is a tar mode cluster rather
 // than a path. Only words made entirely of tar mode/modifier letters qualify.
@@ -2581,6 +2698,36 @@ func opensslTargets(args []shellWord) []string {
 	return out
 }
 
+var (
+	wgetLongValue = opts("--output-document", "--output-file", "--append-output",
+		"--directory-prefix", "--input-file", "--base", "--tries", "--timeout", "--wait",
+		"--quota", "--limit-rate", "--header", "--user", "--password", "--http-user",
+		"--http-password", "--ftp-user", "--ftp-password", "--proxy-user", "--proxy-password",
+		"--referer", "--user-agent", "--post-data", "--post-file", "--body-data", "--body-file",
+		"--method", "--load-cookies", "--save-cookies", "--ca-certificate", "--certificate",
+		"--private-key", "--ca-directory", "--bind-address", "--dns-timeout", "--connect-timeout",
+		"--read-timeout", "--waitretry", "--level", "--accept", "--reject", "--domains",
+		"--exclude-domains", "--follow-tags", "--ignore-tags", "--include-directories",
+		"--exclude-directories", "--execute", "--config", "--restrict-file-names", "--cut-dirs",
+		"--default-page", "--progress", "--local-encoding", "--remote-encoding",
+		"--secure-protocol", "--ciphers", "--hsts-file", "--warc-file", "--warc-header",
+		"--warc-max-size", "--warc-dedup", "--output-file", "--append-output")
+	wgetLongFlag = opts("--quiet", "--verbose", "--no-verbose", "--background", "--continue",
+		"--timestamping", "--no-clobber", "--server-response", "--spider", "--recursive",
+		"--delete-after", "--convert-links", "--backup-converted", "--page-requisites",
+		"--adjust-extension", "--mirror", "--no-parent", "--no-host-directories",
+		"--protocol-directories", "--force-directories", "--no-directories", "--proxy",
+		"--no-proxy", "--inet4-only", "--inet6-only", "--no-check-certificate",
+		"--check-certificate", "--no-cache", "--no-cookies", "--keep-session-cookies",
+		"--save-headers", "--content-disposition", "--trust-server-names",
+		"--no-content-disposition", "--auth-no-challenge", "--retry-connrefused",
+		"--ignore-length", "--help", "--version", "--no-hsts", "--hsts")
+)
+
+func wgetLongKnown(opt string) bool {
+	return wgetLongValue.has(opt) || wgetLongFlag.has(opt)
+}
+
 // wgetTargets names files wget writes with -O/--output-document. A
 // directory prefix changes where a relative document lands, so it is applied
 // before the path is judged. Plain wget names the file from the URL and fails
@@ -2648,6 +2795,17 @@ func wgetTargets(args []shellWord) ([]string, bool) {
 			prefix = strings.TrimPrefix(w, "--directory-prefix=")
 		case strings.HasPrefix(w, "-P") && len(w) > 2 && !strings.HasPrefix(w, "--"):
 			prefix = w[2:]
+		case strings.HasPrefix(w, "--"):
+			opt, _, hasEq := strings.Cut(w, "=")
+			if !wgetLongKnown(opt) {
+				return nil, false
+			}
+			if wgetLongValue.has(opt) && !hasEq {
+				if i+1 >= len(args) {
+					return nil, false
+				}
+				i++
+			}
 		case strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && len(w) > 1:
 			// Clustered shorts such as -qO- or -qP DIR hide -O/-P and the -o/-a
 			// log writers. Value options consume the rest of the cluster.
@@ -2714,6 +2872,7 @@ const (
 	rsyncRelativeWrite
 	rsyncBackup
 	rsyncRemoveSource
+	rsyncReadBatch
 )
 
 // rsyncLongOptions is exact: an unknown or abbreviated long option fails
@@ -2770,7 +2929,7 @@ var rsyncLongOptions = map[string]rsyncOptionKind{
 	"--max-delete": rsyncValue, "--max-alloc": rsyncValue, "--modify-window": rsyncValue,
 	"--compress-choice": rsyncValue, "--compress-level": rsyncValue, "--skip-compress": rsyncValue,
 	"--checksum-choice": rsyncValue, "--checksum-seed": rsyncValue, "--protocol": rsyncValue,
-	"--iconv": rsyncValue, "--read-batch": rsyncValue, "--config": rsyncValue,
+	"--iconv": rsyncValue, "--read-batch": rsyncReadBatch, "--config": rsyncValue,
 	"--dparam": rsyncValue, "--info": rsyncValue, "--debug": rsyncValue,
 	"--stderr": rsyncValue, "--stop-after": rsyncValue, "--stop-at": rsyncValue,
 	"--copy-as": rsyncValue,
@@ -2778,7 +2937,7 @@ var rsyncLongOptions = map[string]rsyncOptionKind{
 
 func rsyncTargets(args []shellWord) ([]string, bool) {
 	var operands, writeTargets []string
-	removeSources := false
+	removeSources, readBatch := false, false
 	endOpts := false
 	for i := 0; i < len(args); i++ {
 		w := args[i].text
@@ -2804,13 +2963,20 @@ func rsyncTargets(args []shellWord) ([]string, bool) {
 				}
 				continue
 			}
-			if kind == rsyncWrite || kind == rsyncRelativeWrite {
+			if kind == rsyncWrite || kind == rsyncRelativeWrite || kind == rsyncReadBatch {
 				if !hasEq {
 					if i+1 >= len(args) {
 						return nil, false
 					}
 					val = args[i+1].text
 					i++
+				}
+				if kind == rsyncReadBatch {
+					if strings.TrimSpace(val) == "" {
+						return nil, false
+					}
+					readBatch = true
+					continue
 				}
 				if kind == rsyncRelativeWrite && !filepath.IsAbs(strings.TrimSpace(val)) {
 					return nil, false
@@ -2865,6 +3031,16 @@ func rsyncTargets(args []shellWord) ([]string, bool) {
 		operands = append(operands, w)
 	}
 	out := append([]string{}, writeTargets...)
+	if readBatch {
+		if len(operands) == 0 {
+			return nil, false
+		}
+		p := commandDestinationPath(operands[len(operands)-1])
+		if p == "" {
+			return nil, false
+		}
+		return append(out, p), true
+	}
 	if len(operands) >= 2 {
 		if p := commandDestinationPath(operands[len(operands)-1]); p != "" {
 			out = append(out, p)

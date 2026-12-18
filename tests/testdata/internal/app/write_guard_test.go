@@ -1678,6 +1678,88 @@ func TestWriteGuardRsyncWriterOptionsAreTargets(t *testing.T) {
 	}
 }
 
+func TestWriteGuardTarExtractAfterArchiveOption(t *testing.T) {
+	dir := t.TempDir()
+	arc := filepath.Join(dir, "a.tar")
+	readArgs := func(path string) json.RawMessage {
+		b, _ := json.Marshal(map[string]string{"path": path})
+		return b
+	}
+	runArgs := func(cmd string) json.RawMessage {
+		b, _ := json.Marshal(map[string]string{"command": cmd})
+		return b
+	}
+	licensed := &writeGuard{}
+	licensed.check("read_file", readArgs(arc))
+	if reason, blocked := licensed.check("run_command", runArgs("tar -f "+arc+" -x")); !blocked {
+		t.Fatalf("tar extract after -f allowed: %q", reason)
+	}
+	if reason, blocked := licensed.check("run_command", runArgs("tar --extrac -f "+arc)); !blocked {
+		t.Fatalf("abbreviated tar extract allowed: %q", reason)
+	}
+	if reason, blocked := licensed.check("run_command", runArgs("tar -f "+arc+" -t")); blocked {
+		t.Fatalf("tar list after -f blocked: %q", reason)
+	}
+}
+
+func TestWriteGuardLongOptionAbbreviationsFailClosed(t *testing.T) {
+	dir := t.TempDir()
+	read := filepath.Join(dir, "read.txt")
+	unread := filepath.Join(dir, "unread.txt")
+	arc := filepath.Join(dir, "arc.tar")
+	readArgs := func(path string) json.RawMessage {
+		b, _ := json.Marshal(map[string]string{"path": path})
+		return b
+	}
+	runArgs := func(cmd string) json.RawMessage {
+		b, _ := json.Marshal(map[string]string{"command": cmd})
+		return b
+	}
+	for _, cmd := range []string{
+		"patch --outp=" + unread + " " + read,
+		"sed --in-plac s/a/b/ " + read,
+		"cp --target-d=" + unread + " " + read,
+		"mv --target-d=" + unread + " " + read,
+		"install --target-d=" + unread + " " + read,
+		"wget --directory-pref=" + dir + " -O " + read + " https://example.test/x",
+		"sort --out=" + unread + " " + read,
+		"tar --extrac -f " + arc,
+	} {
+		g := &writeGuard{}
+		g.check("read_file", readArgs(read))
+		g.check("read_file", readArgs(arc))
+		if reason, blocked := g.check("run_command", runArgs(cmd)); !blocked {
+			t.Fatalf("%q: abbreviated long option allowed: %q", cmd, reason)
+		}
+	}
+}
+
+func TestWriteGuardRsyncReadBatchSingleOperand(t *testing.T) {
+	dir := t.TempDir()
+	batch := filepath.Join(dir, "batch")
+	dest := filepath.Join(dir, "dest")
+	readArgs := func(path string) json.RawMessage {
+		b, _ := json.Marshal(map[string]string{"path": path})
+		return b
+	}
+	runArgs := func(cmd string) json.RawMessage {
+		b, _ := json.Marshal(map[string]string{"command": cmd})
+		return b
+	}
+	g := &writeGuard{}
+	g.check("read_file", readArgs(batch))
+	if reason, blocked := g.check("run_command", runArgs("rsync -a --read-batch="+batch+" "+dest)); !blocked {
+		t.Fatalf("single-operand read-batch to unread dest allowed: %q", reason)
+	}
+	if reason, blocked := g.check("run_command", runArgs("rsync -a --read-batch="+batch)); !blocked {
+		t.Fatalf("read-batch without destination allowed: %q", reason)
+	}
+	g.check("read_file", readArgs(dest))
+	if reason, blocked := g.check("run_command", runArgs("rsync -a --read-batch="+batch+" "+dest)); blocked {
+		t.Fatalf("licensed read-batch destination blocked: %q", reason)
+	}
+}
+
 func TestWriteGuardRsyncAbbreviationsFailClosed(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "src.txt")
