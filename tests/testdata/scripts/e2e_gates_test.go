@@ -521,7 +521,7 @@ func TestGateRecondigestExitCodes(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("good report exit = %d, want 0", code)
 	}
-	for _, want := range []string{"lrecon digest: " + hash, "lrecon kind: macho"} {
+	for _, want := range []string{"artifact digest: " + hash, "artifact kind: macho"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("good report missing %q:\n%s", want, out)
 		}
@@ -535,7 +535,7 @@ func TestGateRecondigestExitCodes(t *testing.T) {
 	if code == 0 {
 		t.Fatal("gate passed with no digest")
 	}
-	if strings.Contains(out, "lrecon digest:") {
+	if strings.Contains(out, "artifact digest:") {
 		t.Fatalf("digest line printed with no digest:\n%s", out)
 	}
 	if !strings.Contains(errOut, "no target.file_sha256") {
@@ -550,7 +550,7 @@ func TestGateRecondigestExitCodes(t *testing.T) {
 	if code == 0 {
 		t.Fatal("gate passed on metadata alone")
 	}
-	if strings.Contains(out, "lrecon digest:") {
+	if strings.Contains(out, "artifact digest:") {
 		t.Fatalf("digest line printed from reported metadata:\n%s", out)
 	}
 	if !strings.Contains(errOut, "no target.file_sha256") {

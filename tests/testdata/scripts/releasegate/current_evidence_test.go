@@ -51,7 +51,7 @@ func mirrorRepoRoot(t *testing.T, currentBody string) string {
 			t.Fatal(err)
 		}
 	}
-	for _, rel := range []string{"scripts/finalgate/main.go", "walsy-system1.digest.json", "scripts/finalgate/evidence/K12.txt", "scripts/finalgate/evidence/K15.txt", "scripts/finalgate/evidence/K16.txt"} {
+	for _, rel := range []string{"scripts/finalgate/main.go", "walsy-system1.digest.json", "scripts/finalgate/evidence/K12.txt", "scripts/finalgate/evidence/K15.txt", "scripts/finalgate/evidence/K16.txt", "scripts/relay56/TRANSCRIPT.txt", "scripts/verify.sh"} {
 		copyOne(rel)
 	}
 	names, err := filepath.Glob(filepath.Join(repo, "internal", "app", "*.go"))
@@ -88,7 +88,7 @@ func TestFreshFinalgateTranscriptSatisfiesReleaseGate(t *testing.T) {
 		t.Fatalf("finalgate run failed: %v; stderr: %s", err, stderr.String())
 	}
 	body := string(out)
-	for _, want := range []string{currentRunMarker, "app test functions: ", "lrecon digest: ", "CLAIMTEXT "} {
+	for _, want := range []string{currentRunMarker, "app test functions: ", "artifact digest: ", "CLAIMTEXT "} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("fresh finalgate output omits %q:\n%s", want, body)
 		}

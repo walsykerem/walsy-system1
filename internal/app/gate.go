@@ -244,6 +244,7 @@ type soDecision struct {
 	ResponseID    string       // "none" - no endpoint request-id exists. Never fabricated.
 	Trace         RankingTrace // separate decision record; never an audit/metric field
 	Reason        string       // typed failure reason (malformed_response / invalid_probabilities)
+	LocalGuard    bool         // empty pool or pinned-endpoint rejection: not SO health
 }
 
 type soQuestion struct {
@@ -487,7 +488,9 @@ func askSOQ(state string, q soQuestion) soDecision {
 	// Typed parser rejections are dropped answers, not SO health failures;
 	// transport errors and timeouts still open the breaker.
 	shapeOK := d.AnswerType == "noul" || d.Choice != "" || d.Reason == "so-degraded" || d.Reason == "invalid-response" || d.Reason == "invalid_probabilities"
-	routerRecord("systemone", shapeOK && !d.TimedOut, time.Since(start))
+	if !d.LocalGuard && d.Reason != "so-guard-endpoint" {
+		routerRecord("systemone", shapeOK && !d.TimedOut, time.Since(start))
+	}
 	return d
 }
 
@@ -565,7 +568,7 @@ func bakedEquivalentProvider(p provider) bool {
 // endpoint as the backstop. The pool only grows on the default endpoint: an
 // explicit override pins one platform and keeps stubbed tests hermetic.
 func soPool() []soCandidate {
-	if soEndpoint != soEndpointDefaultBase {
+	if !sameSOEndpoint(soEndpoint, soEndpointDefaultBase) {
 		// HF1: enforcing never posts to an endpoint that was only legal while the
 		// process ran advisory; the baked oracle and loopback stubs stay allowed.
 		if soMode() == soModeEnforcing && !isLoopbackBase(soEndpoint) {
@@ -647,9 +650,9 @@ func askSOQOnce(state string, q soQuestion) soDecision {
 	if len(cands) == 0 {
 		routerAudit("gate", "reason", "so-endpoint-rejected", "status", "denied")
 		if soMode() == soModeEnforcing {
-			return soDecision{Reason: "so-guard-endpoint"}
+			return soDecision{Reason: "so-guard-endpoint", LocalGuard: true}
 		}
-		return soDecision{}
+		return soDecision{LocalGuard: true}
 	}
 	deadline := soTimeout
 	if soMode() == soModeEnforcing {
@@ -779,7 +782,8 @@ func soAskCandidate(ctx context.Context, cand soCandidate, state string, q soQue
 	// F1: audit-only correlation. Only the request id is recorded;
 	// x-flide-server-time-ms never reaches disk, a decision or a log.
 	if id := resp.Header.Get("x-typesafe-request-id"); id != "" {
-		routerAudit("gate", "response_id", id)
+		sum := sha256.Sum256([]byte(id))
+		routerAudit("gate", "response_id", fmt.Sprintf("%x", sum[:16]))
 	}
 
 	// Strict SO boundary: <=1 MiB (matching the read cap), exactly one JSON

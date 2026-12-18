@@ -18,7 +18,7 @@ func TestCheckCurrentRejectsStalePin(t *testing.T) {
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := checkCurrent(path, claims, fp)
+	err := checkCurrent(path, claims, fp, t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), "current claim text hashes to "+fp) {
 		t.Fatalf("stale pin error = %v, want a clear current-fingerprint message", err)
 	}
@@ -32,7 +32,7 @@ func TestCheckCurrentRejectsOutOfRangeConfidence(t *testing.T) {
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := checkCurrent(path, claims, fp)
+	err := checkCurrent(path, claims, fp, t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), "out-of-range confidence 1.0001") {
 		t.Fatalf("out-of-range error = %v, want a clear confidence message", err)
 	}
@@ -40,7 +40,7 @@ func TestCheckCurrentRejectsOutOfRangeConfidence(t *testing.T) {
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkCurrent(path, claims, fp); err == nil || !strings.Contains(err.Error(), "below the 0.8 close threshold") {
+	if err := checkCurrent(path, claims, fp, t.TempDir()); err == nil || !strings.Contains(err.Error(), "below the 0.8 close threshold") {
 		t.Fatalf("low-confidence error = %v, want a threshold message", err)
 	}
 }

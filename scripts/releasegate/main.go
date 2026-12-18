@@ -161,13 +161,9 @@ func evidenceShape(root, rel, body string) error {
 	case currentFinalgateEvidence:
 		return finalgateShape(root, body)
 	case "scripts/finalgate/evidence/K12.txt":
-		// lrecon is opt-in: a default verify.sh run skips stage 5 and records a SKIP line instead of a digest.
-		if skipStage5.MatchString(body) {
-			return nil
-		}
-		// The digest line is what ties a lrecon transcript to the current binary.
+		// The digest line is what ties a verify transcript to the current binary.
 		if !recordedDigest.MatchString(body) {
-			return fmt.Errorf("evidence %s lacks a 64-hex lrecon digest line", rel)
+			return fmt.Errorf("evidence %s lacks a 64-hex artifact digest line", rel)
 		}
 		return nil
 	case "scripts/finalgate/evidence/K15.txt":
@@ -347,7 +343,7 @@ func testShape(rel, body, test string) error {
 
 // evidenceAnchors is what each cited file must contain to be that file's proof.
 var evidenceAnchors = map[string][]string{
-	currentFinalgateEvidence:             {"FINALGATE RUN CURRENT", "app test functions: ", "lrecon digest: ", "CLAIMTEXT ", "AGGREGATE ", "VERDICT COMPLETE"},
+	currentFinalgateEvidence:             {"FINALGATE RUN CURRENT", "app test functions: ", "artifact digest: ", "cited sha256: ", "CLAIMTEXT ", "AGGREGATE ", "VERDICT COMPLETE"},
 	"scripts/finalgate/evidence/K12.txt": {"app test functions:", "EXIT="},
 	"scripts/finalgate/evidence/K15.txt": {"--- PASS: TestEveryDecisionPointSteers"},
 	"scripts/finalgate/evidence/K16.txt": {"--- PASS: TestEveryDecisionPointLive"},
@@ -355,14 +351,14 @@ var evidenceAnchors = map[string][]string{
 
 var (
 	recordedTests        = regexp.MustCompile(`(?m)^app test functions: ([0-9]+)$`)
-	recordedDigest       = regexp.MustCompile(`(?m)^lrecon digest: ([0-9a-f]{64})$`)
-	skipStage5           = regexp.MustCompile(`(?m)^SKIP 5/10: `)
+	recordedDigest       = regexp.MustCompile(`(?m)^artifact digest: ([0-9a-f]{64})$`)
 	recordedClaim        = regexp.MustCompile(`(?m)^K([0-9]+)[ \t]+done[ \t]+([0-9]\.[0-9]{4})$`)
 	recordedClaimLine    = regexp.MustCompile(`^K[0-9]+[ \t]`)
 	recordedClaimText    = regexp.MustCompile(`^CLAIMTEXT ([0-9a-f]{64}) closed ([0-9]+)/([0-9]+)$`)
 	recordedVerdict      = regexp.MustCompile(`(?m)^VERDICT COMPLETE ([0-9]+)/([0-9]+)$`)
 	recordedAggregate    = regexp.MustCompile(`(?m)^AGGREGATE ([0-9]\.[0-9]{4}) mean over ([0-9]+) closed claims, min ([0-9]\.[0-9]{4}), open ([0-9]+)$`)
 	recordedEvidencePins = regexp.MustCompile(`(?m)^evidence pins: OK \(([0-9]+) claims, fingerprint ([0-9a-f]{64})\)$`)
+	recordedCited        = regexp.MustCompile(`(?m)^cited sha256: ([0-9a-f]{64})$`)
 	recordedOK           = regexp.MustCompile(`(?m)^ok\s+\S+\s+\S+$`)
 	recordedInputs       = regexp.MustCompile(`(?m)^inputs sha256: ([0-9a-f]{64})$`)
 )
@@ -404,9 +400,10 @@ func freshEvidence(root, rel, body string) error {
 		re     *regexp.Regexp
 	}{
 		{"app test functions:", recordedTests},
-		{"lrecon digest:", recordedDigest},
+		{"artifact digest:", recordedDigest},
 		{"evidence pins:", recordedEvidencePins},
 		{"inputs sha256:", recordedInputs},
+		{"cited sha256:", recordedCited},
 	} {
 		found := 0
 		for _, text := range strings.Split(body, "\n") {
@@ -455,6 +452,23 @@ func freshEvidence(root, rel, body string) error {
 			}
 		} else if want != m[1] {
 			return fmt.Errorf("evidence stale: %s digest %s, manifest %s", rel, m[1], want)
+		}
+	}
+	if rel == currentFinalgateEvidence {
+		m := recordedCited.FindStringSubmatch(body)
+		if m == nil {
+			return fmt.Errorf("evidence %s lacks cited sha256 line", rel)
+		}
+		claims, err := verifykit.ReadClaims(filepath.Join(root, filepath.FromSlash("scripts/finalgate/main.go")))
+		if err != nil {
+			return fmt.Errorf("evidence %s: cannot read claims: %w", rel, err)
+		}
+		want, err := verifykit.CitedDigest(root, claims)
+		if err != nil {
+			return fmt.Errorf("evidence %s: cannot hash cited files: %w", rel, err)
+		}
+		if m[1] != want {
+			return fmt.Errorf("evidence stale: %s cited sha256 %s, tree has %s", rel, m[1], want)
 		}
 	}
 	if rel == "scripts/finalgate/evidence/K12.txt" || rel == "scripts/finalgate/evidence/K15.txt" || rel == "scripts/finalgate/evidence/K16.txt" {

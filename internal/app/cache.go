@@ -62,16 +62,23 @@ func stripVolatile(v any) any {
 // removed. An empty container left only by removals reports its parent as
 // changed so the container itself can drop out of the canonical key.
 func stripVolatileChanged(v any) (any, bool) {
+	return stripVolatileChangedKeep(v, false)
+}
+
+// stripVolatileChangedKeep keeps volatile keys under arguments because tool
+// payload fields can be SO-visible even when their names resemble transport ids.
+func stripVolatileChangedKeep(v any, keepPayload bool) (any, bool) {
 	switch x := v.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(x))
 		changed := false
 		for k, val := range x {
-			if volatileKeys[normKey(k)] {
+			nk := normKey(k)
+			if !keepPayload && volatileKeys[nk] {
 				changed = true
 				continue
 			}
-			nv, ch := stripVolatileChanged(val)
+			nv, ch := stripVolatileChangedKeep(val, keepPayload || nk == "arguments")
 			if ch {
 				changed = true
 				if nv == nil {
@@ -88,7 +95,7 @@ func stripVolatileChanged(v any) (any, bool) {
 		out := make([]any, 0, len(x))
 		changed := false
 		for _, e := range x {
-			nv, ch := stripVolatileChanged(e)
+			nv, ch := stripVolatileChangedKeep(e, keepPayload)
 			if ch {
 				changed = true
 				if nv == nil {
@@ -203,6 +210,28 @@ func foldAlias(s string) string {
 // gateKey in decision_bridge.go additionally hashes request bytes and the
 // capability config. No map[string]any marshal.
 func canonicalState(s string) string {
+	return canonicalStateWith(s, stripVolatile)
+}
+
+func canonicalGateState(s string) string {
+	strip := func(v any) any {
+		out, _ := stripVolatileChangedKeep(v, false)
+		switch v.(type) {
+		case map[string]any:
+			if out == nil {
+				return map[string]any{}
+			}
+		case []any:
+			if out == nil {
+				return []any{}
+			}
+		}
+		return out
+	}
+	return canonicalStateWith(s, strip)
+}
+
+func canonicalStateWith(s string, strip func(any) any) string {
 	var v any
 	dec := json.NewDecoder(strings.NewReader(s))
 	dec.UseNumber()
@@ -214,7 +243,7 @@ func canonicalState(s string) string {
 		return "raw:" + encString(s)
 	}
 	var b strings.Builder
-	encodeCanon(stripVolatile(v), &b)
+	encodeCanon(strip(v), &b)
 	return "v1:" + b.String()
 }
 

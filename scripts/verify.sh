@@ -3,7 +3,13 @@ set -euo pipefail
 
 # The verdict line is printed by this script, not by the caller: the release
 # gate refuses a transcript whose EXIT line it cannot check.
-trap 'echo "EXIT=$?"' EXIT
+build_bin=""
+cleanup() {
+  status=$?
+  if [ -n "${build_bin:-}" ]; then rm -f "$build_bin"; fi
+  echo "EXIT=$status"
+}
+trap cleanup EXIT
 
 # Stage 4 counts grep output; a missing tool would turn that count into an
 # error that reads as "0 test functions" while the script carries on. find
@@ -36,7 +42,6 @@ echo "== 3/10 go build =="
 # sha256 is pinned by walsy-system1.digest.json and the K13 evidence.
 build_bin="$(mktemp "${TMPDIR:-/tmp}/walsy-system1-build.XXXXXX")"
 GOFLAGS='-tags=' CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$build_bin" ./cmd/walsy-system1
-rm -f "$build_bin"
 
 echo "== 4/10 go test -race =="
 # The race detector needs cgo; do not inherit an ambient CGO_ENABLED=0. Stage 3
@@ -53,56 +58,28 @@ esac
 echo "app test functions: $app_tests"
 echo "inputs sha256: $(go run ./scripts/releasegate -app-input-digest)"
 
-echo "== 5/10 lrecon digest =="
-# Opt-in: lrecon is a local walsyrea tool, so a fresh clone has no way to run it.
-if [ "${WALSY_VERIFY_LRECON:-0}" != "1" ]; then
-  skipped="$skipped 5"
-  echo "SKIP 5/10: set WALSY_VERIFY_LRECON=1 (needs walsyrea lrecon or LRECON) to check the artifact digest"
+echo "== 5/10 artifact digest =="
+# A predictable report path is not used here: the digest is computed directly
+# from the binary stage 3 just built, with standard tools, and compared to the
+# manifest. No external inspector or pinned tool hash is required.
+if command -v sha256sum >/dev/null 2>&1; then
+  got="$(sha256sum "$build_bin" | cut -d' ' -f1)"
 else
-  if [ -z "${LRECON:-}" ]; then
-    LRECON="$(command -v lrecon || true)"
-  fi
-  if [ -z "$LRECON" ]; then
-    echo "lrecon not found: install walsyrea lrecon or set LRECON" >&2
-    exit 1
-  fi
-  # Any lrecon binary could print a made-up digest, so require the caller to pin
-  # the exact tool it trusts.
-  if [ -z "${LRECON_SHA256:-}" ]; then
-    echo "LRECON_SHA256 must pin the lrecon binary (any lrecon can print a fake digest)" >&2
-    exit 1
-  fi
-  if command -v sha256sum >/dev/null 2>&1; then
-    lrecon_sum="$(sha256sum "$LRECON" | cut -d' ' -f1)"
-  else
-    lrecon_sum="$(shasum -a 256 "$LRECON" | cut -d' ' -f1)"
-  fi
-  if [ "$lrecon_sum" != "$LRECON_SHA256" ]; then
-    echo "lrecon binary sha256 $lrecon_sum != pinned LRECON_SHA256 $LRECON_SHA256" >&2
-    exit 1
-  fi
-  # A predictable path lets a planted symlink capture the write and race a
-  # crafted report past recondigest.
-  RECON="$(mktemp "${TMPDIR:-/tmp}/walsy_verify_lrecon.XXXXXX")"
-  # Digest the build stage 3 just made, not whatever sits at the repo root: a
-  # leftover artifact from an earlier build would pass for the wrong bytes.
-  lrecon_bin="$(mktemp "${TMPDIR:-/tmp}/walsy-system1-lrecon.XXXXXX")"
-  GOFLAGS='-tags=' CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$lrecon_bin" ./cmd/walsy-system1
-  "$LRECON" --json "$lrecon_bin" > "$RECON"
-  rm -f "$lrecon_bin"
-  report="$(go run ./scripts/recondigest "$RECON")"
-  rm -f "$RECON"
-  got="$(printf '%s\n' "$report" | sed -n 's/^lrecon digest: //p' | head -1)"
-  kind="$(printf '%s\n' "$report" | sed -n 's/^lrecon kind: //p' | head -1)"
-  want="$(go run ./scripts/recondigest --manifest walsy-system1.digest.json)"
-  if [ "$got" != "$want" ]; then
-    echo "lrecon digest $got != manifest $want" >&2
-    exit 1
-  fi
-  echo "lrecon digest: $got"
-  echo "lrecon kind: $kind"
-  echo "lrecon digest matches manifest"
+  got="$(shasum -a 256 "$build_bin" | cut -d' ' -f1)"
 fi
+want="$(go run ./scripts/recondigest --manifest walsy-system1.digest.json)"
+if [ -z "$want" ]; then
+  echo "manifest has no artifact digest" >&2
+  exit 1
+fi
+if [ "$got" != "$want" ]; then
+  echo "artifact digest $got != manifest $want" >&2
+  exit 1
+fi
+echo "artifact digest: $got"
+echo "artifact digest matches manifest"
+rm -f "$build_bin"
+build_bin=""
 
 echo "== 6/10 non-ascii scan =="
 scripts_go_files=()

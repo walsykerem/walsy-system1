@@ -365,6 +365,23 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 				writeHTTPJSONError(w, http.StatusServiceUnavailable, "decision unavailable (session pin)")
 				return
 			}
+			// E1: case-insensitive method, matching enforcingGate's lowercased
+			// decision path so an uppercase tools/call cannot skip promotion.
+			if strings.EqualFold(f.Method, "tools/call") && !promotionPreconditionsMet() {
+				routerAudit("gate", "reason", "promotion-missing", "status", "denied")
+				recordDenial("promotion-missing")
+				setMCPProtocolVersion(w, r)
+				mirrorSEP2243(w, r)
+				if f.ID == nil {
+					w.WriteHeader(http.StatusAccepted)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("X-Content-Type-Options", "nosniff")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(rpcError(f.ID, -32001, "blocked: promotion preconditions missing"))
+				return
+			}
 			if resp, blocked := d.enforcingGateScoped(guardKey, body, identity); blocked {
 				recordDenial("http-enforcing")
 				setMCPProtocolVersion(w, r)
@@ -379,24 +396,6 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 				w.Header().Set("X-Content-Type-Options", "nosniff")
 				w.WriteHeader(http.StatusOK)
 				_, _ = w.Write(resp)
-				return
-			}
-			// E1: case-insensitive method, matching enforcingGate's lowercased
-			// decision path so an uppercase tools/call cannot skip promotion.
-			if strings.EqualFold(f.Method, "tools/call") && !promotionPreconditionsMet() {
-				d.guard.resolveRead(guardKey, nil)
-				routerAudit("gate", "reason", "promotion-missing", "status", "denied")
-				recordDenial("promotion-missing")
-				setMCPProtocolVersion(w, r)
-				mirrorSEP2243(w, r)
-				if f.ID == nil {
-					w.WriteHeader(http.StatusAccepted)
-					return
-				}
-				w.Header().Set("Content-Type", "application/json")
-				w.Header().Set("X-Content-Type-Options", "nosniff")
-				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write(rpcError(f.ID, -32001, "blocked: promotion preconditions missing"))
 				return
 			}
 		}

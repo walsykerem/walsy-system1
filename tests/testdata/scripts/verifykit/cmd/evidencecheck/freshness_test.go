@@ -24,21 +24,57 @@ func TestGECurrentEvidencePin(t *testing.T) {
 	if fp != "0f387991271aa1e2b02e80ad672ee49a339e69ef7d7cc5c5155e4d20b4bd038a" {
 		t.Fatalf("claim fingerprint = %q", fp)
 	}
-	path := geWrite(t, "current.md", "CLAIMTEXT "+fp+" closed 1/1\nK1 done 0.9500\n")
-	if err := checkCurrent(path, claims, fp); err != nil {
+	root := t.TempDir()
+	cited, err := verifykit.CitedDigest(root, claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := geWrite(t, "current.md", "CLAIMTEXT "+fp+" closed 1/1\ncited sha256: "+cited+"\nK1 done 0.9500\n")
+	if err := checkCurrent(path, claims, fp, root); err != nil {
 		t.Fatalf("valid pin = %v", err)
 	}
 	stale := geWrite(t, "stale.md", "CLAIMTEXT "+strings.Repeat("0", 64)+" closed 1/1\nK1 done 0.9500\n")
-	if err := checkCurrent(stale, claims, fp); err == nil || !strings.Contains(err.Error(), "re-run finalgate and re-pin evidence") {
+	if err := checkCurrent(stale, claims, fp, root); err == nil || !strings.Contains(err.Error(), "re-run finalgate and re-pin evidence") {
 		t.Fatalf("stale pin = %v", err)
 	}
 	missing := geWrite(t, "missing.md", "CLAIMTEXT "+fp+" closed 1/1\n")
-	if err := checkCurrent(missing, claims, fp); err == nil || !strings.Contains(err.Error(), "no done score for K1") {
+	if err := checkCurrent(missing, claims, fp, root); err == nil || !strings.Contains(err.Error(), "no done score for K1") {
 		t.Fatalf("missing score = %v", err)
 	}
 	historical := geWrite(t, "historical.md", "HISTORICAL RECORD\nCLAIMTEXT "+fp+" closed 1/1\nK1 done 0.9500\n")
-	if err := checkCurrent(historical, claims, fp); err == nil || !strings.Contains(err.Error(), "must hold the current pin") {
+	if err := checkCurrent(historical, claims, fp, root); err == nil || !strings.Contains(err.Error(), "must hold the current pin") {
 		t.Fatalf("historical as current = %v", err)
+	}
+}
+
+func TestGECurrentEvidenceRejectsStaleCitedDigest(t *testing.T) {
+	root := t.TempDir()
+	citedFile := filepath.Join(root, "internal", "app", "app.go")
+	if err := os.MkdirAll(filepath.Dir(citedFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(citedFile, []byte("package app\n// one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	claims := []verifykit.Claim{{ID: "K1", Text: "reads internal/app/app.go"}}
+	fp := verifykit.FingerprintClaims(claims)
+	cited, err := verifykit.CitedDigest(root, claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := "CLAIMTEXT " + fp + " closed 1/1\ncited sha256: " + cited + "\nK1 done 0.9500\n"
+	path := filepath.Join(root, "FINALGATE-CURRENT.txt")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkCurrent(path, claims, fp, root); err != nil {
+		t.Fatalf("current cited digest = %v", err)
+	}
+	if err := os.WriteFile(citedFile, []byte("package app\n// two\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkCurrent(path, claims, fp, root); err == nil || !strings.Contains(err.Error(), "cited sha256") {
+		t.Fatalf("stale cited digest = %v, want cited sha256 mismatch", err)
 	}
 }
 
@@ -77,7 +113,7 @@ func TestFix14CurrentPinRejectsIndentedClaimText(t *testing.T) {
 	claims := []verifykit.Claim{{ID: "K1", Text: "alpha"}}
 	fp := verifykit.FingerprintClaims(claims)
 	path := geWrite(t, "indented.md", "CLAIMTEXT "+fp+" closed 1/1\nK1 done 0.9500\n # CLAIMTEXT "+strings.Repeat("0", 64)+" closed 1/1\n")
-	if err := checkCurrent(path, claims, fp); err == nil || !strings.Contains(err.Error(), "malformed CLAIMTEXT") {
+	if err := checkCurrent(path, claims, fp, t.TempDir()); err == nil || !strings.Contains(err.Error(), "malformed CLAIMTEXT") {
 		t.Fatalf("indented CLAIMTEXT = %v, want malformed CLAIMTEXT", err)
 	}
 }

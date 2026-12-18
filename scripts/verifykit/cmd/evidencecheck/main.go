@@ -20,6 +20,7 @@ var (
 	historyPin   = regexp.MustCompile(`(?m)^# CLAIMTEXT ([0-9a-f]{64})`)
 	doneLine     = regexp.MustCompile(`(?m)^K([0-9]+)[ \t]+done[ \t]+([0-9]+\.[0-9]+)$`)
 	doneLineLike = regexp.MustCompile(`^K[0-9]+[ \t]`)
+	citedLine    = regexp.MustCompile(`(?m)^cited sha256: ([0-9a-f]{64})$`)
 )
 
 func main() {
@@ -42,7 +43,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	dir := filepath.Join("scripts", "finalgate", "evidence")
-	if err := checkCurrent(filepath.Join(dir, "FINALGATE-CURRENT.txt"), claims, fp); err != nil {
+	if err := checkCurrent(filepath.Join(dir, "FINALGATE-CURRENT.txt"), claims, fp, "."); err != nil {
 		fmt.Fprintf(stderr, "STALE PIN: %v\n", err)
 		return 1
 	}
@@ -58,7 +59,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func checkCurrent(path string, claims []verifykit.Claim, fp string) error {
+func checkCurrent(path string, claims []verifykit.Claim, fp, root string) error {
 	body, err := os.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("%s unreadable: %w", path, err)
@@ -119,6 +120,17 @@ func checkCurrent(path string, claims []verifykit.Claim, fp string) error {
 	}
 	if malformedDone != nil {
 		return malformedDone
+	}
+	cited := citedLine.FindStringSubmatch(string(body))
+	if cited == nil {
+		return fmt.Errorf("%s has no cited sha256 line", path)
+	}
+	want, err := verifykit.CitedDigest(root, claims)
+	if err != nil {
+		return fmt.Errorf("%s: cannot hash cited files: %w", path, err)
+	}
+	if cited[1] != want {
+		return fmt.Errorf("%s records cited sha256 %s, current tree hashes to %s; re-run finalgate and re-pin evidence", path, cited[1], want)
 	}
 	return nil
 }

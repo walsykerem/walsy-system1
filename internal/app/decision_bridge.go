@@ -360,7 +360,7 @@ func gateKeyBytes(request []byte, cap capabilityConfig) [32]byte {
 	}
 	b, _ := json.Marshal(obj)
 	h := sha256.New()
-	_, _ = h.Write([]byte(canonicalState(string(b))))
+	_, _ = h.Write([]byte(canonicalGateState(string(b))))
 	// B4: bind the surviving question set into the namespace. Requires stays
 	// local-only (json:"-"); only its applicability-derived names are hashed.
 	for _, name := range activeQuestionNames(string(b)) {
@@ -675,6 +675,9 @@ func (d *decisionBridge) decideWithKey(request []byte, base *[32]byte, identitie
 	p := preflightFromState(state)
 	if reason := layer0SkipReason(state); reason != "" {
 		r := skipResult(reason)
+		if reason == "layer0-gate" && p.Ambiguous && soMode() != soModeEnforcing {
+			_ = askSO(state)
+		}
 		recordPreflight(p, r, d.preflight)
 		routerAudit("gate", "reason", reason)
 		// skip-audit is an allowlisted corpus token for a policy skip. A frame

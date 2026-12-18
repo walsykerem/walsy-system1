@@ -112,7 +112,7 @@ func TestGapScriptMain(t *testing.T) {
 	for _, want := range []string{
 		currentRunMarker,
 		fmt.Sprintf("app test functions: %d", n),
-		"lrecon digest: " + digest,
+		"artifact digest: " + digest,
 		"CLAIMTEXT " + claimTextFingerprint(claims),
 	} {
 		if !strings.Contains(out, want) {

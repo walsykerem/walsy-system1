@@ -767,7 +767,7 @@ func TestSimF2GateKeyBindingAndExpiry(t *testing.T) {
 
 	cap := soCapability()
 	base := []byte(`{"name":"read_file","arguments":{"path":"/tmp/sim-a"}}`)
-	variant := []byte(`{"name":"read_file","arguments":{"path":"/tmp/sim-a","timestamp":9,"sessionId":"s9","msgRef":"m1"}}`)
+	variant := []byte(`{"name":"read_file","arguments":{"path":"/tmp/sim-a"},"timestamp":9,"sessionId":"s9","msgRef":"m1"}`)
 	reordered := []byte(`{"arguments":{"path":"/tmp/sim-a"},"name":"read_file"}`)
 	semantic := []byte(`{"name":"write_file","arguments":{"path":"/tmp/sim-a"}}`)
 	if a, b := gateKey(base, cap), gateKey(variant, cap); a != b {

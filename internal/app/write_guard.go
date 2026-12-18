@@ -781,18 +781,22 @@ func argumentPathsRaw(args json.RawMessage) []string {
 // still writes when it carries a body. Path recording alone is not a write.
 func writePathsForTool(tool string, args json.RawMessage) ([]string, bool) {
 	paths := argumentPathsRaw(args)
-	if isWriteTool(tool) && !editorViewRead(tool, args) {
-		return paths, true
-	}
+	isWrite := isWriteTool(tool) && !editorViewRead(tool, args)
 	if isCommandTool(tool) {
 		writes, ok := shellWrites(tool, args)
 		if !ok {
 			return nil, true
 		}
+		if isWrite {
+			return append(paths, writes...), true
+		}
 		if len(writes) > 0 {
 			return writes, true
 		}
 		return nil, false
+	}
+	if isWrite {
+		return paths, true
 	}
 	if len(paths) > 0 && hasWriteBodyForTool(tool, args) {
 		return paths, true

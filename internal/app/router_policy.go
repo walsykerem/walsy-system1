@@ -105,7 +105,7 @@ func routerInitLocked() {
 	routerState.latencyRing = routerIntConfig("latency_ring_size", routerDefaultLatencyRing, 2, routerDefaultLatencyRing)
 	routerState.latencyThreshold = time.Duration(routerIntConfig("latency_threshold_ms", routerDefaultLatencyMS, 1, 10000)) * time.Millisecond
 	routerState.mirror = routerMirrorConfig()
-	var dropped []string
+	var rawDeny []string
 	for _, n := range strings.Split(routerConfigValue("deny"), ",") {
 		n = strings.TrimSpace(n)
 		if n == "" {
@@ -115,13 +115,12 @@ func routerInitLocked() {
 			routerState.deny[name] = true
 			continue
 		}
-		dropped = append(dropped, n)
+		// Keep unsafe deny names raw so routerAllow still matches them.
+		routerState.deny[n] = true
+		rawDeny = append(rawDeny, n)
 	}
-	if len(dropped) > 0 {
-		// An operator deny entry that cannot be normalized is dropped, so
-		// an unsafe tool name would be allowed. Say which names were ignored
-		// in one stderr line instead of failing open silently.
-		fmt.Fprintln(os.Stderr, "walsy-system1: router deny entries dropped (unsafe name): "+strings.Join(dropped, ","))
+	if len(rawDeny) > 0 {
+		fmt.Fprintln(os.Stderr, "walsy-system1: router deny entries kept raw (unsafe name): "+strings.Join(rawDeny, ","))
 	}
 }
 

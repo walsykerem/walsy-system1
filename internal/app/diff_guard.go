@@ -264,7 +264,7 @@ func diffSecretKind(line string) string {
 	}
 	// Every assignment on the line is judged: an env ref or placeholder in
 	// the first one must not hide a literal secret in a later one.
-	for _, m := range diffSecretAssign.FindAllStringSubmatch(line, -1) {
+	for _, m := range diffSecretAssign.FindAllStringSubmatch(foldKey(line), -1) {
 		val := m[3]
 		if val == "" {
 			val = m[4]

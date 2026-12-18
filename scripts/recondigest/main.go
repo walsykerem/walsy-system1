@@ -1,5 +1,5 @@
 // Command recondigest prints the digest and kind lines verify.sh needs from an
-// lrecon --json report, so the verification script runs no Python.
+// JSON digest report, so the verification script runs no Python.
 package main
 
 import (
@@ -18,7 +18,7 @@ func main() {
 }
 
 // run returns the process exit status. A report without a digest is an error,
-// never an empty "lrecon digest:" line.
+// never an empty "artifact digest:" line.
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 2 && args[0] == "--manifest" {
 		digest, err := verifykit.ManifestDigest(args[1])
@@ -53,7 +53,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	// target.file_sha256 is the hash lrecon computed over the whole file; a
+	// target.file_sha256 is the hash computed over the whole file; a
 	// top-level digest is only reported metadata and can be anything, so a
 	// report without the file hash has nothing to compare a manifest against.
 	digestRaw, ok := target["file_sha256"]
@@ -87,7 +87,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "recondigest: kind contains a line break")
 		return 1
 	}
-	fmt.Fprintln(stdout, "lrecon digest:", digest)
-	fmt.Fprintln(stdout, "lrecon kind:", kind)
+	fmt.Fprintln(stdout, "artifact digest:", digest)
+	fmt.Fprintln(stdout, "artifact kind:", kind)
 	return 0
 }

@@ -14,6 +14,11 @@ type preflightVerdict struct {
 }
 
 // preflight is a pure local rule tree over an already-built state envelope.
+func preflightAmbiguous(e stateEnvelope) bool {
+	return !e.NeedLabel || !e.NoScratch || !e.Safe || !e.Reversible ||
+		!e.Authority || !e.Calibrated || !e.OptIn || e.Phase == ""
+}
+
 func preflight(e stateEnvelope) preflightVerdict {
 	if !inScope(e) {
 		return preflightVerdict{Reason: "layer0-scope"}
@@ -28,11 +33,7 @@ func preflight(e stateEnvelope) preflightVerdict {
 	if ok && !it.Gate {
 		return preflightVerdict{Reason: "registry-local"}
 	}
-	// Decision-shaped work with no complete opt-in set is ambiguous; the real
-	// route still decides. This only labels the shadow record.
-	ambiguous := !e.NeedLabel || !e.NoScratch || !e.Safe || !e.Reversible ||
-		!e.Authority || !e.Calibrated || !e.OptIn || e.Phase == ""
-	return preflightVerdict{Reason: "so-pending", Ambiguous: ambiguous}
+	return preflightVerdict{Reason: "so-pending", Ambiguous: preflightAmbiguous(e)}
 }
 
 // preflightCalibration is an in-memory ring of shadow-vs-final reason pairs.

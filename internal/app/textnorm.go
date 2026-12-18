@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // validKey is the field shape check used by the sheet handler, where "" means
@@ -130,26 +131,66 @@ func stripInvisibles(s string) string {
 	return b.String()
 }
 
+func foldKeyRune(r rune) (rune, bool) {
+	if forbiddenRune(r) {
+		return 0, false
+	}
+	if r >= 0xFF01 && r <= 0xFF5E {
+		r -= 0xFEE0
+	} else if r == 0x3000 {
+		r = ' '
+	}
+	if a, ok := homoglyphs[r]; ok {
+		r = a
+	}
+	return r, true
+}
+
 // foldKey strips invisibles and folds fullwidth ASCII plus the homoglyph map so
 // credential key names compare as ASCII.
 func foldKey(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
 	for _, r := range s {
-		if forbiddenRune(r) {
-			continue
+		if fr, ok := foldKeyRune(r); ok {
+			b.WriteRune(fr)
 		}
-		if r >= 0xFF01 && r <= 0xFF5E {
-			r -= 0xFEE0
-		} else if r == 0x3000 {
-			r = ' '
-		}
-		if a, ok := homoglyphs[r]; ok {
-			r = a
-		}
-		b.WriteRune(r)
 	}
 	return b.String()
+}
+
+// redactSecretAssignments finds credentials on a folded copy so lookalike and
+// zero-width keys match, then replaces the exact original byte spans.
+func redactSecretAssignments(s string) string {
+	var folded strings.Builder
+	folded.Grow(len(s))
+	starts, ends := make([]int, 0, len(s)), make([]int, 0, len(s))
+	for i, r := range s {
+		fr, ok := foldKeyRune(r)
+		if !ok {
+			continue
+		}
+		start := folded.Len()
+		folded.WriteRune(fr)
+		for j := start; j < folded.Len(); j++ {
+			starts = append(starts, i)
+			ends = append(ends, i+utf8.RuneLen(r))
+		}
+	}
+	matches := diffSecretAssign.FindAllStringIndex(folded.String(), -1)
+	if len(matches) == 0 {
+		return s
+	}
+	var out strings.Builder
+	out.Grow(len(s))
+	last := 0
+	for _, m := range matches {
+		out.WriteString(s[last:starts[m[0]]])
+		out.WriteString(credentialWithheld)
+		last = ends[m[1]-1]
+	}
+	out.WriteString(s[last:])
+	return out.String()
 }
 
 // cleanUser removes server-sourced and secret keys at every depth. It runs
@@ -241,7 +282,7 @@ func scrubText(s string) string {
 	joined := strings.Join(out, " ")
 	// Redact every credential assignment independently; scrubUntrustedField
 	// relies on this for its second pass to be idempotent.
-	joined = diffSecretAssign.ReplaceAllString(joined, credentialWithheld)
+	joined = redactSecretAssignments(joined)
 	for _, re := range diffSecretPatterns {
 		joined = re.ReplaceAllString(joined, credentialWithheld)
 	}
@@ -251,7 +292,7 @@ func scrubText(s string) string {
 // scrubUntrustedField also removes quoted/JSON-shaped credential assignments
 // that scrubText's token pass cannot see, before trust-boundary text goes out.
 func scrubUntrustedField(s string) string {
-	s = diffSecretAssign.ReplaceAllString(scrubText(s), credentialWithheld)
+	s = redactSecretAssignments(scrubText(s))
 	for _, re := range diffSecretPatterns {
 		s = re.ReplaceAllString(s, credentialWithheld)
 	}

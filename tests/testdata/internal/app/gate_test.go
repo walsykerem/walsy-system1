@@ -246,14 +246,14 @@ func TestSOResponseIDAuditOnly(t *testing.T) {
 		t.Fatalf("choice=%q reason=%q", d.Choice, d.Reason)
 	}
 	ids := responseIDs()
-	if len(ids) != 1 || ids[0] != "req-f1-7f3a91" {
-		t.Fatalf("response_ids = %v, want [req-f1-7f3a91]", ids)
+	if len(ids) != 1 || ids[0] != "287de76bf218a0da17012bf794aee055" {
+		t.Fatalf("response_ids = %v, want hashed request id", ids)
 	}
 	data, err := os.ReadFile(auditPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, leak := range []string{state, "secret-f1-key", "confidence", "server_time", "x-flide-server-time-ms"} {
+	for _, leak := range []string{state, "secret-f1-key", "confidence", "server_time", "x-flide-server-time-ms", "req-f1-7f3a91"} {
 		if strings.Contains(string(data), leak) {
 			t.Fatalf("audit leaked %q", leak)
 		}

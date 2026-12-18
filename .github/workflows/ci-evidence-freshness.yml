@@ -46,7 +46,7 @@ jobs:
           grep -qF -- "$sha" "$k12" || { echo "cited digest missing from $k12"; exit 1; }
           # The evidence transcript must carry the same digest and the test
           # count of the tree it claims to describe.
-          recorded="$(sed -n 's/^lrecon digest: \([0-9a-f]*\)$/\1/p' "$k12" | head -1)"
+          recorded="$(sed -n 's/^artifact digest: \([0-9a-f]*\)$/\1/p' "$k12" | head -1)"
           [ "$recorded" = "$sha" ] || { echo "evidence digest $recorded != manifest digest $sha"; exit 1; }
           counted="$(sed -n 's/^app test functions: \([0-9]*\)$/\1/p' "$k12" | head -1)"
           live="$(grep -h '^func Test' internal/app/*_test.go | wc -l | tr -d ' ')"

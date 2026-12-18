@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -50,24 +51,64 @@ type LogTotals struct {
 // auditRow is one redacted line of the shared relay audit JSONL. Only
 // allowlisted metadata fields are decoded; keys and payloads never reach here.
 type auditRow struct {
-	TS       string `json:"ts"`
-	Event    string `json:"event"`
-	Method   string `json:"method"`
-	Mode     string `json:"mode"`
-	Status   string `json:"status"`
-	Count    string `json:"count"`
-	Phase    string `json:"phase"`
-	Tool     string `json:"tool"`
-	Reason   string `json:"reason,omitempty"`
-	Decision string `json:"decision,omitempty"`
-	Bucket   string `json:"bucket,omitempty"`
-	Allow    string `json:"allow,omitempty"`
-	Source   string `json:"source,omitempty"`
-	Label    string `json:"label,omitempty"`
-	Latency  string `json:"latency_ms,omitempty"`
-	Credits  string `json:"credits,omitempty"`
-	Provider string `json:"provider,omitempty"`
-	Outcome  string `json:"outcome,omitempty"`
+	TS         string `json:"ts"`
+	Event      string `json:"event"`
+	Method     string `json:"method"`
+	Mode       string `json:"mode"`
+	Status     string `json:"status"`
+	Count      string `json:"count"`
+	Phase      string `json:"phase"`
+	Tool       string `json:"tool"`
+	Reason     string `json:"reason,omitempty"`
+	Decision   string `json:"decision,omitempty"`
+	Bucket     string `json:"bucket,omitempty"`
+	Allow      string `json:"allow,omitempty"`
+	Source     string `json:"source,omitempty"`
+	Label      string `json:"label,omitempty"`
+	Latency    string `json:"latency_ms,omitempty"`
+	Credits    string `json:"credits,omitempty"`
+	Provider   string `json:"provider,omitempty"`
+	Outcome    string `json:"outcome,omitempty"`
+	Budget     string `json:"budget,omitempty"`
+	ID         string `json:"id,omitempty"`
+	Nonce      string `json:"nonce,omitempty"`
+	Prev       string `json:"prev,omitempty"`
+	Head       string `json:"head,omitempty"`
+	ResponseID string `json:"response_id,omitempty"`
+	Approver   string `json:"approver,omitempty"`
+	Hash       string `json:"hash,omitempty"`
+}
+
+var auditAllowedFields = map[string]bool{
+	"ts": true, "event": true, "method": true, "mode": true, "status": true,
+	"count": true, "phase": true, "tool": true, "reason": true, "decision": true,
+	"bucket": true, "allow": true, "source": true, "label": true,
+	"latency_ms": true, "credits": true, "provider": true, "outcome": true,
+	"budget": true, "id": true, "nonce": true, "prev": true, "head": true,
+	"response_id": true, "approver": true, "hash": true,
+}
+
+func auditSafeFields(line []byte) (map[string]string, bool) {
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(line, &raw) != nil {
+		return nil, false
+	}
+	out := make(map[string]string, len(auditAllowedFields))
+	for key, val := range raw {
+		if !auditAllowedFields[key] {
+			continue
+		}
+		var s string
+		if json.Unmarshal(val, &s) != nil {
+			continue
+		}
+		safe, ok := routerSafeField(s)
+		if !ok {
+			continue
+		}
+		out[key] = safe
+	}
+	return out, len(out) > 0
 }
 
 var (
@@ -249,26 +290,63 @@ func auditLogRows() ([]auditRow, error) {
 		return nil, fmt.Errorf("audit file rejected")
 	}
 	rows := make([]auditRow, 0)
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 4096), 1<<20)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
+	br := bufio.NewReaderSize(f, 64<<10)
+	for {
+		line, tooLong, err := readAuditLine(br, 1<<20)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		if tooLong {
+			continue
+		}
+		s := strings.TrimSpace(string(line))
+		if s == "" {
 			continue
 		}
 		var row auditRow
-		if json.Unmarshal([]byte(line), &row) != nil {
+		if json.Unmarshal([]byte(s), &row) != nil {
 			continue
 		}
 		rows = append(rows, row)
-	}
-	if err := sc.Err(); err != nil {
-		return nil, err
 	}
 	for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 {
 		rows[i], rows[j] = rows[j], rows[i]
 	}
 	return rows, nil
+}
+
+// readAuditLine bounds one JSONL row and drains the rest of an oversized line so
+// later valid rows stay readable.
+func readAuditLine(br *bufio.Reader, limit int) ([]byte, bool, error) {
+	var buf []byte
+	tooLong := false
+	for {
+		frag, err := br.ReadSlice('\n')
+		if !tooLong {
+			if len(buf)+len(frag) > limit {
+				tooLong = true
+				buf = nil
+			} else {
+				buf = append(buf, frag...)
+			}
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if errors.Is(err, io.EOF) {
+			if len(buf) == 0 && !tooLong {
+				return nil, false, io.EOF
+			}
+			return buf, tooLong, nil
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		return buf, tooLong, nil
+	}
 }
 
 // normalizeAuditTail makes hand-edited JSONL readable: a leading BOM, CRLF/CR

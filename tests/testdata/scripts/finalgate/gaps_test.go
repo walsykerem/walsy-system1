@@ -464,13 +464,13 @@ func TestFix14K12DigestRejectsIndentedMalformedLine(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "walsy-system1.digest.json"), []byte(`{"target":{"file_sha256":"`+live+`"}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	body := "app test functions: 0\nlrecon digest: " + live + "\n lrecon digest: stale\nPASS 9/10, skipped: 9\nEXIT=0\n"
+	body := "app test functions: 0\nartifact digest: " + live + "\n artifact digest: stale\nPASS 9/10, skipped: 9\nEXIT=0\n"
 	if err := os.WriteFile(filepath.Join(evdir, "K12.txt"), []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	claimText := "lrecon digest equal to walsy-system1.digest.json:1; cited scripts/finalgate/evidence/K12.txt"
+	claimText := "artifact digest equal to walsy-system1.digest.json:1; cited scripts/finalgate/evidence/K12.txt"
 	t.Chdir(dir)
-	if err := resolve(claim{"K12", claimText}); err == nil || !strings.Contains(err.Error(), "malformed lrecon digest") {
-		t.Fatalf("indented malformed digest = %v, want malformed lrecon digest", err)
+	if err := resolve(claim{"K12", claimText}); err == nil || !strings.Contains(err.Error(), "malformed artifact digest") {
+		t.Fatalf("indented malformed digest = %v, want malformed artifact digest", err)
 	}
 }

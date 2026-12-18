@@ -644,16 +644,18 @@ func toolsAudit(limit int, errorsOnly bool) (string, error) {
 		if line == "" {
 			continue
 		}
-		var rec struct {
-			Status string `json:"status"`
-		}
-		if json.Unmarshal([]byte(line), &rec) != nil {
+		fields, ok := auditSafeFields([]byte(line))
+		if !ok {
 			continue
 		}
-		if errorsOnly && !isAuditError(rec.Status) {
+		if errorsOnly && !isAuditError(fields["status"]) {
 			continue
 		}
-		found = append(found, json.RawMessage(line))
+		raw, err := json.Marshal(fields)
+		if err != nil {
+			continue
+		}
+		found = append(found, raw)
 	}
 	out, err := json.Marshal(map[string]any{"count": len(found), "events": found})
 	return string(out), err

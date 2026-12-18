@@ -9,7 +9,7 @@ import (
 )
 
 // Empty or malformed reports must exit non-zero and never print an empty
-// "lrecon digest:" line that verify.sh cannot catch.
+// "artifact digest:" line that verify.sh cannot catch.
 func TestRunFailsClosedOnBadDigest(t *testing.T) {
 	cases := []struct {
 		name, body string
@@ -27,7 +27,7 @@ func TestRunFailsClosedOnBadDigest(t *testing.T) {
 			if code := run([]string{p}, &out, &errOut); code == 0 {
 				t.Fatal("exit = 0, want non-zero")
 			}
-			if strings.Contains(out.String(), "lrecon digest:") {
+			if strings.Contains(out.String(), "artifact digest:") {
 				t.Fatalf("stdout = %q, want no digest line on failure", out.String())
 			}
 			if errOut.Len() == 0 {

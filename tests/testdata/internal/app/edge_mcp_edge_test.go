@@ -105,9 +105,9 @@ func TestEdgeMCPToolsAuditKeepsLineAtExactTailBoundary(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	first := `{"status":"ok","tag":"first"}` + "\n"
-	second := `{"status":"error_probe","tag":"second"}` + "\n"
-	thirdPrefix := `{"status":"ok","tag":"third","pad":"`
+	first := `{"status":"ok","reason":"first"}` + "\n"
+	second := `{"status":"error_probe","reason":"second"}` + "\n"
+	thirdPrefix := `{"status":"ok","reason":"third","api_key":"`
 	thirdSuffix := `"}`
 	padLen := maxHTTPFrame - len(second) - len(thirdPrefix) - len(thirdSuffix)
 	if padLen < 0 {
@@ -135,12 +135,12 @@ func TestEdgeMCPToolsAuditKeepsLineAtExactTailBoundary(t *testing.T) {
 	tags := 0
 	for _, raw := range got.Events {
 		var rec struct {
-			Tag string `json:"tag"`
+			Reason string `json:"reason"`
 		}
 		if err := json.Unmarshal([]byte(raw), &rec); err != nil {
 			t.Fatal(err)
 		}
-		if rec.Tag == "second" || rec.Tag == "third" {
+		if rec.Reason == "second" || rec.Reason == "third" {
 			tags++
 		}
 	}

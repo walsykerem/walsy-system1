@@ -1514,3 +1514,23 @@ func TestSOFlightCoalesces(t *testing.T) {
 		t.Fatalf("SO calls = %d, want 1 coalesced call", got)
 	}
 }
+
+func TestR11CacheKeyKeepsArgumentsVolatilePayload(t *testing.T) {
+	d, stub := cch_env(t, cch_answer(0.95))
+	mk := func(id int, client string) []byte {
+		return cch_frameRaw(id, `{"state":"classify the release risk","arguments":{"client":"`+client+`","session":"s-`+client+`"},`+cch_caps+`}`)
+	}
+	a, b := mk(1, "alpha"), mk(2, "beta")
+	if gateKeyBytes(a, soCapability()) == gateKeyBytes(b, soCapability()) {
+		t.Fatal("arguments payload difference collided in gate key")
+	}
+	cch_admitted(t, d.decideFrame(a), "A")
+	r := d.decideFrame(b)
+	if r.Reason == "cache-hit" {
+		t.Fatal("second arguments payload reused first request cache cell")
+	}
+	cch_admitted(t, r, "B")
+	if stub.count() != 2 {
+		t.Fatalf("SO POSTs = %d, want 2 for distinct arguments payloads", stub.count())
+	}
+}
