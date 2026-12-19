@@ -307,6 +307,39 @@ func TestUIEndpointResetRefusesCustomProvider(t *testing.T) {
 	}
 }
 
+// A custom provider named exactly like the Evren alias has no baked default;
+// reset must refuse instead of deleting it and its key.
+func TestUIEndpointResetCustomEvrenIsNotBaked(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	h := NewDashboardHandler()
+	postFormTest(t, h, "/ui/providers", addProviderForm("Evren", "https://evren.example/v1", "EVREN_KEY"))
+	postFormTest(t, h, "/ui/providers/keys", url.Values{"name": {"Evren"}, "action": {"add"}, "key": {"evren-key-1"}})
+
+	view, err := providerView()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, p := range view.Providers {
+		if p.Name == "Evren" {
+			found = true
+			if p.Baked || p.DefaultBase != "" || p.CanReset {
+				t.Fatalf("custom Evren view: Baked=%v DefaultBase=%q CanReset=%v", p.Baked, p.DefaultBase, p.CanReset)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("custom Evren missing from provider view")
+	}
+	loc := postFormTest(t, h, "/ui/providers/reset", url.Values{"name": {"Evren"}}).Header().Get("Location")
+	if !strings.Contains(loc, "NO+DEFAULT+ENDPOINT+TO+RESET") {
+		t.Fatalf("custom Evren reset: location = %q", loc)
+	}
+	if keys, _ := loadKeys("Evren"); len(keys) != 1 {
+		t.Fatalf("reset dropped stored keys: %d", len(keys))
+	}
+}
+
 // Only GET and POST are meaningful on the provider collection; PUT used to fall
 // through to the read path and answer 200.
 func TestAPIProvidersRejectsOtherMethods(t *testing.T) {

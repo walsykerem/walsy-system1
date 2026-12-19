@@ -78,6 +78,15 @@ func isBakedName(name string) bool {
 	return false
 }
 
+// bakedDefaultBase is the default only for a baked provider: the Evren alias
+// in bakedBase must not make a custom provider named Evren look resettable.
+func bakedDefaultBase(name string) string {
+	if !isBakedName(name) {
+		return ""
+	}
+	return bakedBase(name)
+}
+
 // providerView tolerates a missing state file, but a corrupt or rejected state
 // must surface in the API response instead of being hidden.
 func providerView() (providersResponse, error) {
@@ -107,7 +116,7 @@ func providerView() (providersResponse, error) {
 		out.Providers = append(out.Providers, dashboardProvider{
 			Name: p.Name, Base: p.Base, KeyEnv: p.KeyEnv, Baked: baked, Cost: p.Cost,
 			Models: list, KeySet: count > 0, KeyCount: count, KeySlots: slots,
-			DefaultBase: bakedBase(p.Name), CanReset: overrides[p.Name] && bakedBase(p.Name) != "",
+			DefaultBase: bakedDefaultBase(p.Name), CanReset: overrides[p.Name] && bakedDefaultBase(p.Name) != "",
 		})
 		if !baked {
 			out.CustomSlot = p.Name
@@ -304,7 +313,7 @@ func uiProviderEndpointReset(w http.ResponseWriter, r *http.Request) {
 		uiGo(w, r, target, "INVALID PROVIDER")
 		return
 	}
-	defaultBase := bakedBase(name)
+	defaultBase := bakedDefaultBase(name)
 	if defaultBase == "" {
 		// A custom slot has no default: resetting it used to delete the provider
 		// and leave its stored key behind on disk.
