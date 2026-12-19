@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -490,39 +491,25 @@ func freshEvidence(root, rel, body string) error {
 // appInputDigest binds the app test transcripts to the production and test
 // inputs in this checkout. Any source change invalidates them until rerun.
 func appInputDigest(root string) (string, error) {
-	dir := filepath.Join(root, "internal", "app")
-	paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
-	if err != nil {
-		return "", err
-	}
-	if len(paths) == 0 {
-		return "", errors.New("internal/app has no Go source files")
-	}
-	paths = append(paths, filepath.Join(dir, "decision_items.json"))
-	sort.Strings(paths)
 	type digestEntry struct {
 		label string
 		path  string
 	}
-	entries := make([]digestEntry, 0, len(paths)+5)
-	for _, path := range paths {
-		entries = append(entries, digestEntry{filepath.Base(path), path})
-	}
+	entries := make([]digestEntry, 0, 256)
 	_, gitErr := os.Stat(filepath.Join(root, ".git"))
 	realCheckout := gitErr == nil
 	extra := []struct {
 		rel      string
 		required bool
 	}{
-		{"internal/app/web/index.html", true},
-		{"internal/app/web/style.css", true},
 		{"version.go", true},
 		{"go.mod", true},
 		{"go.sum", false},
+		{"decision_items.json.sha256.sig", false},
 	}
 	for _, item := range extra {
 		path := filepath.Join(root, filepath.FromSlash(item.rel))
-		if _, err := os.ReadFile(path); err != nil {
+		if _, err := os.Stat(path); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				if realCheckout && item.required {
 					return "", fmt.Errorf("missing core input %s", item.rel)
@@ -533,6 +520,54 @@ func appInputDigest(root string) (string, error) {
 		}
 		entries = append(entries, digestEntry{item.rel, path})
 	}
+	for _, rel := range []string{"internal/app/web/index.html", "internal/app/web/style.css", "internal/app/decision_items.json"} {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); err != nil {
+			if errors.Is(err, os.ErrNotExist) && !realCheckout {
+				continue
+			}
+			return "", fmt.Errorf("missing core input %s", rel)
+		}
+	}
+	var appFiles int
+	for _, relRoot := range []string{"internal", "cmd", "scripts", "tests/testdata"} {
+		dir := filepath.Join(root, filepath.FromSlash(relRoot))
+		if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return "", err
+		}
+		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			rel, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			relSlash := filepath.ToSlash(rel)
+			if d.IsDir() {
+				if relSlash == "scripts/finalgate/evidence" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if strings.HasPrefix(relSlash, "internal/app/") && strings.HasSuffix(relSlash, ".go") {
+				appFiles++
+			}
+			entries = append(entries, digestEntry{relSlash, path})
+			return nil
+		})
+		if err != nil {
+			return "", err
+		}
+	}
+	if appFiles == 0 {
+		return "", errors.New("internal/app has no Go source files")
+	}
+	// Production and test inputs that can change verify.sh or app test results
+	// all bind the transcripts: app code, cmd, script packages, test mirrors and
+	// module pins. Evidence outputs are excluded to avoid a self-referential hash.
+	sort.Slice(entries, func(i, j int) bool { return entries[i].label < entries[j].label })
 	h := sha256.New()
 	for _, entry := range entries {
 		raw, err := os.ReadFile(entry.path)
@@ -586,22 +621,29 @@ func changelogHasHeading(changelog, version string) bool {
 	if version == "" {
 		return false
 	}
-	fence := ""
+	var fenceChar byte
+	fenceLen := 0
 	for _, line := range strings.Split(changelog, "\n") {
 		t := strings.TrimSpace(line)
-		if fence != "" {
-			if strings.HasPrefix(t, fence) {
-				fence = ""
+		if fenceLen > 0 {
+			n := 0
+			for n < len(t) && t[n] == fenceChar {
+				n++
+			}
+			if n >= fenceLen && strings.TrimSpace(t[n:]) == "" {
+				fenceLen = 0
 			}
 			continue
 		}
-		if strings.HasPrefix(t, "```") {
-			fence = "```"
-			continue
-		}
-		if strings.HasPrefix(t, "~~~") {
-			fence = "~~~"
-			continue
+		if len(t) > 0 && (t[0] == '`' || t[0] == '~') {
+			n := 0
+			for n < len(t) && t[n] == t[0] {
+				n++
+			}
+			if n >= 3 {
+				fenceChar, fenceLen = t[0], n
+				continue
+			}
 		}
 		if !strings.HasPrefix(line, "#") {
 			continue

@@ -12,6 +12,26 @@ import (
 
 // An empty or whitespace-only release.tag makes strings.Contains(changelog, "")
 // always true, so the gate could print PASS for no version at all.
+func TestChangelogHeadingIgnoresFencedBlocks(t *testing.T) {
+	tick := "`"
+	for _, tc := range []struct {
+		name, changelog string
+		want            bool
+	}{
+		{"four backticks hide triple fence", "# Changelog\n````\n```\n# 0.1.0\n```\n````\n", false},
+		{"tilde fence hides heading", "# Changelog\n~~~\n# 0.1.0\n~~~\n", false},
+		{"closed fence then real heading", "# Changelog\n```\ncode\n```\n# 0.1.0\n", true},
+		{"shorter fence does not close", "# Changelog\n````\ncode\n```\n# 0.1.0\n````\n", false},
+		{"prose mention ignored", "# Changelog\n0.1.0\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := changelogHasHeading(strings.ReplaceAll(tc.changelog, "`", tick), "0.1.0"); got != tc.want {
+				t.Fatalf("changelogHasHeading = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestRunRejectsEmptyReleaseTag(t *testing.T) {
 	for _, tag := range []string{"", "\n", "  \n\t\n"} {
 		root := t.TempDir()

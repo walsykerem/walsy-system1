@@ -51,6 +51,49 @@ func TestAppInputDigestBindsWebAndModuleInputs(t *testing.T) {
 	}
 }
 
+func TestAppInputDigestBindsCommandScriptAndTestLayout(t *testing.T) {
+	root := t.TempDir()
+	writeEvidence(t, root)
+	prev, err := appInputDigest(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, rel := range []string{
+		"cmd/walsy-system1/main.go",
+		"scripts/verify.sh",
+		"tests/testdata/scripts/verify_fixture_test.go",
+	} {
+		path := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("package fixture\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		next, err := appInputDigest(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if next == prev {
+			t.Fatalf("adding %s did not change app input digest", rel)
+		}
+		prev = next
+		if i == 0 {
+			if err := os.WriteFile(path, []byte("package fixture // edited\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			edited, err := appInputDigest(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if edited == prev {
+				t.Fatal("editing cmd/walsy-system1/main.go did not change app input digest")
+			}
+			prev = edited
+		}
+	}
+}
+
 func TestAppInputDigestRejectsMissingCoreInCheckout(t *testing.T) {
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o700); err != nil {
