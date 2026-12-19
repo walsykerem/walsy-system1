@@ -36,7 +36,11 @@ var diffEnvRef = regexp.MustCompile(`^\$(?:\{[^}]*\}|[A-Z_][A-Z0-9_]*)$`)
 // as are find -delete, git clean -f and git push --force; redirect-to-empty is
 // not. Upgrade when a client ships tools/list schemas that name a shell, so the
 // scan can be wider.
-var destructiveCommand = regexp.MustCompile(`(?i)(^|[\s;&|("'\x60])(?:\S*/)?(rm\s+[^|;&\n]*(?:-[firvdR]*[rfR][firvdR]*\b|--(?:r|f)[a-z-]*)|\bmkfs(\.[a-z0-9]+)?\b|dd\s+[^|;]*\bof=|shred\b|truncate\s+[^|;&\n]*(?:(?:-s\s*|--size[=\s]*)\+?0+[kmgtpezyrqKMGTPEZYRQ]?(?:[iI]?[bB])?\b|(?:-r\s*|--reference[=\s]*)(?:\S*/)?(?:null|zero)\b)|\bfind\s+[^|;&\n]*\s-delete\b|\bgit\s+(?:(?:-[Cc]|--git-dir|--work-tree)(?:=|\s+)\S+\s+)?clean\s+(?:[^|;&\n]*\s)?(?:-[a-zA-Z]*f|--force\b)|\bgit\s+(?:(?:-[Cc]|--git-dir|--work-tree)(?:=|\s+)\S+\s+)?reset\s+[^|;&\n]*--hard\b|\bgit\s+(?:(?:-[Cc]|--git-dir|--work-tree)(?:=|\s+)\S+\s+)?stash\s+(?:[^|;&\n]*\s)?(?:clear|drop)\b|\bgit\s+(?:(?:-[Cc]|--git-dir|--work-tree)(?:=|\s+)\S+\s+)?push\s+[^|;&\n]*(?:--force(?:-with-lease)?\b|(?:[^|;&\n]*\s)?-[a-zA-Z]*f\b|(?:[^|;&\n]*\s)?\+[A-Za-z0-9._/@^{}-]+(?::[A-Za-z0-9._/@^{}-]+)?))`)
+var destructiveCommand = regexp.MustCompile(`(?i)(^|[\s\x0b;&|("'\x60])(?:\S*/)?(rm[\s\x0b]+[^|;&\n]*(?:-[A-Za-z]*[rfR][A-Za-z]*\b|--(?:r|f)[a-z-]*)|\bmkfs(\.[a-z0-9]+)?\b|dd[\s\x0b]+[^|;]*\bof=|shred\b|truncate[\s\x0b]+[^|;&\n]*(?:(?:-[a-z]*s[\s\x0b]*|--s[a-z]*[=\s\x0b]*)[+\-<>/%\s\x0b]*(?:0+(?:[bBoO]0+)?(?:[kmgtpezyrqbBKMGTPEZYRQB][A-Za-z0-9]*)?|0+[xX]0+(?:[kmgtpzyrqKMGTPZYRQ][A-Za-z0-9]*)?)(?:$|[^A-Za-z0-9])|(?:-[a-z]*r[\s\x0b]*|--r[a-z]*[=\s\x0b]*)(?:\S*/)?(?:null|zero)\b)|\bfind[\s\x0b]+[^|;&\n]*[\s\x0b]-delete\b|\bgit[\s\x0b]+(?:(?:-[Cc]|--git-dir|--work-tree)(?:=|[\s\x0b]+)\S+[\s\x0b]+)?clean[\s\x0b]+(?:[^|;&\n]*[\s\x0b])?(?:-[a-zA-Z]*f|--force\b)|\bgit[\s\x0b]+(?:(?:-[Cc]|--git-dir|--work-tree)(?:=|[\s\x0b]+)\S+[\s\x0b]+)?reset[\s\x0b]+[^|;&\n]*--hard\b|\bgit[\s\x0b]+(?:(?:-[Cc]|--git-dir|--work-tree)(?:=|[\s\x0b]+)\S+[\s\x0b]+)?stash[\s\x0b]+(?:[^|;&\n]*[\s\x0b])?(?:clear|drop)\b|\bgit[\s\x0b]+(?:(?:-[Cc]|--git-dir|--work-tree)(?:=|[\s\x0b]+)\S+[\s\x0b]+)?push[\s\x0b]+[^|;&\n]*(?:--force(?:-with-lease)?\b|(?:[^|;&\n]*[\s\x0b])?-[a-zA-Z]*f\b|(?:[^|;&\n]*[\s\x0b])?\+[A-Za-z0-9._/@^{}-]+(?::[A-Za-z0-9._/@^{}-]+)?))`)
+
+// bareRmCommand catches plain rm at command position, where the rm arm above
+// only covers explicit recursive or force spellings.
+// Its shell-word walker lives at the end of this file.
 
 // diffSecurityCheck is the write gate's security precheck: it scans only the
 // lines the write ADDS, so a file that already carries a secret does not block
@@ -241,11 +245,128 @@ func flattenArgStrings(v any) string {
 // mentions "rm" is not refused.
 func argsDestructiveCheck(tool string, args json.RawMessage) diffVerdict {
 	raw := argText(args)
-	folded := strings.NewReplacer("\\\r\n", "", "\\\n", "", "\"", "", "'", "", "\\", "", ":", " ").Replace(raw)
-	if isCommandTool(tool) && (destructiveCommand.MatchString(raw) || destructiveCommand.MatchString(folded)) {
+	folded := strings.NewReplacer("\\\r\n", "", "\\\n", "", "\"", "", "'", "", "\\", "", ":", " ").Replace(foldAnsiCQuotes(raw))
+	if isCommandTool(tool) && (destructiveCommand.MatchString(raw) || destructiveCommand.MatchString(folded) ||
+		bareRmCommand(raw) || bareRmCommand(folded)) {
 		return diffVerdict{Refuse: true, Code: "diff-dangerous-command", Steer: diffSteer("diff-dangerous-command", "")}
 	}
 	return diffVerdict{}
+}
+
+// foldAnsiCQuotes decodes bash $'...' escapes so a quoted size such as
+// $'\x30' cannot hide a zero from the destructive-command scan.
+func foldAnsiCQuotes(s string) string {
+	if !strings.Contains(s, "$'") && !strings.Contains(s, "$\"") {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		if s[i] == '$' && i+1 < len(s) && s[i+1] == '"' {
+			b.WriteByte('"')
+			i += 2
+			continue
+		}
+		if s[i] != '$' || i+1 >= len(s) || s[i+1] != '\'' {
+			b.WriteByte(s[i])
+			i++
+			continue
+		}
+		i += 2
+		for i < len(s) && s[i] != '\'' {
+			if s[i] != '\\' || i+1 >= len(s) {
+				b.WriteByte(s[i])
+				i++
+				continue
+			}
+			i++
+			esc := s[i]
+			i++
+			switch esc {
+			case 'a':
+				b.WriteByte('\a')
+			case 'b':
+				b.WriteByte('\b')
+			case 'e', 'E':
+				b.WriteByte(0x1b)
+			case 'f':
+				b.WriteByte('\f')
+			case 'n':
+				b.WriteByte('\n')
+			case 'r':
+				b.WriteByte('\r')
+			case 't':
+				b.WriteByte('\t')
+			case 'v':
+				b.WriteByte('\v')
+			case '\\', '\'', '"', '?':
+				b.WriteByte(esc)
+			case 'c':
+				if i < len(s) {
+					ch := s[i]
+					i++
+					if ch == '?' {
+						b.WriteByte(0x7f)
+					} else {
+						b.WriteByte(ch & 0x1f)
+					}
+				} else {
+					b.WriteByte('c')
+				}
+			case 'x', 'u', 'U':
+				n := 2
+				if esc == 'u' {
+					n = 4
+				} else if esc == 'U' {
+					n = 8
+				}
+				v, k := uint64(0), 0
+				for k < n && i < len(s) {
+					d := ansiHex(s[i])
+					if d < 0 {
+						break
+					}
+					v = v*16 + uint64(d)
+					i++
+					k++
+				}
+				if k == 0 {
+					b.WriteByte(esc)
+				} else if esc == 'x' || v <= 0x7f {
+					b.WriteByte(byte(v))
+				} else {
+					b.WriteRune(rune(v))
+				}
+			default:
+				if esc >= '0' && esc <= '7' {
+					v, k := int(esc-'0'), 1
+					for k < 3 && i < len(s) && s[i] >= '0' && s[i] <= '7' {
+						v = v*8 + int(s[i]-'0')
+						i++
+						k++
+					}
+					b.WriteByte(byte(v))
+				} else {
+					b.WriteByte(esc)
+				}
+			}
+		}
+		if i < len(s) {
+			i++
+		}
+	}
+	return b.String()
+}
+
+func ansiHex(c byte) int {
+	switch {
+	case c >= '0' && c <= '9':
+		return int(c - '0')
+	case c >= 'a' && c <= 'f':
+		return int(c-'a') + 10
+	case c >= 'A' && c <= 'F':
+		return int(c-'A') + 10
+	}
+	return -1
 }
 
 // argsGuardCheck is the argument-level precheck for a call that carries no file
@@ -362,3 +483,83 @@ func diffSteer(code, detail string) string {
 	}
 	return ""
 }
+
+func bareRmCommand(cmd string) bool {
+	words := shellWords(cmd)
+	for i := 0; i < len(words); i++ {
+		if !words[i].sep || words[i].text == "" {
+			continue
+		}
+		if words[i].text == "case" && words[i].sep {
+			j := i + 1
+			for j < len(words) && words[j].text != "in" {
+				j++
+			}
+			j++
+			for j < len(words) && !words[j].sep {
+				j++
+			}
+			i = j - 1
+			continue
+		}
+		if shellControlKeywords.has(words[i].text) {
+			if i+1 < len(words) {
+				words[i+1].sep = true
+			}
+			continue
+		}
+		name, at, _, ok := commandName(words, i)
+		if !ok {
+			return true
+		}
+		if strings.EqualFold(name, "rm") {
+			return true
+		}
+		if name == "xargs" && xargsRunsRm(words, at) {
+			return true
+		}
+	}
+	return false
+}
+
+// xargsRunsRm sees through the option values xargs takes before its command.
+func xargsRunsRm(words []shellWord, at int) bool {
+	for at < len(words) && !words[at].sep {
+		t := words[at].text
+		at++
+		if t == "" {
+			continue
+		}
+		if t == "--" {
+			break
+		}
+		if !strings.HasPrefix(t, "-") || t == "-" {
+			break
+		}
+		if strings.HasPrefix(t, "--") {
+			if !strings.Contains(t, "=") && xargsLongValueOpts.has(t) {
+				at++
+			}
+			continue
+		}
+		for k := 1; k < len(t); k++ {
+			if strings.ContainsRune("ILnPsEad", rune(t[k])) {
+				if k == len(t)-1 {
+					at++
+				}
+				break
+			}
+		}
+	}
+	if at >= len(words) {
+		return false
+	}
+	name, _, _, ok := commandName(words, at)
+	if !ok {
+		return true
+	}
+	return strings.EqualFold(name, "rm")
+}
+
+var xargsLongValueOpts = stringKeySet("--arg-file", "--delimiter", "--eof", "--replace",
+	"--max-lines", "--max-args", "--max-procs", "--max-chars")

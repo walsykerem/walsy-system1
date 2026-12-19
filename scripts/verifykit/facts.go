@@ -1,6 +1,7 @@
 package verifykit
 
 import (
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
@@ -8,13 +9,71 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"walsy-system1/internal/app"
 )
 
 var (
-	factHex64 = regexp.MustCompile(`[0-9a-fA-F]{64,}`)
-	factTests = regexp.MustCompile(`app test functions: ([0-9]+)`)
-	factASCII = regexp.MustCompile(`ascii clean: ([0-9]+) files`)
+	factHex64        = regexp.MustCompile(`[0-9a-fA-F]{64,}`)
+	factTests        = regexp.MustCompile(`app test functions: ([0-9]+)`)
+	factASCII        = regexp.MustCompile(`ascii clean: ([0-9]+) files`)
+	docManifestFacts = regexp.MustCompile(`size ([0-9]+)|pclntab:([0-9]+)`)
 )
+
+// ValidateVerifyDocManifest ties the artifact size and pclntab count recorded
+// in docs/VERIFY.md to walsy-system1.digest.json so stale prose fails the gate.
+func ValidateVerifyDocManifest(root string) error {
+	raw, err := os.ReadFile(filepath.Join(root, "walsy-system1.digest.json"))
+	if err != nil {
+		return fmt.Errorf("verify doc manifest: %w", err)
+	}
+	fields, err := app.StrictSOObject(raw, nil)
+	if err != nil {
+		return fmt.Errorf("verify doc manifest: %w", err)
+	}
+	targetRaw, ok := fields["target"]
+	if !ok {
+		return fmt.Errorf("verify doc manifest: missing target")
+	}
+	target, err := app.StrictSOObject(targetRaw, nil)
+	if err != nil {
+		return fmt.Errorf("verify doc manifest: %w", err)
+	}
+	var size int
+	if err := json.Unmarshal(target["size"], &size); err != nil || size <= 0 {
+		return fmt.Errorf("verify doc manifest: missing target.size")
+	}
+	var names string
+	if err := json.Unmarshal(fields["names"], &names); err != nil {
+		return fmt.Errorf("verify doc manifest: missing names")
+	}
+	pcln := regexp.MustCompile(`pclntab:([0-9]+)`).FindStringSubmatch(names)
+	if pcln == nil {
+		return fmt.Errorf("verify doc manifest: names lacks pclntab count")
+	}
+	doc, err := os.ReadFile(filepath.Join(root, "docs", "VERIFY.md"))
+	if err != nil {
+		return fmt.Errorf("verify doc manifest: %w", err)
+	}
+	sizes, pclns := 0, 0
+	for _, m := range docManifestFacts.FindAllStringSubmatch(string(doc), -1) {
+		if m[1] != "" {
+			sizes++
+			if m[1] != strconv.Itoa(size) {
+				return fmt.Errorf("docs/VERIFY.md records size %s, manifest has %d", m[1], size)
+			}
+		} else {
+			pclns++
+			if m[2] != pcln[1] {
+				return fmt.Errorf("docs/VERIFY.md records pclntab:%s, manifest has pclntab:%s", m[2], pcln[1])
+			}
+		}
+	}
+	if sizes == 0 || pclns == 0 {
+		return fmt.Errorf("docs/VERIFY.md records size=%d pclntab=%d facts, both must be present", sizes, pclns)
+	}
+	return nil
+}
 
 // ValidateClaimFacts keeps quoted mechanical facts in finalgate claims tied to
 // the current checkout, so re-pinning prose cannot bless stale counts/digests.
@@ -33,6 +92,9 @@ func ValidateClaimFacts(root string, claims []Claim) error {
 	liveASCII, err := countASCIIFiles(root)
 	if err != nil {
 		return fmt.Errorf("claim facts: count ascii files: %w", err)
+	}
+	if err := ValidateVerifyDocManifest(root); err != nil {
+		return fmt.Errorf("claim facts: %w", err)
 	}
 	for _, c := range claims {
 		for _, h := range factHex64.FindAllString(c.Text, -1) {

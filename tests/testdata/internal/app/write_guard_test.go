@@ -1034,6 +1034,32 @@ func TestWriteGuardCommandArrayBodies(t *testing.T) {
 	}
 }
 
+func TestWriteGuardArrayExpansionFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "array-expand.txt")
+	readArgs, err := json.Marshal(map[string]string{"path": target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range [][]string{
+		{"truncate", "-s", "${IFS}0", target},
+		{"truncate", "-s", "$((0))", target},
+		{"truncate", "-s", "$[0]", target},
+		{"truncate", "-s", "`printf 0`", target},
+		{"truncate", "-s", "$'\\cI0'", target},
+	} {
+		args, err := json.Marshal(map[string]any{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		g := &writeGuard{}
+		g.check("read_file", json.RawMessage(readArgs))
+		if _, blocked := g.check("run_command", json.RawMessage(args)); !blocked {
+			t.Fatalf("array expansion write was not blocked: %v", cmd)
+		}
+	}
+}
+
 // cp/mv/install -t names the destination. Copy sources stay reads; the
 // explicit destination is the path that must have been read first.
 func TestWriteGuardTargetDirectoryOption(t *testing.T) {
@@ -2896,5 +2922,21 @@ func TestWriteGuardUnknownCommandPayloadFailsClosed(t *testing.T) {
 	}
 	if targets, ok := shellWrites("run_commands", json.RawMessage(`{"command":"echo hi"}`)); !ok || len(targets) != 0 {
 		t.Fatalf("known command body rejected: targets=%v ok=%v", targets, ok)
+	}
+	dir := t.TempDir()
+	target := filepath.Join(dir, "injected.txt")
+	for _, cmd := range [][]string{
+		{"echo", "ok\nprintf PWNED > " + target},
+		{"echo", "ok", ";", "printf PWNED > " + target},
+		{"echo", "ok\nif true; then rm " + target + "; fi"},
+		{"echo", "ok\rprintf PWNED > " + target},
+	} {
+		raw, err := json.Marshal(map[string]any{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if targets, ok := shellWrites("run_commands", raw); ok || targets != nil {
+			t.Fatalf("array control injection accepted: cmd=%v targets=%v ok=%v", cmd, targets, ok)
+		}
 	}
 }

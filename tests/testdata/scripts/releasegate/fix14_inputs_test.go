@@ -62,6 +62,7 @@ func TestAppInputDigestBindsCommandScriptAndTestLayout(t *testing.T) {
 		"cmd/walsy-system1/main.go",
 		"scripts/verify.sh",
 		"tests/testdata/scripts/verify_fixture_test.go",
+		"scripts/relay56/TRANSCRIPT.txt",
 	} {
 		path := filepath.Join(root, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {

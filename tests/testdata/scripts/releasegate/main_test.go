@@ -109,8 +109,14 @@ func writeEvidence(t *testing.T, root string) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	manifest := `{"target":{"file_sha256":"` + fixtureDigest + `"}}`
+	manifest := `{"target":{"file_sha256":"` + fixtureDigest + `","size":123},"names":"pclntab:7"}`
 	if err := os.WriteFile(filepath.Join(root, "walsy-system1.digest.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "docs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "docs", "VERIFY.md"), []byte("size 123 `pclntab:7`\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "walsy-system1"), fixtureBinary, 0o600); err != nil {
@@ -169,7 +175,7 @@ func writeEvidence(t *testing.T, root string) {
 			transcript.String() + "AGGREGATE 0.9000 mean over 24 closed claims, min 0.9000, open 0\nVERDICT COMPLETE 24/24\n",
 		"== 1/10 gofmt ==\napp test functions: 0\nartifact digest: " + fixtureDigest + "\ninputs sha256: " + inputs + "\nPASS 10/10\nEXIT=0\n",
 		"=== RUN   TestEveryDecisionPointSteers\n--- PASS: TestEveryDecisionPointSteers (0.12s)\nPASS\nok  \twalsy-system1\t0.513s\ninputs sha256: " + inputs + "\n",
-		"=== RUN   TestEveryDecisionPointLive\n--- PASS: TestEveryDecisionPointLive (10.02s)\nPASS\nok  \twalsy-system1\t10.430s\ninputs sha256: " + inputs + "\n",
+		"=== RUN   TestEveryDecisionPointLive\n--- PASS: TestEveryDecisionPointLive (10.02s)\nPASS\nok  \twalsy-system1\t10.430s\ninputs sha256: " + historicalK16Inputs + "\n",
 	}
 	for i, rel := range evidenceFiles {
 		body := bodies[i]
@@ -302,6 +308,19 @@ func TestAppEvidenceFreshnessBindsInputs(t *testing.T) {
 	if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "evidence stale") {
 		t.Fatalf("checkEvidence(stale K16 app inputs) = %v, want evidence stale", err)
 	}
+	inputs, err := appInputDigest(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inputs == historicalK16Inputs {
+		t.Fatal("fixture input digest unexpectedly equals the pinned historical K16 digest")
+	}
+	if err := os.WriteFile(k16, []byte(body[:i]+"inputs sha256: "+inputs+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "evidence stale") {
+		t.Fatalf("checkEvidence(K16 hand-edited to current inputs) = %v, want evidence stale", err)
+	}
 	writeEvidence(t, root)
 	if err := os.WriteFile(filepath.Join(root, "internal", "app", "app.go"), []byte("package app\n// changed\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -428,7 +447,7 @@ func TestCheckEvidenceRejectsStaleTranscript(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, rel := range []string{"scripts/finalgate/evidence/K15.txt", "scripts/finalgate/evidence/K16.txt"} {
+		for _, rel := range []string{"scripts/finalgate/evidence/K15.txt"} {
 			path := filepath.Join(root, filepath.FromSlash(rel))
 			raw, err := os.ReadFile(path)
 			if err != nil {
@@ -477,7 +496,7 @@ func TestCheckEvidenceRejectsStaleTranscript(t *testing.T) {
 	t.Run("digest drift", func(t *testing.T) {
 		root := t.TempDir()
 		writeEvidence(t, root)
-		manifest := `{"target":{"file_sha256":"` + strings.Repeat("a", 64) + `"}}`
+		manifest := `{"target":{"file_sha256":"` + strings.Repeat("a", 64) + `","size":123},"names":"pclntab:7"}`
 		if err := os.WriteFile(filepath.Join(root, "walsy-system1.digest.json"), []byte(manifest), 0o600); err != nil {
 			t.Fatal(err)
 		}

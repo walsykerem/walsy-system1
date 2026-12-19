@@ -353,6 +353,15 @@ func TestGrdArgGuardMatrix(t *testing.T) {
 			want:  []string{"deletes or overwrites files wholesale"},
 		},
 		{
+			name: "destructive truncate radix zero",
+			run: func(t *testing.T, d *decisionBridge) (string, bool) {
+				return grdWire(t, d, 1, "bash",
+					`{"command":"truncate -s 0x0 data.db"}`)
+			},
+			block: true,
+			want:  []string{"deletes or overwrites files wholesale"},
+		},
+		{
 			name: "destructive command on a language runner",
 			run: func(t *testing.T, d *decisionBridge) (string, bool) {
 				return grdWire(t, d, 1, "python", `{"code":"os.system('rm -rf /tmp/x')"}`)
@@ -637,6 +646,9 @@ func TestGrdDestructiveRegexFamilies(t *testing.T) {
 		`truncate -s 0 data.db`,
 		`truncate --size=0 data.db`,
 		`truncate --size 0 data.db`,
+		`truncate -s 0x0 data.db`,
+		`truncate -s 0Ki data.db`,
+		`truncate -s 0K5 data.db`,
 		`/bin/rm -rf /tmp/x`,
 		`sudo /usr/bin/rm -rf /tmp/x`,
 		`./rm -rf dir`,
@@ -645,6 +657,19 @@ func TestGrdDestructiveRegexFamilies(t *testing.T) {
 		`shred -u secrets.txt`,
 		`find . -delete`,
 		`git clean -fdx`,
+		`rm /tmp/x`,
+		`if true; then rm /tmp/x; fi`,
+		`while true; do rm /tmp/x; break; done`,
+		`case x in x) rm /tmp/x;; esac`,
+		`{ rm /tmp/x; }`,
+		`sudo -u root rm /tmp/x`,
+		`env -u PATH rm /tmp/x`,
+		`nice -n 10 rm /tmp/x`,
+		`timeout 5 rm /tmp/x`,
+		`doas -u root rm /tmp/x`,
+		`busybox rm /tmp/x`,
+		`stdbuf -oL rm /tmp/x`,
+		`xargs -I {} rm /tmp/x`,
 	}
 	for _, cmd := range refused {
 		v := argsDestructiveCheck("bash", []byte(`{"command":`+grdJSON(cmd)+`}`))
@@ -699,6 +724,25 @@ func TestGrdNoEscapeFromTouchedRoot(t *testing.T) {
 			`{"path":`+grdJSON(p)+`,"content":"x"}`)
 		if !blocked {
 			t.Fatalf("escape write %q was allowed: %s", p, wire)
+		}
+	}
+	for i, cmd := range []string{
+		"if true; then rm " + inside + "; fi",
+		"while true; do rm " + inside + "; break; done",
+		"case x in x) rm " + inside + ";; esac",
+		"{ rm " + inside + "; }",
+		"sudo -u root rm " + inside,
+		"env -u PATH rm " + inside,
+		"nice -n 10 rm " + inside,
+		"timeout 5 rm " + inside,
+		"doas -u root rm " + inside,
+		"busybox rm " + inside,
+		"stdbuf -oL rm " + inside,
+		"xargs -I {} rm " + inside,
+	} {
+		wire, blocked := grdWire(t, d, 200+i, "bash", `{"command":`+grdJSON(cmd)+`}`)
+		if !blocked {
+			t.Fatalf("bare rm command was admitted: %q -> %s", cmd, wire)
 		}
 	}
 	// The one touched file stays writable.
@@ -998,6 +1042,30 @@ func TestR16CommandWriteTargets(t *testing.T) {
 			name:    "nested_shell_redirect",
 			tool:    "run_command",
 			args:    map[string]any{"command": "sh -c 'printf x > \"" + unreadPath + "\"'"},
+			blocked: true,
+		},
+		{
+			name:    "array_newline_injection",
+			tool:    "run_command",
+			args:    map[string]any{"command": []any{"echo", "ok\nprintf PWNED > " + unreadPath}},
+			blocked: true,
+		},
+		{
+			name:    "array_semicolon_injection",
+			tool:    "run_command",
+			args:    map[string]any{"command": []any{"echo", "ok", ";", "printf PWNED > " + unreadPath}},
+			blocked: true,
+		},
+		{
+			name:    "array_control_keyword_injection",
+			tool:    "run_command",
+			args:    map[string]any{"command": []any{"echo", "ok\nif true; then rm " + readPath + "; fi"}},
+			blocked: true,
+		},
+		{
+			name:    "array_cr_injection",
+			tool:    "run_command",
+			args:    map[string]any{"command": []any{"echo", "ok\rprintf PWNED > " + unreadPath}},
 			blocked: true,
 		},
 		{

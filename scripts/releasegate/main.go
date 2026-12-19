@@ -472,7 +472,17 @@ func freshEvidence(root, rel, body string) error {
 			return fmt.Errorf("evidence stale: %s cited sha256 %s, tree has %s", rel, m[1], want)
 		}
 	}
-	if rel == "scripts/finalgate/evidence/K12.txt" || rel == "scripts/finalgate/evidence/K15.txt" || rel == "scripts/finalgate/evidence/K16.txt" {
+	if rel == "scripts/finalgate/evidence/K16.txt" {
+		m := recordedInputs.FindStringSubmatch(body)
+		if m == nil {
+			return fmt.Errorf("evidence %s lacks inputs sha256 line", rel)
+		}
+		if m[1] != historicalK16Inputs {
+			return fmt.Errorf("evidence stale: %s is historical and must keep its recorded inputs sha256 %s", rel, historicalK16Inputs)
+		}
+		return nil
+	}
+	if rel == "scripts/finalgate/evidence/K12.txt" || rel == "scripts/finalgate/evidence/K15.txt" {
 		m := recordedInputs.FindStringSubmatch(body)
 		if m == nil {
 			return fmt.Errorf("evidence %s lacks inputs sha256 line", rel)
@@ -487,6 +497,11 @@ func freshEvidence(root, rel, body string) error {
 	}
 	return nil
 }
+
+// historicalK16Inputs is the app input digest recorded when the live sweep ran.
+// K16 is cited as historical evidence, so it is pinned instead of following
+// the current tree; a hand edit to today's digest is rejected.
+const historicalK16Inputs = "29292d9a785313bd9fdf81bfc7d11ab0129ad27d88d532dce73cf7c82011a98a"
 
 // appInputDigest binds the app test transcripts to the production and test
 // inputs in this checkout. Any source change invalidates them until rerun.

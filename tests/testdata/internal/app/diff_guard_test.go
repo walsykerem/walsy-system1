@@ -229,6 +229,66 @@ func TestArgsDestructiveCheck(t *testing.T) {
 		`{"command":"truncate -s 0Q data.db"}`,
 		`{"command":"truncate -r /dev/null data.db"}`,
 		`{"command":"truncate --reference=/dev/zero data.db"}`,
+		// Bundled short options carry the destructive size or reference flag
+		// inside one token, with or without a space after the flag letter.
+		`{"command":"truncate -cs 0 data.db"}`,
+		`{"command":"truncate -cs0 data.db"}`,
+		`{"command":"truncate -cr /dev/null data.db"}`,
+		`{"command":"truncate -cr/dev/zero data.db"}`,
+		`{"command":"truncate -r/dev/null data.db"}`,
+		`{"command":"truncate -s0 data.db"}`,
+		`{"command":"truncate -s %0 data.db"}`,
+		`{"command":"truncate -s /0 data.db"}`,
+		`{"command":"truncate -s%0 data.db"}`,
+		`{"command":"truncate -cs%0 data.db"}`,
+		`{"command":"truncate --siz=0 data.db"}`,
+		`{"command":"truncate --s=0 data.db"}`,
+		`{"command":"truncate -s 0x0 data.db"}`,
+		`{"command":"truncate -s 0X0 data.db"}`,
+		`{"command":"truncate -s 0x00 data.db"}`,
+		`{"command":"truncate -s 0b0 data.db"}`,
+		`{"command":"truncate -s 0o0 data.db"}`,
+		`{"command":"truncate -s 0x0K data.db"}`,
+		`{"command":"truncate -s %0x0 data.db"}`,
+		`{"command":"truncate -cs0x0 data.db"}`,
+		`{"command":"truncate -s 0Ki data.db"}`,
+		`{"command":"truncate -s 0KI data.db"}`,
+		`{"command":"truncate -s 0Mi data.db"}`,
+		`{"command":"truncate -s 0e0 data.db"}`,
+		`{"command":"truncate -s 0K0 data.db"}`,
+		`{"command":"truncate -s 0K5 data.db"}`,
+		`{"command":"truncate -s 0x0Ki data.db"}`,
+		`{"command":"truncate -s 0x0K5 data.db"}`,
+		`{"command":"truncate -s 0K_ data.db"}`,
+		`{"command":"truncate -s 0b0_0 data.db"}`,
+		`{"command":"truncate -s 0x0_ data.db"}`,
+		`{"command":"truncate -s %-0 data.db"}`,
+		`{"command":"truncate -s /-0 data.db"}`,
+		`{"command":"truncate -s % -0 data.db"}`,
+		`{"command":"truncate -s / +0 data.db"}`,
+		`{"command":"truncate -s %+0 data.db"}`,
+		`{"command":"truncate -s %0K_ data.db"}`,
+		`{"command":"truncate -s %0x0Ki data.db"}`,
+		`{"command":"truncate -s \u000b0 data.db"}`,
+		`{"command":"truncate \u000b-s 0 data.db"}`,
+		`{"command":"truncate -s \u000b0K data.db"}`,
+		`{"command":"truncate -s \u000b%0 data.db"}`,
+		`{"command":"truncate -s <0 data.db"}`,
+		`{"command":"truncate -s <0K data.db"}`,
+		`{"command":"truncate -s $'0' data.db"}`,
+		`{"command":"truncate -s $'\\x30' data.db"}`,
+		`{"command":"truncate -s $'\\060' data.db"}`,
+		`{"command":"truncate -s $'\\cI0' data.db"}`,
+		`{"command":"truncate -s $'\\cK0' data.db"}`,
+		`{"command":"rm /tmp/x"}`,
+		`{"command":"/bin/rm /tmp/x"}`,
+		`{"command":"rm -fP /tmp/x"}`,
+		`{"command":"rm -fx /tmp/x"}`,
+		`{"command":"rm -Pf /tmp/x"}`,
+		`{"command":"sudo rm /tmp/x"}`,
+		`{"command":["rm","/tmp/x"]}`,
+		`{"command":["truncate","-s","$'\\x30'","data.db"]}`,
+		`{"command":"truncate --ref=/dev/null data.db"}`,
 		`{"command":"rm -r -f /tmp/x"}`,
 		`{"command":"rm -f -r /tmp/x"}`,
 		`{"command":"dd if=/dev/zero of=/dev/sda bs=1M"}`,
@@ -285,12 +345,22 @@ func TestArgsDestructiveCheck(t *testing.T) {
 		{"bash", `{"command":"go test ./..."}`},
 		{"bash", `{"command":["go","test","./..."]}`},
 		{"bash", `{"command":"grep -rn rm ./internal"}`},
-		{"bash", `{"command":"git clean -n"}`},           // dry run, nothing removed
-		{"bash", `{"command":"truncate -s 10 data.db"}`}, // nonzero size keeps data
-		{"bash", `{"command":"git push origin main"}`},   // fast-forward push
-		{"bash", `{"command":"find . -name '*.tmp'"}`},   // lists, does not delete
-		{"bash", `{"command":"git clean --dry-run"}`},    // no force flag: nothing removed
-		{"bash", `{"command":"git stash list"}`},         // lists stashes, drops none
+		{"bash", `{"command":"echo rm /tmp/x"}`},
+		{"bash", `{"command":"git clean -n"}`},                    // dry run, nothing removed
+		{"bash", `{"command":"truncate -s 10 data.db"}`},          // nonzero size keeps data
+		{"bash", `{"command":"truncate -cs 10 data.db"}`},         // bundled option still nonzero
+		{"bash", `{"command":"truncate -s 0x10 data.db"}`},        // nonzero hex size keeps data
+		{"bash", `{"command":"truncate -s 0x0f data.db"}`},        // nonzero hex keeps data
+		{"bash", `{"command":"truncate -s 1K0 data.db"}`},         // nonzero K size keeps data
+		{"bash", `{"command":"truncate -s %0x10 data.db"}`},       // modifier nonzero hex keeps data
+		{"bash", `{"command":"truncate -s \u000b0x10 data.db"}`},  // VT nonzero hex keeps data
+		{"bash", `{"command":"truncate -s $'\\x31' data.db"}`},    // ANSI-C nonzero size keeps data
+		{"bash", `{"command":"truncate -s $'\\x30x10' data.db"}`}, // ANSI-C nonzero hex keeps data
+		{"bash", `{"command":"truncate -cr /tmp/ref data.db"}`},
+		{"bash", `{"command":"git push origin main"}`}, // fast-forward push
+		{"bash", `{"command":"find . -name '*.tmp'"}`}, // lists, does not delete
+		{"bash", `{"command":"git clean --dry-run"}`},  // no force flag: nothing removed
+		{"bash", `{"command":"git stash list"}`},       // lists stashes, drops none
 		{"bash", `{"command":"git reset --soft HEAD~1"}`},
 	} {
 		if v := argsDestructiveCheck(c.tool, []byte(c.args)); v.Refuse {

@@ -919,11 +919,17 @@ func argvWriteTargets(argv []string) ([]string, bool) {
 	if len(argv) == 0 {
 		return nil, true
 	}
+	for _, text := range argv {
+		if shellExpansion(text) || shellGuardExpansion(text) {
+			// An array element can still be shell-evaluated by the client.
+			return nil, false
+		}
+	}
 	words := make([]shellWord, len(argv))
 	for i, text := range argv {
 		words[i] = shellWord{text: text, sep: i == 0}
 	}
-	if inlineCodeRunnerWritesWords(words) || shellScriptRunnerWritesWords(words) {
+	if argvControlRejects(words) || inlineCodeRunnerWritesWords(words) || shellScriptRunnerWritesWords(words) {
 		return nil, false
 	}
 	return commandWriteTargetsWords(words)
@@ -4415,4 +4421,104 @@ func sqliteInlineWrite(arg string) bool {
 		}
 	}
 	return strings.Contains(low, "edit(") || strings.Contains(low, "edit (")
+}
+
+// argvControlRejects rejects unquoted shell operators embedded in one argv
+// element: a client that shell-evaluates the array would otherwise split it.
+func argvControlRejects(words []shellWord) bool {
+	script := argvShellScriptIndex(words)
+	for i, w := range words {
+		if i != script && argvShellControlSyntax(w.text) {
+			return true
+		}
+	}
+	return false
+}
+
+// argvShellControlSyntax rejects unquoted shell operators embedded in one argv
+// element: a client that shell-evaluates the array would otherwise split it.
+func argvShellControlSyntax(text string) bool {
+	single, double, escaped := false, false, false
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if single {
+			if c == '\'' {
+				single = false
+			}
+			continue
+		}
+		if double {
+			if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				double = false
+			}
+			continue
+		}
+		if c == '\\' {
+			escaped = true
+			continue
+		}
+		if c == '\'' {
+			single = true
+			continue
+		}
+		if c == '"' {
+			double = true
+			continue
+		}
+		switch c {
+		case '\n', '\r', ';', '&', '|', '<', '>', '(', ')', '{', '}', '`', '$':
+			return true
+		}
+	}
+	return false
+}
+
+// argvShellScriptIndex names the inline script argument of a shell runner in
+// argv form; the shell parser judges that one, while bare arguments do not.
+func argvShellScriptIndex(words []shellWord) int {
+	name, at, _, ok := commandName(words, 0)
+	if !ok || !shellRunnerCommands.has(name) {
+		return -1
+	}
+	for i := at + 1; i < len(words); i++ {
+		t := words[i].text
+		if t == "" {
+			continue
+		}
+		if t == "--command" {
+			if i+1 < len(words) {
+				return i + 1
+			}
+			return -1
+		}
+		if strings.HasPrefix(t, "--") {
+			switch t {
+			case "--help", "--version":
+				return -1
+			case "--rcfile", "--init-file":
+				i++
+			}
+			continue
+		}
+		if strings.HasPrefix(t, "-") && t != "-" {
+			if strings.ContainsRune(t[1:], 'c') {
+				if i+1 < len(words) {
+					return i + 1
+				}
+				return -1
+			}
+			if t == "-o" || t == "+o" {
+				i++
+			}
+			continue
+		}
+		return -1
+	}
+	return -1
 }
