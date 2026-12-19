@@ -57,6 +57,7 @@ var steerTable = map[string]string{
 	"no-state":               "send a JSON state object with the decision text under \"state\".",
 	"frame-too-large":        "split the request into frames under 8 MiB before sending it again.",
 	"no-key":                 "configure the relay's model key, or decide locally.",
+	"input_truncated":        "the tool payload or state exceeded the decision cap: split or shorten it before sending it again.",
 	"unread-write":           "read the target path first, or state why it is new, then write.",
 	"unread-path":            "give a readable target path, or state why it is new, then write; the guard could not read this path.",
 	"repeat":                 "change the arguments or say why the call must repeat; the identical call will not be sent again.",

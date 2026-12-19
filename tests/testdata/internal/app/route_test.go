@@ -426,6 +426,29 @@ func TestRouteLowMarginEnforcingBlocksBridgeFrame(t *testing.T) {
 	}
 }
 
+func TestRouteTruncatedInputBlockedInEnforcing(t *testing.T) {
+	d, _ := w28_env(t, `{"model":"clef","answers":{"gate":{"type":"choice","choice":"yes","confidence":0.95,"probabilities":{"yes":0.99,"no":0.01}}}}`, 0)
+	t.Setenv("WALSY_SO_MODE", soModeEnforcing)
+	d.oraclePin = soOracleIdentity()
+	d.keySet = soAPIKey() != ""
+	frame := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{` + w28_caps +
+		`,"state":"classify ` + strings.Repeat("A", 5000) + `","name":"read_file","arguments":{"path":"/tmp/truncated.txt"}}}`)
+	out, blocked := d.enforcingGate(frame)
+	if !blocked || !strings.Contains(string(out), "input_truncated") {
+		t.Fatalf("truncated enforcing frame blocked=%v out=%s, want blocked input_truncated", blocked, out)
+	}
+}
+
+func TestRouteDecisionTypedReasonBeatsTimeout(t *testing.T) {
+	t.Setenv("WALSY_SO_MODE", soModeEnforcing)
+	for _, reason := range []string{"malformed_response", "invalid_probabilities", "input_truncated"} {
+		r := routeDecision(soDecision{TimedOut: true, Reason: reason}, nil, defaultThreshold(), nil)
+		if r.Decision != decDeny || r.Reason != reason || !strings.Contains(r.Steer, "blocked") {
+			t.Fatalf("reason %s with timeout = %+v, want deny with block steer", reason, r)
+		}
+	}
+}
+
 func TestRouteDecisionInvalidProbabilitiesWithoutReason(t *testing.T) {
 	d := soDecision{Choice: "yes", Conf: 0.95,
 		Probabilities: map[string]float64{"yes": 0.5, "no": 0.4, "other": 0}}

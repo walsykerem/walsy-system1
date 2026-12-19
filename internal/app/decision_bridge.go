@@ -685,6 +685,12 @@ func (d *decisionBridge) decideWithKey(request []byte, base *[32]byte, identitie
 	cap := soCapability()
 	state, stateErr := buildSOStateDetailed(string(request))
 	if errors.Is(stateErr, ErrStateTruncated) {
+		if soMode() == soModeEnforcing {
+			reason := "input_truncated"
+			routerAudit("gate", "reason", reason)
+			return routeResult{Decision: decDeny, Reason: reason, Covered: true, Abstained: true,
+				Steer: withSteer("blocked", SteerText(reason, ""))}
+		}
 		return passResult("input_truncated", false)
 	}
 	p := preflightFromState(state)

@@ -537,22 +537,23 @@ func routeDecision(d soDecision, item *decisionItem, thr float64, p *pin) routeR
 	raw := d
 	withRaw := func(r routeResult) routeResult { r.LastDecision = raw; return r }
 	switch {
-	case d.TimedOut:
-		// README and docs/AGENT_CONTRACT.md promise a timeout stays fail-open;
-		// enforcing blocks an outage, not a slow answer.
-		return withRaw(passResult("timeout", true))
 	case d.Reason != "":
 		// Typed gate failures (malformed_response, invalid_probabilities) are
 		// terminal abstains with their own reason code, never so-degraded.
 		// A local guard (open breaker, full POST cap, spent budget, unpinned
 		// endpoint) stays a refusal in enforcing: it never masquerades as an
 		// SO outage, and it never becomes a relayed pass.
-		if soMode() == soModeEnforcing && (guardReason(d.Reason) || d.Reason == "malformed_response" || d.Reason == "invalid_probabilities") {
+		if soMode() == soModeEnforcing && (guardReason(d.Reason) || d.Reason == "malformed_response" || d.Reason == "invalid_probabilities" || d.Reason == "input_truncated") {
 			r := routeResult{Decision: decDeny, Reason: d.Reason, Covered: true, Abstained: true}
 			r.Steer = withSteer("blocked", SteerText(d.Reason, ""))
 			return withRaw(r)
 		}
 		return withRaw(passResult(d.Reason, true))
+	case d.TimedOut:
+		// README and docs/AGENT_CONTRACT.md promise a timeout stays fail-open;
+		// enforcing blocks an outage, not a slow answer. A typed rejection from
+		// another pool candidate still takes precedence over the timeout flag.
+		return withRaw(passResult("timeout", true))
 	case d.AnswerType == "noul":
 		// FA11: an explicit no-answer is a terminal abstain, never a degraded pass.
 		recordDecisionReason("so-noul")
