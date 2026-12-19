@@ -11,7 +11,7 @@ Status key: `PASS` means works and verified, `GAP` means wrong and needs a fix, 
 | A3 | A Providers | `+ ADD PROVIDER` `<details>` | PASS | no layout shift; BUILD TARGET top stayed 293px |
 | A4 | A Providers | `SAVE PROVIDER` calls `POST /ui/providers` | PASS | `PROVIDER SAVED` |
 | A5 | A Providers | sheet `SAVE ENDPOINT` calls `POST /ui/providers/endpoint` | PASS | bad base gives in-sheet `ENDPOINT REJECTED: …` with no silent snap-back; success shows a home-page toast (fix 2) |
-| A6 | A Providers | sheet `RESET` calls `POST /ui/providers/reset` | PASS | offered only when base diverges; restores baked base; custom provider without baked base answers `NO DEFAULT ENDPOINT TO RESET`; key file kept |
+| A6 | A Providers | sheet `RESET` calls `POST /ui/providers/reset` | PASS | offered whenever an override line exists; restores baked base; clears stored keys when the current base differs from the baked default; custom provider without baked base answers `NO DEFAULT ENDPOINT TO RESET` |
 | A7 | A Providers | `ADD MODEL` and model pill `x` call `POST /ui/providers/models` | PASS | |
 | A8 | A Providers | sheet `X` and backdrop | PASS | |
 | A9 | A Providers | `Escape` | PASS | closes without reloading; typed form values and open `<details>` survive |

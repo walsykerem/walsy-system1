@@ -1489,7 +1489,7 @@ func TestJSParityUIForms(t *testing.T) {
 	if !strings.Contains(home, "/style.css") {
 		t.Fatal("style.css link missing")
 	}
-	for _, anchor := range []string{`href="#sheet-Evren&#43;System&#43;One"`, `id="sheet-Evren&#43;System&#43;One"`, `src="/ui/providers/sheet?name=Evren&#43;System&#43;One"`, `id="combo-result"`, `src="/ui/combo/sheet"`} {
+	for _, anchor := range []string{`href="#sheet-457672656e2053797374656d204f6e65"`, `id="sheet-457672656e2053797374656d204f6e65"`, `src="/ui/providers/sheet?name=Evren&#43;System&#43;One"`, `id="combo-result"`, `src="/ui/combo/sheet"`} {
 		if !strings.Contains(home, anchor) {
 			t.Fatalf("home sheet iframe missing: %s", anchor)
 		}
@@ -1616,6 +1616,30 @@ func TestJSParityUIForms(t *testing.T) {
 		}
 	}
 	t.Fatal("LOCAL-A missing from unchanged JSON API")
+}
+
+// Names with quotes or ampersands cannot use percent-encoding in an id: a
+// browser percent-decodes the fragment before matching, so #sheet-O%27Brien
+// never opens. The id and href must use the hex form instead.
+func TestJSParityProviderSheetIDHandlesPunctuation(t *testing.T) {
+	s := parityServer(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("OK"))
+	}))
+	defer up.Close()
+	if c := parityForm(t, s, "/ui/providers", url.Values{
+		"name": {"O'Brien & Co"}, "base": {up.URL}, "keyEnv": {"EVREN_API_KEY"},
+	}); c != http.StatusSeeOther {
+		t.Fatalf("add provider = %d", c)
+	}
+	home := parityGet(t, s, "/")
+	const hexID = "4f27427269656e202620436f"
+	if !strings.Contains(home, `href="#sheet-`+hexID+`"`) || !strings.Contains(home, `id="sheet-`+hexID+`"`) {
+		t.Fatal("home provider sheet id/href missing hex form for a punctuated name")
+	}
+	if strings.Contains(home, "#sheet-O%27Brien") {
+		t.Fatal("home uses a percent-encoded fragment id")
+	}
 }
 
 // Item 3+6: DOM markup and the shared enable rule must stay in sync.

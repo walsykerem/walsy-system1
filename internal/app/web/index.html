@@ -40,7 +40,7 @@
     <section class="config-block">
       <h2 class="config-title">WALSY-SYSTEM1 CONFIG</h2>
       <p class="sheet-note">DEFAULT ENDPOINT: {{if .DefaultBase}}{{.DefaultBase}}{{else}}NO DEFAULT ENDPOINT{{end}}</p>
-      <p class="sheet-note">Editable; {{if .CanReset}}RESET restores the default.{{else}}this endpoint has no default to reset to.{{end}} Keys are never shown.</p>
+      <p class="sheet-note">Editable; {{if .CanReset}}RESET restores the default and clears stored keys when the base changes.{{else}}this endpoint has no default to reset to.{{end}} Keys are never shown.</p>
       <form class="form config-form" method="post" action="/ui/providers/endpoint">
         <input type="hidden" name="name" value="{{.Name}}">
         <label>BASE URL
@@ -165,7 +165,7 @@
       <ul class="list">
         {{range .Providers}}
         <li class="item">
-          <a class="item-main" href="#sheet-{{urlquery .Name}}">
+          <a class="item-main" href="#sheet-{{printf "%x" .Name}}">
             <span class="item-name">{{.Name}}</span>
             {{if or .KeySet .Models}}
             <span class="item-meta">{{if .KeySet}}KEY SET{{end}}{{if .Models}} {{len .Models}} MODELS{{end}}</span>
@@ -653,7 +653,7 @@
 {{end}}
 
 {{define "providerSheet"}}
-<div class="sheet-backdrop" id="sheet-{{urlquery .Name}}" role="dialog" aria-modal="true" aria-label="{{.Name}}">
+<div class="sheet-backdrop" id="sheet-{{printf "%x" .Name}}" role="dialog" aria-modal="true" aria-label="{{.Name}}">
   <a class="sheet-dismiss" href="#providers" aria-label="Close sheet" tabindex="-1"></a>
   <div class="sheet">
     <div class="sheet-head">
