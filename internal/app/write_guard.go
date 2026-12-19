@@ -507,7 +507,7 @@ var writeMetaArgs = []string{"mode", "encoding", "description", "reason", "expla
 // commandBodyArgs are the text payloads of command runners, not file bodies.
 // They must not turn an ordinary command into a write just because it has a
 // command string; shell redirects are judged separately from the command text.
-var commandBodyArgs = []string{"command", "cmd", "command_line", "script", "text", "code", "args", "argv", "input"}
+var commandBodyArgs = []string{"command", "cmd", "command_line", "script", "text", "code", "args", "argv", "input", "commands"}
 
 // ambiguousWriteArgs is the tool-agnostic wrapper; callers that know the tool
 // should use ambiguousWriteArgsForTool so non-write commands keep their args.
@@ -848,6 +848,17 @@ func shellWrites(tool string, args json.RawMessage) ([]string, bool) {
 	var m map[string]any
 	if json.Unmarshal(args, &m) != nil {
 		return nil, true
+	}
+	// A command runner with a payload key outside the known body/meta sets
+	// fails closed instead of relaying a possible unread write.
+	known := foldedKeySet(append(append([]string{}, commandBodyArgs...), writeMetaArgs...)...)
+	for _, p := range pathArgs {
+		known[lowerArgKey(p)] = true
+	}
+	for k := range m {
+		if _, ok := known[lowerArgKey(k)]; !ok {
+			return nil, false
+		}
 	}
 	var out []string
 	for _, k := range commandBodyArgs {

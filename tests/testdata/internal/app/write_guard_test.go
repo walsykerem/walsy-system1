@@ -2863,3 +2863,14 @@ func TestWriteGuardLicenceCapNamesTheCap(t *testing.T) {
 		t.Fatalf("cap overflow not surfaced: blocked=%v reason=%q", blocked, reason)
 	}
 }
+
+// A command runner carrying a payload key the guard does not know must fail
+// closed, not relay the command as if it were read-only metadata.
+func TestWriteGuardUnknownCommandPayloadFailsClosed(t *testing.T) {
+	if targets, ok := shellWrites("run_commands", json.RawMessage(`{"payload":"echo hi > /tmp/out"}`)); ok || targets != nil {
+		t.Fatalf("unknown payload key accepted: targets=%v ok=%v", targets, ok)
+	}
+	if targets, ok := shellWrites("run_commands", json.RawMessage(`{"command":"echo hi"}`)); !ok || len(targets) != 0 {
+		t.Fatalf("known command body rejected: targets=%v ok=%v", targets, ok)
+	}
+}
