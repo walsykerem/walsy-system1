@@ -41,6 +41,9 @@ type writeGuard struct {
 	seen     map[string]int
 	readTxn  map[string]*pendingRead
 	inflight map[string]int
+	// overflow records that a read license was dropped because canon hit
+	// guardMaxPaths, so a later refusal can name the cap instead of the path.
+	overflow bool
 }
 
 // pendingRead holds the fresh paths of one in-flight read. A license becomes
@@ -245,6 +248,7 @@ func (g *writeGuard) inspectWith(id string, deferRead bool, tool string, args js
 			_, touched := g.canon[key]
 			if !touched {
 				if _, queued := pending[key]; !queued && len(g.canon)+queuedTotal+added >= guardMaxPaths {
+					g.overflow = true
 					break
 				}
 				if _, queued := pending[key]; !queued {
@@ -353,9 +357,15 @@ func (g *writeGuard) inspectWith(id string, deferRead bool, tool string, args js
 		// canonical target, so a symlink or case alias cannot spend the license.
 		key := licenseKey(path)
 		if canon, touched := g.canon[key]; !touched || canon != canonicalPath(path) || !samePath(path, key) {
+			reason := "write to a path this session never touched: " + path +
+				": read it first, or state why it is new"
+			if g.overflow {
+				reason = "write to a path this session never touched: " + path +
+					": the read-license table hit its " + strconv.Itoa(guardMaxPaths) +
+					"-path cap, so this read is not licensed; restart the relay to clear it"
+			}
 			return guardCheck{
-				reason: "write to a path this session never touched: " + path +
-					": read it first, or state why it is new",
+				reason:  reason,
 				blocked: true,
 				commit:  seenCommit,
 			}

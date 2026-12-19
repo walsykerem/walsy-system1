@@ -7,7 +7,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 ## Yöntem
 
 - grepika ile 312 dosya indekslendi. 64 üretim Go dosyasının sembol haritası çıkarıldı.
-- Güncel ağaçta 69 üretim Go dosyasının toplamı 25.202 satır. The current tree has 69 production Go files.
+- Güncel ağaçta 69 üretim Go dosyasının toplamı 25.215 satır. The current tree has 69 production Go files.
 - Embedding modeli `qwen/qwen3-embedding-8b`, 256 boyut.
 - Rerank modeli `qwen/qwen3-vl-reranker-8b`. Her bulgu için en yüksek rerank skoru kaydedildi.
 - System One modeli `clef`. Her madde için sınıflandırma, öncelik ve efor ayrı `choice` sorularıyla onaylandı.
@@ -25,9 +25,9 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 | Durum ve güvenlik | 6 dosya | 0700/0600 state, anahtar redaction, receipt zinciri | 5/5 |
 | Dashboard ve UI | 5 dosya | Web UI, süreç başlatma, tek sahiplik claim dosyası | 4/5 |
 | Doğrulama araçları | 5 CLI, 14 CI workflow, 24 finalgate claim | Digest pinleme, transcript, sürüm kapıları | 5/5 disiplin, 3/5 maliyet |
-| Testler | 146 dosya, 50.600 satır | 1063 test fonksiyonu, 900 app testi | 4/5 kapsam, 2/5 bakım |
+| Testler | 146 dosya, 50.656 satır | 1065 test fonksiyonu, 900 app testi | 4/5 kapsam, 2/5 bakım |
 
-Üretim kodu 25.202 satır. Test kodu 50.600 satır. Oran 2.0 test satırı karşılığı 1 üretim satırı.
+Üretim kodu 25.215 satır. Test kodu 50.656 satır. Oran 2.0 test satırı karşılığı 1 üretim satırı.
 
 ## Güçlü yönler
 
@@ -133,7 +133,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 
 ### F10 Normalization helpers are duplicated
 
-- Kanıt: Source reads confirm validKey at textnorm.go:17, foldKeyState at textnorm.go:39, stripInvisibles at textnorm.go:120 and readBoundedRegular at textnorm.go:443.
+- Kanıt: Source reads confirm validKey at textnorm.go:17, foldKeyState at textnorm.go:39, stripInvisibles at textnorm.go:120 and readBoundedRegular at textnorm.go:446.
 - Sınıf: overengineering (`answer_confidence=0.8754`, `confidence=0.4575`, `p=0.8754`)
 - Öncelik: P1 (`answer_confidence=0.9385`, `confidence=0.6666`, `p=0.9385`)
 - Efor: low (`answer_confidence=0.9622`, `confidence=0.7680`, `p=0.9622`)

@@ -194,7 +194,7 @@ func TestImprovementMapF10HelpersResolve(t *testing.T) {
 		line int
 	}{
 		{"validKey", 17}, {"foldKeyState", 39},
-		{"stripInvisibles", 120}, {"readBoundedRegular", 443},
+		{"stripInvisibles", 120}, {"readBoundedRegular", 446},
 	} {
 		got := strings.TrimSpace(lines[want.line-1])
 		if !strings.HasPrefix(got, "func "+want.name+"(") {

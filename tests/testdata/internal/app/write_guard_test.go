@@ -2845,3 +2845,21 @@ func TestWriteGuardUniqEndOfOptions(t *testing.T) {
 		t.Fatalf("shellWriteTargets uniq -- = (%q,%v), want -out.txt target", targets, ok)
 	}
 }
+
+// A dropped read license must be named as a capacity refusal, not as a path
+// the session never touched, or the operator cannot tell why the write failed.
+func TestWriteGuardLicenceCapNamesTheCap(t *testing.T) {
+	dir := t.TempDir()
+	g := newWriteGuard()
+	for i := 0; i < guardMaxPaths; i++ {
+		p := filepath.Join(dir, "f"+strconv.Itoa(i))
+		g.canon[licenseKey(p)] = canonicalPath(p)
+	}
+	target := filepath.Join(dir, "overflow.txt")
+	arg := json.RawMessage(`{"path":"` + target + `"}`)
+	g.check("read_file", arg)
+	reason, blocked := g.check("write_file", arg)
+	if !blocked || !strings.Contains(reason, "path cap") {
+		t.Fatalf("cap overflow not surfaced: blocked=%v reason=%q", blocked, reason)
+	}
+}
