@@ -21,7 +21,8 @@ rel_link() {
 }
 
 list="$(mktemp)"
-trap 'rm -f "$list"' EXIT
+scan="$(mktemp)"
+trap 'rm -f "$list" "$scan"' EXIT
 if ! find "$root" -name '*_test.go' -not -path "$root/.git/*" -not -path "$dest/*" -print0 > "$list"; then
   echo "test layout: find failed" >&2
   exit 1
@@ -44,3 +45,19 @@ while IFS= read -r -d '' src; do
   mv "$src" "$target"
   ln -s "$link" "$src"
 done < "$list"
+
+if [ "$check" -eq 1 ]; then
+  if ! find "$dest" -name '*_test.go' -print0 > "$scan"; then
+    echo "test layout: find failed" >&2
+    exit 1
+  fi
+  while IFS= read -r -d '' target; do
+    rel="${target#"$dest"/}"
+    src="$root/$rel"
+    link="$(rel_link "$rel")"
+    if [ ! -L "$src" ] || [ "$(readlink "$src")" != "$link" ]; then
+      echo "test layout: orphan test file in tests/testdata: $rel" >&2
+      exit 1
+    fi
+  done < "$scan"
+fi

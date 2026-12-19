@@ -4,9 +4,11 @@ set -euo pipefail
 # The verdict line is printed by this script, not by the caller: the release
 # gate refuses a transcript whose EXIT line it cannot check.
 build_bin=""
+scan_list=""
 cleanup() {
   status=$?
   if [ -n "${build_bin:-}" ]; then rm -f "$build_bin"; fi
+  if [ -n "${scan_list:-}" ]; then rm -f "$scan_list"; fi
   echo "EXIT=$status"
 }
 trap cleanup EXIT
@@ -14,7 +16,7 @@ trap cleanup EXIT
 # Stage 4 counts grep output; a missing tool would turn that count into an
 # error that reads as "0 test functions" while the script carries on. find
 # feeds stage 6's source list, so its failure must not shrink the scan.
-for t in go gofmt grep wc tr dirname find; do
+for t in go gofmt grep wc tr dirname find mktemp; do
   command -v "$t" >/dev/null 2>&1 || { echo "verify: missing required tool: $t" >&2; exit 1; }
 done
 
@@ -83,9 +85,18 @@ build_bin=""
 
 echo "== 6/10 non-ascii scan =="
 scripts_go_files=()
+scan_list="$(mktemp)"
+if ! find -L scripts -type f -name '*.go' -print0 > "$scan_list"; then
+  echo "verify: find scripts failed" >&2
+  exit 1
+fi
+if [ ! -s "$scan_list" ]; then
+  echo "verify: no scripts go files found" >&2
+  exit 1
+fi
 while IFS= read -r -d '' f; do
   scripts_go_files+=("$f")
-done < <(find -L scripts -type f -name '*.go' -print0)
+done < "$scan_list"
 files=()
 for f in internal/app/*.go internal/app/web/* cmd/*/*.go "${scripts_go_files[@]}"; do
   [ -e "$f" ] || { echo "scan source missing: $f" >&2; exit 1; }
