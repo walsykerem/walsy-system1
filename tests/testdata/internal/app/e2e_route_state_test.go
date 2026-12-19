@@ -471,10 +471,22 @@ func TestGapMirrorCanaryBoundedConcurrency(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	// A prior test can still hold a slot for its client timeout. Wait for a
+	// clean cap before launching, or the overflow calls drop before this
+	// server ever sees the full set.
+	deadline := time.After(3 * time.Second)
+	for len(mirrorCanarySlots) != 0 {
+		select {
+		case <-deadline:
+			t.Fatalf("mirror slots held before start: %d", len(mirrorCanarySlots))
+		default:
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
 	for i := 0; i < mirrorCanaryMaxInFlight+10; i++ {
 		mirrorCanary(srv.URL, []byte(`{}`))
 	}
-	deadline := time.After(3 * time.Second)
+	deadline = time.After(3 * time.Second)
 	for entered.Load() < int32(mirrorCanaryMaxInFlight) {
 		select {
 		case <-deadline:

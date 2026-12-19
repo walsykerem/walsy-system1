@@ -284,6 +284,13 @@ func workTreeRevision(ctx context.Context, dir string) (string, error) {
 }
 
 // buildCacheID ties a cached binary to the release tag and commit it was built from.
+// cachedBuildValid accepts only a real executable file at the installed path;
+// a symlink, directory or non-executable placeholder is not a built artifact.
+func cachedBuildValid(path string) bool {
+	fi, err := os.Lstat(path)
+	return err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0111 != 0
+}
+
 func buildCacheID(version, revision string) string {
 	if version == "" {
 		return ""
@@ -389,7 +396,7 @@ func handleUIBuild(w http.ResponseWriter, r *http.Request, sourceDir string) {
 	// here would leave a failed build with neither the live binary nor its
 	// backup.
 	if installed == cacheID && cacheID != "" {
-		if _, err := os.Stat(filepath.Join(sourceDir, rel)); err == nil {
+		if cachedBuildValid(filepath.Join(sourceDir, rel)) {
 			renderBuildResult(w, "BUILD OK: "+rel+" ("+goos+"/"+goarch+") (version "+version+" cached)")
 			return
 		}

@@ -511,12 +511,13 @@ func cacheResult(r routeResult) cachedDecision {
 	// Keep the served shape so a cache hit repeats the live decision exactly.
 	if r.Reason == "so-admit-hysteresis" {
 		return cachedDecision{Choice: "yes", ConfBucket: r.ConfBucket, Reason: r.Reason,
-			Label: r.Label, Steer: r.Steer,
+			Label: r.Label, Steer: r.Steer, StrictPass: false,
 			LastDecision: soDecision{Choice: r.LastDecision.Choice, Conf: r.LastDecision.Conf}}
 	}
 	// Label is stored verbatim, never synthesized: a hit must expose exactly
 	// the label the live admit exposed. The typed choice stays in Choice.
-	return cachedDecision{Choice: "yes", ConfBucket: r.ConfBucket, Reason: "margin=1", Label: r.Label, Steer: r.Steer}
+	return cachedDecision{Choice: "yes", ConfBucket: r.ConfBucket, Reason: "margin=1", Label: r.Label, Steer: r.Steer,
+		StrictPass: r.StrictPass}
 }
 
 // bucketConf maps the stored allowlisted bucket back to its lower bound, so a
@@ -543,7 +544,7 @@ func cachedResult(c cachedDecision) routeResult {
 			label = c.Choice
 		}
 		return routeResult{Decision: decPass, Reason: c.Reason, Abstained: true, ConfBucket: c.ConfBucket, Label: label, Steer: c.Steer,
-			LastDecision: soDecision{Choice: label, Conf: bucketConf(c.ConfBucket)}}
+			LastDecision: soDecision{Choice: label, Conf: bucketConf(c.ConfBucket), CacheHit: true}}
 	}
 	last := c.Label
 	if last == "" {
@@ -554,8 +555,8 @@ func cachedResult(c cachedDecision) routeResult {
 		reason, conf = c.Reason, c.LastDecision.Conf
 	}
 	return routeResult{Decision: decPin, Reason: reason, Covered: true,
-		ConfBucket: c.ConfBucket, Label: c.Label, Steer: c.Steer,
-		LastDecision: soDecision{Choice: last, Conf: conf}}
+		ConfBucket: c.ConfBucket, Label: c.Label, Steer: c.Steer, StrictPass: c.StrictPass,
+		LastDecision: soDecision{Choice: last, Conf: conf, CacheHit: true, StrictPass: c.StrictPass}}
 }
 
 // passesKeyConfRule enforces the rule already embedded in the cache key:

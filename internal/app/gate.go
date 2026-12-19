@@ -245,6 +245,8 @@ type soDecision struct {
 	Trace         RankingTrace // separate decision record; never an audit/metric field
 	Reason        string       // typed failure reason (malformed_response / invalid_probabilities)
 	LocalGuard    bool         // empty pool or pinned-endpoint rejection: not SO health
+	CacheHit      bool         // rebuilt from the decision cache, not a live SO answer
+	StrictPass    bool         // exact > threshold admission carried through a cache hit
 }
 
 type soQuestion struct {

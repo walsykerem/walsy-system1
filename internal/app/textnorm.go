@@ -137,7 +137,7 @@ func foldKeyRune(r rune) (rune, bool) {
 	}
 	if r >= 0xFF01 && r <= 0xFF5E {
 		r -= 0xFEE0
-	} else if r == 0x3000 {
+	} else if unicode.IsSpace(r) {
 		r = ' '
 	}
 	if a, ok := homoglyphs[r]; ok {
@@ -237,14 +237,36 @@ var diffSecretAssign = regexp.MustCompile(`(?i)\\?["']?(password|passwd|pwd|secr
 // raw shape never survives, and no secret is echoed.
 const credentialWithheld = "[withheld: credential]"
 
+func unclosedQuote(tok string) byte {
+	if len(tok) < 1 || (tok[0] != '"' && tok[0] != '\'') {
+		return 0
+	}
+	if strings.IndexByte(tok[1:], tok[0]) >= 0 {
+		return 0
+	}
+	return tok[0]
+}
+
+func isAssignOp(tok string) bool {
+	return tok == "=" || tok == ":"
+}
+
 // scrubText handles non-JSON user text: strips secrets and auth tokens, then redacts credential spans.
 func scrubText(s string) string {
 	s = stripInvisibles(s)
 	fields := strings.Fields(s)
 	out := make([]string, 0, len(fields))
 	skip := 0 // 1: next token, 2: comma-continued Digest parameters
-	for _, f := range fields {
+	var skipQuote byte
+	for i := 0; i < len(fields); i++ {
+		f := fields[i]
 		word := strings.ToLower(strings.Trim(f, ":,;\"'"))
+		if skipQuote != 0 {
+			if strings.IndexByte(f, skipQuote) >= 0 {
+				skipQuote = 0
+			}
+			continue
+		}
 		if skip == 2 {
 			if !strings.HasSuffix(f, ",") {
 				skip = 0
@@ -253,27 +275,59 @@ func scrubText(s string) string {
 		}
 		if skip == 1 {
 			skip = 0
-			if n := schemeSkips[word]; n > 0 {
+			if q := unclosedQuote(f); q != 0 {
+				skipQuote = q
+				continue
+			}
+			if n := schemeSkips[strings.ToLower(strings.Trim(f, ":,;\"'"))]; n > 0 {
 				skip = n
 			}
 			continue
 		}
-		if n := schemeSkips[word]; n > 0 {
-			skip = n
-			continue
-		}
-		if strings.HasPrefix(word, "bearer=") || strings.HasPrefix(word, "basic=") ||
-			strings.HasPrefix(word, "token=") || strings.HasPrefix(word, "negotiate=") {
-			continue
-		}
-		if i := strings.IndexByte(f, '='); i >= 0 && dropKey(f[:i]) {
-			rhs := strings.ToLower(strings.Trim(f[i+1:], ":,;\"'"))
-			if rhs == "" || schemeSkips[rhs] > 0 {
+		if dropKey(strings.Trim(f, ":,;\"'")) && i+1 < len(fields) && isAssignOp(fields[i+1]) {
+			i++
+			if i+1 >= len(fields) {
+				continue
+			}
+			i++
+			val := fields[i]
+			if q := unclosedQuote(val); q != 0 {
+				skipQuote = q
+			} else if w := strings.ToLower(strings.Trim(val, ":,;\"'")); w == "" || schemeSkips[w] > 0 {
 				skip = 1
 			}
 			continue
 		}
-		if strings.HasSuffix(f, ":") && dropKey(strings.TrimSuffix(f, ":")) {
+		if k := strings.IndexByte(f, '='); k >= 0 {
+			key := strings.ToLower(strings.Trim(f[:k], ":,;\"'"))
+			if dropKey(key) || key == "bearer" || key == "basic" || key == "token" || key == "digest" || key == "negotiate" {
+				rhs := f[k+1:]
+				if q := unclosedQuote(rhs); q != 0 {
+					skipQuote = q
+				} else if w := strings.ToLower(strings.Trim(rhs, ":,;\"'")); w == "" || schemeSkips[w] > 0 {
+					skip = 1
+				}
+				continue
+			}
+		}
+		if n := schemeSkips[word]; n > 0 {
+			if i+1 < len(fields) && isAssignOp(fields[i+1]) {
+				i += 2
+				if i >= len(fields) {
+					continue
+				}
+				val := fields[i]
+				if q := unclosedQuote(val); q != 0 {
+					skipQuote = q
+				} else if w := strings.ToLower(strings.Trim(val, ":,;\"'")); w == "" || schemeSkips[w] > 0 {
+					skip = 1
+				}
+				continue
+			}
+			skip = n
+			continue
+		}
+		if strings.HasSuffix(f, ":") && dropKey(strings.Trim(strings.TrimSuffix(f, ":"), "\"'")) {
 			skip = 1
 			continue
 		}
@@ -287,6 +341,93 @@ func scrubText(s string) string {
 		joined = re.ReplaceAllString(joined, credentialWithheld)
 	}
 	return joined
+}
+
+var diffPromptAssign = regexp.MustCompile(`(?i)\\?["']?\b(?:user[_-]?)?system[_-]?prompts?\b\\?["']?\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\r\n,;}{]+)`)
+
+// stripPromptAssignments removes prompt fields from malformed request text
+// before the fallback state carries that text into the decision envelope.
+// Escaped JSON key spellings are decoded for the scan so "\u0073ystem\u005fprompt"
+// cannot hide the field from the regex.
+func stripPromptAssignments(s string) string {
+	return diffPromptAssign.ReplaceAllString(decodeJSONEscapes(s), credentialWithheld)
+}
+
+func decodeJSONEscapes(s string) string {
+	if !strings.Contains(s, `\`) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] != '\\' || i+1 >= len(s) {
+			b.WriteByte(s[i])
+			i++
+			continue
+		}
+		switch s[i+1] {
+		case 'u':
+			if i+6 <= len(s) && isHex4(s[i+2:i+6]) {
+				r := rune(hex4(s[i+2 : i+6]))
+				b.WriteRune(r)
+				i += 6
+				continue
+			}
+		case '"', '\\', '/':
+			b.WriteByte(s[i+1])
+			i += 2
+			continue
+		case 'b':
+			b.WriteByte('\b')
+			i += 2
+			continue
+		case 'f':
+			b.WriteByte('\f')
+			i += 2
+			continue
+		case 'n':
+			b.WriteByte('\n')
+			i += 2
+			continue
+		case 'r':
+			b.WriteByte('\r')
+			i += 2
+			continue
+		case 't':
+			b.WriteByte('\t')
+			i += 2
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+func isHex4(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if !strings.ContainsRune("0123456789abcdefABCDEF", rune(s[i])) {
+			return false
+		}
+	}
+	return len(s) == 4
+}
+
+func hex4(s string) int {
+	n := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		n <<= 4
+		switch {
+		case c >= '0' && c <= '9':
+			n |= int(c - '0')
+		case c >= 'a' && c <= 'f':
+			n |= int(c-'a') + 10
+		default:
+			n |= int(c-'A') + 10
+		}
+	}
+	return n
 }
 
 // scrubUntrustedField also removes quoted/JSON-shaped credential assignments

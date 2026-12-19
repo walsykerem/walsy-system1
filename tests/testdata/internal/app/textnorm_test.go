@@ -93,13 +93,20 @@ func TestTextNormScrubSeparatedCredentials(t *testing.T) {
 		"password= hunter2",
 		"Authorization=Bearer abc123secrettoken",
 		"secret= \"quoted secret value\"",
+		`classify password="TopSecretValue" please`,
+		`classify password = "TopSecretValue" please`,
+		`classify password:'TopSecretValue' please`,
+		`classify "password": "TopSecretValue" please`,
+		`classify token= TopSecretValue please`,
+		`classify token = TopSecretValue please`,
+		`classify token=TopSecretValue please`,
+		"classify password\u00a0=\u00a0TopSecretValue please",
 	} {
 		got := scrubText(raw)
-		if strings.Contains(got, "hunter2") || strings.Contains(got, "abc123secrettoken") || strings.Contains(got, "quoted secret value") {
-			t.Errorf("scrubText(%q) leaked secret: %q", raw, got)
-		}
-		if strings.Contains(scrubUntrustedField(raw), "hunter2") {
-			t.Errorf("scrubUntrustedField(%q) leaked secret", raw)
+		for _, leak := range []string{"hunter2", "abc123secrettoken", "quoted secret value", "TopSecretValue"} {
+			if strings.Contains(got, leak) || strings.Contains(scrubUntrustedField(raw), leak) {
+				t.Errorf("scrubText(%q) leaked %q: %q / %q", raw, leak, got, scrubUntrustedField(raw))
+			}
 		}
 	}
 }

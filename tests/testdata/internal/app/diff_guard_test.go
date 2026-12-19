@@ -31,6 +31,7 @@ func TestDiffSecurityCheck(t *testing.T) {
 		{"github token", "a.go", "", "t = ghp_0123456789abcdefghijklmnopqrstuvwxyz\n", "diff-secret"},
 		{"slack token", "a.go", "", "t = xoxb-1234567890-abcdefghij\n", "diff-secret"},
 		{"password literal", "a.go", "", "password = \"hunter2pass\"\n", "diff-secret"},
+		{"password nbsp assignment", "a.go", "", "password\u00a0=\u00a0\"hunter2pass\"\n", "diff-secret"},
 		{"json quoted key", "a.go", "", "{\"password\":\"hunter2pass\"}\n", "diff-secret"},
 		{"escaped quoted key", "a.go", "", "{\\\"password\\\":\\\"hunter2pass\\\"}\n", "diff-secret"},
 		{"secret containing skip word", "a.go", "", "password = \"hunter2$ecret\"\n", "diff-secret"},
@@ -227,6 +228,9 @@ func TestArgsDestructiveCheck(t *testing.T) {
 		// raw bytes spell "\t" (inert to \s), so the escaped form must be scanned.
 		`{"command":"rm\t-rf /tmp/x"}`,
 		`{"command":"rm\f-rf /tmp/x"}`,
+		`{"command":"'rm' -rf /tmp/x"}`,
+		`{"command":"\"rm\" -rf /tmp/x"}`,
+		`{"command":"r'm' -rf /tmp/x"}`,
 	}
 	for _, args := range destructive {
 		v := argsDestructiveCheck("bash", []byte(args))
@@ -258,6 +262,8 @@ func TestArgsSecretCheck(t *testing.T) {
 		{"jwt", `{"auth":"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"}`, "eyJhbGciOiJIUzI1NiJ9"},
 		{"stripe key", `{"key":"sk_live_1234567890abc"}`, "sk_live_1234567890abc"},
 		{"password assign", `{"password":"correcthorse"}`, "correcthorse"},
+		{"curly quoted password", `{"command":"export password\u00a0=\u00a0'correcthorse'"}`, "correcthorse"},
+		{"shell quoted password", `{"command":"export \"password\"=\"correcthorse\""}`, "correcthorse"},
 	}
 	for _, c := range refused {
 		v := argsSecretCheck([]byte(c.args))

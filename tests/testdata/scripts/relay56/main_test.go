@@ -13,20 +13,21 @@ import (
 
 // Guards the harness itself: a PASS can only come from a real forwarded echo.
 func TestCheckForwardRejectsBlockAndAcceptsEcho(t *testing.T) {
+	want := call(2, "read_file", map[string]any{"path": "/x"})
 	cases := []struct {
 		name string
 		m    map[string]any
 		want int
 	}{
 		{"blocked", map[string]any{"error": map[string]any{"message": "blocked: no"}}, 1},
-		{"wrong method", map[string]any{"method": "initialize", "params": map[string]any{"path": "/x"}}, 1},
-		{"args not forwarded", map[string]any{"method": "tools/call", "params": map[string]any{"path": "/y"}}, 1},
+		{"wrong method", map[string]any{"method": "initialize", "params": map[string]any{"name": "read_file", "arguments": map[string]any{"path": "/x"}}}, 1},
+		{"args not forwarded", map[string]any{"method": "tools/call", "params": map[string]any{"name": "read_file", "arguments": map[string]any{"path": "/y"}}}, 1},
 		{"nil", nil, 1},
-		{"echoed", map[string]any{"method": "tools/call", "params": map[string]any{"path": "/x"}}, 0},
+		{"echoed", map[string]any{"method": "tools/call", "params": map[string]any{"name": "read_file", "arguments": map[string]any{"path": "/x"}}}, 0},
 	}
 	for _, c := range cases {
 		fail = 0
-		checkForward(c.name, c.m, "/x")
+		checkForward(c.name, c.m, want, "/x")
 		if fail != c.want {
 			t.Fatalf("%s: fail=%d want %d", c.name, fail, c.want)
 		}
@@ -37,7 +38,8 @@ func TestCheckForwardRejectsBlockAndAcceptsEcho(t *testing.T) {
 // An empty expectation must fail instead of printing PASS for a forward.
 func TestCheckForwardWithoutWantedArgFails(t *testing.T) {
 	fail = 0
-	checkForward("vacuous", map[string]any{"method": "tools/call", "params": map[string]any{"path": "/x"}}, "")
+	want := call(2, "read_file", map[string]any{"path": "/x"})
+	checkForward("vacuous", map[string]any{"method": "tools/call", "params": map[string]any{"name": "read_file", "arguments": map[string]any{"path": "/x"}}}, want, "")
 	if fail != 1 {
 		t.Fatalf("empty wantArg: fail=%d want 1", fail)
 	}

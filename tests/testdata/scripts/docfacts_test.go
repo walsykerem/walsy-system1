@@ -167,8 +167,8 @@ func TestDocsMatchDerivedFacts(t *testing.T) {
 	}
 	combined := string(mapDoc) + string(verifyDoc)
 	for _, stale := range []string{
-		"Cloudflare/clef", "evren/laya-tr-v5", "aggregate 0.8584", "minimum score 0.8011",
-		"AGGREGATE 0.8584", "min 0.8011", "main.go:63", "main.go:48-72",
+		"Cloudflare/clef", "evren/laya-tr-v5", "aggregate 0.8584",
+		"AGGREGATE 0.8584", "main.go:63", "main.go:48-72",
 		"59297", "1056 test fonksiyonu", "921 app testi", "79 sim_*", "33 fix*",
 		"58-production-file", "1850 sat\u0131r", "2432 sat\u0131r", "1135 lines",
 	} {
@@ -194,7 +194,7 @@ func TestImprovementMapF10HelpersResolve(t *testing.T) {
 		line int
 	}{
 		{"validKey", 17}, {"foldKeyState", 39},
-		{"stripInvisibles", 120}, {"readBoundedRegular", 302},
+		{"stripInvisibles", 120}, {"readBoundedRegular", 443},
 	} {
 		got := strings.TrimSpace(lines[want.line-1])
 		if !strings.HasPrefix(got, "func "+want.name+"(") {

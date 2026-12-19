@@ -1630,4 +1630,24 @@ func TestSimReceiptAppendCacheAndInPlaceTamper(t *testing.T) {
 	if got := len(rcp_lines(t)); got != 2 {
 		t.Fatalf("store lines = %d, want 2", got)
 	}
+	hp, err := receiptHeadPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldHead, err := os.ReadFile(hp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hp, []byte("0000000000000000000000000000000000000000000000000000000000000000"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := chain.appendReceipt(receipt{Event: "decision", Decision: decPin, Tool: "sidecar-tamper"}); err == nil {
+		t.Fatal("append accepted a tampered head sidecar")
+	}
+	if err := os.WriteFile(hp, oldHead, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(rcp_lines(t)); got != 2 {
+		t.Fatalf("store lines after sidecar tamper = %d, want 2", got)
+	}
 }

@@ -240,7 +240,9 @@ func flattenArgStrings(v any) string {
 // wholesale. It only judges command tools, so an ordinary write whose body
 // mentions "rm" is not refused.
 func argsDestructiveCheck(tool string, args json.RawMessage) diffVerdict {
-	if isCommandTool(tool) && destructiveCommand.MatchString(argText(args)) {
+	raw := argText(args)
+	folded := strings.NewReplacer("\"", "", "'", "", "\\", "", ":", " ").Replace(raw)
+	if isCommandTool(tool) && (destructiveCommand.MatchString(raw) || destructiveCommand.MatchString(folded)) {
 		return diffVerdict{Refuse: true, Code: "diff-dangerous-command", Steer: diffSteer("diff-dangerous-command", "")}
 	}
 	return diffVerdict{}

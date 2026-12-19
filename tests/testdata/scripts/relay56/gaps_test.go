@@ -87,9 +87,10 @@ func TestGapScriptCheckDiskAndCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkDisk("clean", present, "SECRET")
-	if fail != 0 {
-		t.Fatalf("clean file: fail = %d, want 0", fail)
+	if fail != 1 {
+		t.Fatalf("clean existing file: fail = %d, want 1", fail)
 	}
+	fail = 0
 	if err := os.WriteFile(present, []byte("has SECRET here"), 0o600); err != nil {
 		t.Fatal(err)
 	}

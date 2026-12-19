@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -37,31 +38,42 @@ func mirrorRepoRoot(t *testing.T, currentBody string) string {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
-	copyOne := func(rel string) {
-		t.Helper()
-		raw, err := os.ReadFile(filepath.Join(repo, filepath.FromSlash(rel)))
+	err = filepath.WalkDir(repo, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
-		dst := filepath.Join(root, filepath.FromSlash(rel))
+		rel, err := filepath.Rel(repo, path)
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			return nil
+		}
+		relSlash := filepath.ToSlash(rel)
+		top, _, _ := strings.Cut(relSlash, "/")
+		if d.IsDir() {
+			switch top {
+			case ".git", ".audit", ".codegraph", "dist":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if top == ".git" || relSlash == "walsy-system1" {
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		dst := filepath.Join(root, rel)
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			t.Fatal(err)
+			return err
 		}
-		if err := os.WriteFile(dst, raw, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		return os.WriteFile(dst, raw, 0o600)
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, rel := range []string{"scripts/finalgate/main.go", "walsy-system1.digest.json", "scripts/finalgate/evidence/K12.txt", "scripts/finalgate/evidence/K15.txt", "scripts/finalgate/evidence/K16.txt", "scripts/relay56/TRANSCRIPT.txt", "scripts/verify.sh"} {
-		copyOne(rel)
-	}
-	names, err := filepath.Glob(filepath.Join(repo, "internal", "app", "*.go"))
-	if err != nil || len(names) == 0 {
-		t.Fatalf("cannot list app sources: %v", err)
-	}
-	for _, name := range names {
-		copyOne(filepath.ToSlash(strings.TrimPrefix(name, repo+string(os.PathSeparator))))
-	}
-	copyOne("internal/app/decision_items.json")
 	writeCurrentEvidence(t, root, currentBody)
 	return root
 }

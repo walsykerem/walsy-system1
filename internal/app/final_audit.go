@@ -209,6 +209,12 @@ func hasEvidence(s string) bool {
 
 // deniesWork reports whether a done entry says the work was not actually done.
 func deniesWork(s string) bool {
+	s = strings.ToLower(s)
+	s = strings.NewReplacer(
+		"\u2019", "'", "\u2018", "'", "\u02bc", "'",
+		"\u2010", "-", "\u2011", "-", "\u2012", "-", "\u2013", "-", "\u2014", "-", "\u2212", "-",
+	).Replace(s)
+	s = strings.Join(strings.Fields(s), " ")
 	for _, w := range []string{"not ", "n't", "never", "unverified", "untested", "unchecked", "unresolved", "skipped", "todo", "still open", "pending", "blocked", "no conclusion", "unknown"} {
 		if strings.Contains(s, w) {
 			return true

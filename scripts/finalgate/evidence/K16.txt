@@ -1,57 +1,57 @@
 === RUN   TestEveryDecisionPointLive
     e2e_bridge_gate_test.go:834: live points: 6 admitted, 24 refused, 25 low-conf, 0 degraded, 3 local
-    e2e_bridge_gate_test.go:836:     1  compress|so-low-conf
-    e2e_bridge_gate_test.go:836:     1  in_scope|so-low-conf
-    e2e_bridge_gate_test.go:836:     1  needs_approval|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  test|so-low-conf
-    e2e_bridge_gate_test.go:836:     1  continue|so-admit
-    e2e_bridge_gate_test.go:836:     2  fail|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  injection|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  guess|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  act|so-low-conf
-    e2e_bridge_gate_test.go:836:     1  none|so-low-conf
-    e2e_bridge_gate_test.go:836:     1  unread|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  noisy|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  keep|so-low-conf
     e2e_bridge_gate_test.go:836:     1  compatible|so-low-conf
-    e2e_bridge_gate_test.go:836:     2  cheap|so-admit
+    e2e_bridge_gate_test.go:836:     1  safe|so-low-conf
+    e2e_bridge_gate_test.go:836:     1  ask|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  act|so-low-conf
     e2e_bridge_gate_test.go:836:     1  usable|so-admit
-    e2e_bridge_gate_test.go:836:     1  abstain|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  root|so-low-conf
+    e2e_bridge_gate_test.go:836:     1  pass|so-low-conf
+    e2e_bridge_gate_test.go:836:     2  fail|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  local|so-admit
+    e2e_bridge_gate_test.go:836:     2  cheap|so-admit
+    e2e_bridge_gate_test.go:836:     1  saturated|so-low-conf
+    e2e_bridge_gate_test.go:836:     1  none|so-low-conf
+    e2e_bridge_gate_test.go:836:     1  compress|so-low-conf
+    e2e_bridge_gate_test.go:836:     1  revert|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  needs_approval|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  terse|so-low-conf
     e2e_bridge_gate_test.go:836:     1  small|so-low-conf
     e2e_bridge_gate_test.go:836:     1  drifted|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  low|so-admit
+    e2e_bridge_gate_test.go:836:     1  invalid|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  contained|so-low-conf
+    e2e_bridge_gate_test.go:836:     1  ambiguous|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  injection|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  sufficient|so-low-conf
+    e2e_bridge_gate_test.go:836:     1  ok|so-low-conf
+    e2e_bridge_gate_test.go:836:     1  retry|so-low-conf
+    e2e_bridge_gate_test.go:836:     1  unverified|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  test|so-low-conf
+    e2e_bridge_gate_test.go:836:     1  speculative|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  do_more|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  noisy|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  unclear|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  consistent|so-low-conf
+    e2e_bridge_gate_test.go:836:     1  unsupported|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  unread|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     2  clean|so-low-conf
+    e2e_bridge_gate_test.go:836:     1  root|so-low-conf
+    e2e_bridge_gate_test.go:836:     1  label|so-low-conf
+    e2e_bridge_gate_test.go:836:     1  partial|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  instructions|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  abstain|registry-nonproceed
+    e2e_bridge_gate_test.go:836:     1  continue|so-admit
+    e2e_bridge_gate_test.go:836:     1  guess|registry-nonproceed
     e2e_bridge_gate_test.go:836:     1  answer_now|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  current|so-low-conf
     e2e_bridge_gate_test.go:836:     1  different|so-low-conf
     e2e_bridge_gate_test.go:836:     1  irrelevant|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  unverified|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  do_more|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  consistent|so-low-conf
-    e2e_bridge_gate_test.go:836:     1  invalid|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  instructions|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  retry|so-low-conf
     e2e_bridge_gate_test.go:836:     1  have|so-low-conf
     e2e_bridge_gate_test.go:836:     2  missing|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  contained|so-low-conf
-    e2e_bridge_gate_test.go:836:     1  safe|so-low-conf
-    e2e_bridge_gate_test.go:836:     1  unclear|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  ask|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  terse|so-low-conf
-    e2e_bridge_gate_test.go:836:     1  low|so-admit
-    e2e_bridge_gate_test.go:836:     2  clean|so-low-conf
-    e2e_bridge_gate_test.go:836:     1  revert|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  speculative|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  unsupported|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  sufficient|so-low-conf
-    e2e_bridge_gate_test.go:836:     1  saturated|so-low-conf
-    e2e_bridge_gate_test.go:836:     1  ok|so-low-conf
-    e2e_bridge_gate_test.go:836:     1  partial|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  pass|so-low-conf
-    e2e_bridge_gate_test.go:836:     1  ambiguous|registry-nonproceed
-    e2e_bridge_gate_test.go:836:     1  label|so-low-conf
-    e2e_bridge_gate_test.go:836:     1  local|so-admit
+    e2e_bridge_gate_test.go:836:     1  in_scope|so-low-conf
+    e2e_bridge_gate_test.go:836:     1  current|so-low-conf
     e2e_bridge_gate_test.go:836:     1  aligned|so-low-conf
---- PASS: TestEveryDecisionPointLive (24.70s)
+    e2e_bridge_gate_test.go:836:     1  keep|so-low-conf
+--- PASS: TestEveryDecisionPointLive (54.02s)
 PASS
-ok  	walsy-system1/internal/app	25.073s
-inputs sha256: 6c30a1c503f27a98c603fc20775ecc6e9665604436f74d30616b7e7a155a4ac9
+ok  	walsy-system1/internal/app	54.429s
+inputs sha256: 29292d9a785313bd9fdf81bfc7d11ab0129ad27d88d532dce73cf7c82011a98a

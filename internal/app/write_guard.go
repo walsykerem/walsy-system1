@@ -977,26 +977,37 @@ func shellExpansion(body string) bool {
 			escaped = false
 			continue
 		}
-		if c == '\\' && !single {
+		if single {
+			if c == '\'' {
+				single = false
+			}
+			continue
+		}
+		if double {
+			switch c {
+			case '\\':
+				escaped = true
+			case '"':
+				double = false
+			case '`', '$':
+				return true
+			}
+			continue
+		}
+		if c == '\\' {
 			escaped = true
 			continue
 		}
 		if c == '\'' {
-			single = !single
-			continue
-		}
-		if single {
+			single = true
 			continue
 		}
 		if c == '"' {
-			double = !double
+			double = true
 			continue
 		}
 		if c == '`' || c == '$' {
 			return true
-		}
-		if double {
-			continue
 		}
 		if (c == '>' || c == '<') && i+1 < len(body) && body[i+1] == '(' {
 			return true
@@ -4212,25 +4223,35 @@ func shellGuardExpansion(body string) bool {
 			escaped = false
 			continue
 		}
-		if c == '\\' && !single {
+		if single {
+			if c == '\'' {
+				single = false
+				wordStart = false
+			}
+			continue
+		}
+		if double {
+			if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				double = false
+				wordStart = false
+			}
+			continue
+		}
+		if c == '\\' {
 			escaped = true
 			wordStart = false
 			continue
 		}
 		if c == '\'' {
-			single = !single
+			single = true
 			wordStart = false
-			continue
-		}
-		if single {
 			continue
 		}
 		if c == '"' {
-			double = !double
+			double = true
 			wordStart = false
-			continue
-		}
-		if double {
 			continue
 		}
 		switch c {

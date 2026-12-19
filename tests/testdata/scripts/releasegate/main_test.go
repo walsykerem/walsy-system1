@@ -138,6 +138,14 @@ func writeEvidence(t *testing.T, root string) {
 	if err := os.WriteFile(filepath.Join(appDir, "decision_items.json"), []byte("{}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	for _, dir := range []string{filepath.Join(appDir, "web"), filepath.Join(root, "cmd")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module fixture\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	// Every cited file carries the anchors and the shape checkEvidence
 	// requires, so a fixture is a plausible transcript rather than a stub.
 	digest, err := claimTextFingerprint(root)
@@ -204,7 +212,7 @@ func TestFinalgateEvidenceUnreadableTreeFailsClosed(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
 	err := checkEvidence(root)
-	if err == nil || !strings.Contains(err.Error(), "cannot count app tests") {
+	if err == nil || !strings.Contains(err.Error(), "count tests") {
 		t.Fatalf("checkEvidence(unreadable test tree) = %v, want fail-closed count error", err)
 	}
 }

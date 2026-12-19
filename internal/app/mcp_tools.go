@@ -52,13 +52,7 @@ func runToolsServer(in io.Reader, out io.Writer) {
 		var idemKey [32]byte
 		cacheable := false
 		if req.Method == "tools/call" && replayableTool(req.Params) {
-			h := sha256.New()
-			h.Write(req.ID)
-			h.Write([]byte{0})
-			h.Write([]byte(strconv.FormatUint(d.pin.generation(), 10)))
-			h.Write([]byte{0})
-			h.Write([]byte(canonicalReplayJSON(req.Params)))
-			h.Sum(idemKey[:0])
+			idemKey = d.replayKey(req.ID, req.Params)
 			cacheable = true
 			if cached, ok := replies.get(idemKey); ok {
 				_ = enc.Encode(cached)
@@ -88,6 +82,25 @@ func runToolsServer(in io.Reader, out io.Writer) {
 			return
 		}
 	}
+}
+
+// replayKey binds a cached tool reply to the request, engine generation and
+// pinned oracle identity, so a retry after identity rotation is not replayed.
+func (d *decisionBridge) replayKey(id, params []byte) [32]byte {
+	h := sha256.New()
+	h.Write(id)
+	h.Write([]byte{0})
+	h.Write(strconv.AppendUint([]byte{}, d.pin.generation(), 10))
+	pin, endpoint := d.pinIdentity()
+	h.Write([]byte{0})
+	h.Write(pin)
+	h.Write([]byte{0})
+	h.Write([]byte(endpoint))
+	h.Write([]byte{0})
+	h.Write([]byte(canonicalReplayJSON(params)))
+	var out [32]byte
+	h.Sum(out[:0])
+	return out
 }
 
 const (
@@ -490,6 +503,11 @@ func toolsDecideWithBridge(item, state, phase string, strict bool, bridge *decis
 		return toolsError("model unavailable or answer outside the item's label set")
 	}
 	admitted := it.admits(d.Choice) && aboveThreshold(d.Conf, thr, strict)
+	if strict && d.CacheHit {
+		// A bucket-only hit cannot reconstruct a strict comparison inside the
+		// 0.8 bucket; reuse the exact comparison the live admit recorded.
+		admitted = it.admits(d.Choice) && d.StrictPass
+	}
 	reply := decideReply{
 		Item: item, Label: d.Choice, Confidence: d.Conf, Admitted: admitted,
 		ProceedLabels: it.Proceed, Action: it.Action[d.Choice],

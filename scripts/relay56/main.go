@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -432,7 +433,68 @@ func check(name, got string, want ...string) {
 // checkForward asserts the call was passed through unchanged: the answer must
 // be the upstream echo of the same tools/call with the same argument, and must
 // carry no error. A blocked call answers with an error instead, so it fails.
-func checkForward(name string, m map[string]any, wantArg string) {
+var harnessParamValues = map[string]any{
+	"need_label": true,
+	"no_scratch": true,
+	"safe":       true,
+	"reversible": true,
+	"authority":  true,
+	"calibrated": true,
+	"opt_in":     true,
+	"phase":      "before-model",
+}
+
+func verifyForwarded(m map[string]any, want frame) error {
+	if m == nil {
+		return fmt.Errorf("no reply")
+	}
+	if want.Method == "" || m["method"] != want.Method {
+		return fmt.Errorf("not a forwarded call: %.110s", msg(m))
+	}
+	if len(want.Params) == 0 {
+		return fmt.Errorf("no expected params")
+	}
+	var decoded any
+	if err := json.Unmarshal(want.Params, &decoded); err != nil {
+		return fmt.Errorf("expected params: %w", err)
+	}
+	expected, ok := decoded.(map[string]any)
+	if !ok {
+		return fmt.Errorf("expected params are not an object")
+	}
+	gotAny, ok := m["params"]
+	if !ok {
+		return fmt.Errorf("reply has no params")
+	}
+	got, ok := gotAny.(map[string]any)
+	if !ok {
+		return fmt.Errorf("reply params are not an object")
+	}
+	for k, wantV := range expected {
+		gotV, ok := got[k]
+		if !ok {
+			return fmt.Errorf("reply params lack %q", k)
+		}
+		if !reflect.DeepEqual(gotV, wantV) {
+			return fmt.Errorf("reply param %q changed", k)
+		}
+	}
+	for k, gotV := range got {
+		if _, ok := expected[k]; ok {
+			continue
+		}
+		allowed, ok := harnessParamValues[k]
+		if !ok {
+			return fmt.Errorf("unexpected reply param %q", k)
+		}
+		if !reflect.DeepEqual(gotV, allowed) {
+			return fmt.Errorf("reply cap param %q changed", k)
+		}
+	}
+	return nil
+}
+
+func checkForward(name string, m map[string]any, want frame, wantArg string) {
 	if wantArg == "" {
 		fmt.Printf("FAIL %-14s no expectation given\n", name)
 		fail++
@@ -448,19 +510,17 @@ func checkForward(name string, m map[string]any, wantArg string) {
 		fail++
 		return
 	}
-	if m["method"] != "tools/call" {
-		fmt.Printf("FAIL %-14s not a forwarded call: %.110s\n", name, msg(m))
-		fail++
-		return
-	}
-	b, _ := json.Marshal(m["params"])
-	if !strings.Contains(string(b), wantArg) {
-		fmt.Printf("FAIL %-14s forwarded args lack %q: %.110s\n", name, wantArg, b)
+	if err := verifyForwarded(m, want); err != nil {
+		fmt.Printf("FAIL %-14s forwarded params changed: %v\n", name, err)
 		fail++
 		return
 	}
 	pass++
 	fmt.Printf("PASS %-14s forwarded unchanged (%s)\n", name, wantArg)
+}
+
+func forwardCall(c *client, name string, want frame, label string) {
+	checkForward(name, c.send(want), want, label)
 }
 
 // checkDisk asserts the refused text never landed, so "the write was refused"
@@ -485,8 +545,8 @@ func checkDisk(name, path, forbidden string) {
 		fail++
 		return
 	}
-	pass++
-	fmt.Printf("PASS %-14s on disk: present without %q (%d B)\n", name, forbidden, len(b))
+	fmt.Printf("FAIL %-14s on disk: file exists without %q in %s (%d B)\n", name, forbidden, path, len(b))
+	fail++
 }
 
 // checkReason asserts the relay audited a decision carrying the given reason
@@ -550,7 +610,7 @@ func main() {
 	c = spawn(ep)
 	handshake(c, 1)
 	_ = os.Remove("/tmp/relay56-b.txt")
-	checkForward("read-ok", c.send(call(2, "read_file", map[string]any{"path": "/tmp/relay56-b.txt"})), "/tmp/relay56-b.txt")
+	forwardCall(c, "read-ok", call(2, "read_file", map[string]any{"path": "/tmp/relay56-b.txt"}), "/tmp/relay56-b.txt")
 	check("diff-secret", msg(c.send(call(3, "write_file", map[string]any{
 		"path":    "/tmp/relay56-b.txt",
 		"content": "-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----\n",
@@ -577,7 +637,7 @@ func main() {
 	}
 	c = spawn(ep)
 	handshake(c, 1)
-	checkForward("wipe-read", c.send(call(2, "read_file", map[string]any{"path": wipe})), wipe)
+	forwardCall(c, "wipe-read", call(2, "read_file", map[string]any{"path": wipe}), wipe)
 	check("diff-wipe", msg(c.send(call(3, "write_file", map[string]any{"path": wipe, "content": ""}))), "this write empties", "blocked")
 	if b, err := readNoFollow(wipe); err != nil || string(b) != "keep this line\n" {
 		fmt.Printf("FAIL wipe-kept     file changed: %q %v\n", b, err)
@@ -600,7 +660,7 @@ func main() {
 	}
 	c = spawn(ep)
 	handshake(c, 1)
-	checkForward("del-read", c.send(call(2, "read_file", map[string]any{"path": del})), del)
+	forwardCall(c, "del-read", call(2, "read_file", map[string]any{"path": del}), del)
 	check("diff-destructive", msg(c.send(call(3, "write_file", map[string]any{"path": del, "content": "line 0\n"}))), "only removes lines", "blocked")
 	if b, err := readNoFollow(del); err != nil || string(b) != body {
 		fmt.Printf("FAIL del-kept       file changed: %d B %v\n", len(b), err)
@@ -625,7 +685,7 @@ func main() {
 	c = spawn(ep)
 	handshake(c, 1)
 	script(answer{Choice: "no", Conf: 0.96})
-	checkForward("generic-no", c.send(call(2, "read_file", map[string]any{"path": "/tmp/relay56-c.txt"})), "/tmp/relay56-c.txt")
+	forwardCall(c, "generic-no", call(2, "read_file", map[string]any{"path": "/tmp/relay56-c.txt"}), "/tmp/relay56-c.txt")
 	c.close()
 
 	// 5) the third tool call spends the last token, the fourth is refused, and
@@ -633,13 +693,13 @@ func main() {
 	c = spawn(ep)
 	handshake(c, 1)
 	for i := 2; i <= 4; i++ {
-		checkForward(fmt.Sprintf("budget-%d", i), c.send(call(i, "read_file", map[string]any{
+		forwardCall(c, fmt.Sprintf("budget-%d", i), call(i, "read_file", map[string]any{
 			"path": fmt.Sprintf("/tmp/relay56-%d.txt", i),
-		})), fmt.Sprintf("/tmp/relay56-%d.txt", i))
+		}), fmt.Sprintf("/tmp/relay56-%d.txt", i))
 	}
 	check("budget-stop", msg(c.send(call(5, "read_file", map[string]any{"path": "/tmp/relay56-5.txt"}))), "budget spent", "initialize")
 	handshake(c, 6)
-	checkForward("budget-refill", c.send(call(7, "read_file", map[string]any{"path": "/tmp/relay56-7.txt"})), "/tmp/relay56-7.txt")
+	forwardCall(c, "budget-refill", call(7, "read_file", map[string]any{"path": "/tmp/relay56-7.txt"}), "/tmp/relay56-7.txt")
 	c.close()
 
 	// 6) so-no: a generic frame the model labels "no" is not an admit, and the
@@ -647,7 +707,7 @@ func main() {
 	c = spawn(ep)
 	handshake(c, 1)
 	script(answer{Choice: "no", Conf: 0.96})
-	checkForward("so-no", c.send(call(2, "read_file", map[string]any{"path": "/tmp/relay56-n.txt"})), "/tmp/relay56-n.txt")
+	forwardCall(c, "so-no", call(2, "read_file", map[string]any{"path": "/tmp/relay56-n.txt"}), "/tmp/relay56-n.txt")
 	checkReason("so-no-audit", c.home, "so-no")
 	c.close()
 
@@ -655,7 +715,7 @@ func main() {
 	c = spawn(ep)
 	handshake(c, 1)
 	script(answer{Choice: "other", Conf: 0.95})
-	checkForward("so-other", c.send(call(2, "read_file", map[string]any{"path": "/tmp/relay56-o.txt"})), "/tmp/relay56-o.txt")
+	forwardCall(c, "so-other", call(2, "read_file", map[string]any{"path": "/tmp/relay56-o.txt"}), "/tmp/relay56-o.txt")
 	checkReason("so-other-audit", c.home, "so-other")
 	c.close()
 
@@ -663,8 +723,8 @@ func main() {
 	// is forwarded with the matching steer.
 	c = spawn(ep)
 	handshake(c, 1)
-	checkForward("no-state", c.send(frame{ID: 2, Method: "tools/call",
-		Params: json.RawMessage(`{"item":"antishirk.todo_ledger","state":"x"}`)}), "antishirk.todo_ledger")
+	forwardCall(c, "no-state", frame{ID: 2, Method: "tools/call",
+		Params: json.RawMessage(`{"item":"antishirk.todo_ledger","state":"x"}`)}, "antishirk.todo_ledger")
 	checkReason("no-state-audit", c.home, "no-state")
 	c.close()
 
@@ -672,8 +732,8 @@ func main() {
 	// instead of the model, and is answered without a decision call.
 	c = spawn(ep)
 	handshake(c, 1)
-	checkForward("layer0-static", c.send(frame{ID: 2, Method: "tools/call",
-		Params: json.RawMessage(`{"name":"read_file","state":"status","arguments":{"path":"/tmp/relay56-s.txt"}}`)}), "/tmp/relay56-s.txt")
+	forwardCall(c, "layer0-static", frame{ID: 2, Method: "tools/call",
+		Params: json.RawMessage(`{"name":"read_file","state":"status","arguments":{"path":"/tmp/relay56-s.txt"}}`)}, "/tmp/relay56-s.txt")
 	checkReason("layer0-static-audit", c.home, "layer0-static")
 	c.close()
 

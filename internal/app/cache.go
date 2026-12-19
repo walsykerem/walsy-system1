@@ -260,6 +260,7 @@ type cachedDecision struct {
 	Abstain      bool
 	Label        string
 	Steer        string
+	StrictPass   bool
 	LastDecision soDecision
 }
 

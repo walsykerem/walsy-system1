@@ -19,8 +19,8 @@ var (
 // ValidateClaimFacts keeps quoted mechanical facts in finalgate claims tied to
 // the current checkout, so re-pinning prose cannot bless stale counts/digests.
 func ValidateClaimFacts(root string, claims []Claim) error {
-	if _, err := os.Stat(filepath.Join(root, "go.mod")); os.IsNotExist(err) {
-		return nil
+	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
+		return fmt.Errorf("claim facts: go.mod: %w", err)
 	}
 	manifest, err := ManifestDigest(filepath.Join(root, "walsy-system1.digest.json"))
 	if err != nil {

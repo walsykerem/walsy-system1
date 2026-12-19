@@ -401,7 +401,7 @@ func TestFix14FreshEvidenceMalformedManifestFails(t *testing.T) {
 	if err := os.WriteFile(manifest, []byte(`{"target":{"file_sha256":"nothex"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "cannot read manifest") {
-		t.Fatalf("checkEvidence(malformed manifest) = %v, want cannot read manifest", err)
+	if err := checkEvidence(root); err == nil || !strings.Contains(err.Error(), "binary manifest") {
+		t.Fatalf("checkEvidence(malformed manifest) = %v, want binary manifest refusal", err)
 	}
 }

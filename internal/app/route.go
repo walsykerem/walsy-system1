@@ -34,6 +34,10 @@ type routeResult struct {
 	// LastDecision is the raw SO answer behind the result, when SO was asked.
 	// Bucket-only and layer-0 results leave it zero.
 	LastDecision soDecision
+	// StrictPass keeps the exact > threshold admission across the bucket-only
+	// cache. The bucket cannot tell 0.80 from 0.89, so a strict cache hit
+	// otherwise flips an admitted 0.85 answer to refused.
+	StrictPass bool
 }
 
 // stateEnvelope is buildState's output. All fields are user-sourced;
@@ -239,7 +243,7 @@ func buildState(userRequest string) string {
 	dec.UseNumber()
 	var extra any
 	if err := dec.Decode(&obj); err != nil || obj == nil || dec.Decode(&extra) != io.EOF {
-		text := scrubText(userRequest)
+		text := scrubText(stripPromptAssignments(stripInvisibles(userRequest)))
 		b, _ := json.Marshal(stateEnvelope{State: text, Item: inferItem("", "", "", text)})
 		return string(b)
 	}
@@ -601,7 +605,8 @@ func routeDecision(d soDecision, item *decisionItem, thr float64, p *pin) routeR
 		if p != nil {
 			p.markSuccess(p.current().Name)
 		}
-		r := routeResult{Decision: decPin, Reason: "so-admit", Covered: true, ConfBucket: bucket}
+		r := routeResult{Decision: decPin, Reason: "so-admit", Covered: true, ConfBucket: bucket,
+			StrictPass: aboveThreshold(d.Conf, thr, true)}
 		if item != nil {
 			r.Label, r.Steer = d.Choice, item.Action[d.Choice]
 		}

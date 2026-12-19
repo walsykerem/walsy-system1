@@ -1628,10 +1628,14 @@ func checkWriteGuardUnquotedGlobAndTildeUserFailClosed(t *testing.T) {
 	if p := rawPath("~root/x"); p != "" {
 		t.Fatalf("~user path licensed as %q", p)
 	}
-	for _, body := range []string{"tee >~root/x", "cat <~root/x", "A=~root/x tee out", "echo :~root/x"} {
+	for _, body := range []string{"tee >~root/x", "cat <~root/x", "A=~root/x tee out", "echo :~root/x",
+		`echo "don't"; tee /tmp/*`, `echo "don't" ~root/x`} {
 		if !shellGuardExpansion(body) {
 			t.Fatalf("unquoted tilde expansion after operator not caught: %q", body)
 		}
+	}
+	if shellGuardExpansion(`echo "don't *"`) {
+		t.Fatal("quoted glob inside double quotes flagged as expansion")
 	}
 }
 

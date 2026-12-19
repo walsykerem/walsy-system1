@@ -816,23 +816,28 @@ func toComboStepsWithKeys(view providersResponse, steps []stateStep, keys map[st
 	return runSteps
 }
 
-func runComboSteps(view providersResponse, steps []stateStep) (ComboOutcome, error) {
+func runComboSteps() ([]stateStep, ComboOutcome, error) {
+	stateMu.Lock()
+	view, err := providerView()
+	if err != nil {
+		stateMu.Unlock()
+		return nil, ComboOutcome{}, err
+	}
+	steps, err := loadCombo()
+	if err != nil {
+		stateMu.Unlock()
+		return nil, ComboOutcome{}, err
+	}
 	names := make([]string, 0, len(steps))
 	for _, s := range steps {
 		names = append(names, s.Provider)
 	}
-	stateMu.Lock()
-	freshView, err := providerView()
-	if err != nil {
-		stateMu.Unlock()
-		return ComboOutcome{}, err
-	}
 	keys, err := snapshotKeysLocked(names)
 	stateMu.Unlock()
 	if err != nil {
-		return ComboOutcome{}, err
+		return nil, ComboOutcome{}, err
 	}
-	return RunCombo(toComboStepsWithKeys(freshView, steps, keys), 0), nil
+	return steps, RunCombo(toComboStepsWithKeys(view, steps, keys), 0), nil
 }
 
 // soReleaseComplete asks the same SO endpoint the decision hub uses for a

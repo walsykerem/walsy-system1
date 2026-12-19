@@ -934,17 +934,7 @@ func uiComboSheet(w http.ResponseWriter, r *http.Request) {
 }
 
 func uiComboRun(w http.ResponseWriter) {
-	view, err := providerView()
-	if err != nil {
-		renderPage(w, uiPage{Title: "Combo Run", Msg: "STATE UNAVAILABLE", ComboResultMode: true})
-		return
-	}
-	steps, err := loadCombo()
-	if err != nil {
-		renderPage(w, uiPage{Title: "Combo Run", Msg: "STATE UNAVAILABLE", ComboResultMode: true})
-		return
-	}
-	out, err := runComboSteps(view, steps)
+	steps, out, err := runComboSteps()
 	if err != nil {
 		renderPage(w, uiPage{Title: "Combo Run", Msg: "STATE UNAVAILABLE", ComboResultMode: true})
 		return

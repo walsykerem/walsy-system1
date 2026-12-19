@@ -9,12 +9,21 @@ import (
 )
 
 func TestR4BraceExpansionHandlesQuotedAndEscapedSpaces(t *testing.T) {
-	for _, body := range []string{`tee {a,"b c"}`, `tee {a,b\ c}`, `cp x{1..2} /tmp/`} {
+	for _, body := range []string{
+		`tee {a,"b c"}`, `tee {a,b\ c}`, `cp x{1..2} /tmp/`,
+		`echo "don't" $HOME/x`,
+		"echo \"it's\" `id`",
+		`echo "it's" $(id)`,
+	} {
 		if !shellExpansion(body) {
 			t.Errorf("shellExpansion(%q) = false, want true", body)
 		}
 	}
-	for _, body := range []string{`echo "{a,b}"`, `echo 'x{a,b}'`, `echo "{}"`} {
+	for _, body := range []string{
+		`echo "{a,b}"`, `echo 'x{a,b}'`, `echo "{}"`,
+		`echo "don't \$HOME"`,
+		`echo 'don'\''t $HOME'`,
+	} {
 		if shellExpansion(body) {
 			t.Errorf("shellExpansion(%q) = true, want false", body)
 		}

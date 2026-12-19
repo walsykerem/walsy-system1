@@ -918,8 +918,18 @@ func (c *receiptChain) appendReceipt(r receipt) (string, error) {
 			return err
 		} else if !st.Mode().IsRegular() {
 			return errReceiptUnsafeFile
-		} else if cacheUsed && !rotated && !c.stamp.matches(st) {
-			return errReceiptUnsafeFile
+		} else if cacheUsed && !rotated {
+			if !c.stamp.matches(st) {
+				return errReceiptUnsafeFile
+			}
+			hp, err := receiptHeadPath()
+			if err != nil {
+				return err
+			}
+			recorded, err := readReceiptHead(hp)
+			if err != nil || strings.TrimSpace(string(recorded)) != hex.EncodeToString(c.head) {
+				return errReceiptUnsafeFile
+			}
 		}
 		if err := f.Chmod(0600); err != nil {
 			return err

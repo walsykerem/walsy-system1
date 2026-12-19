@@ -500,13 +500,46 @@ func appInputDigest(root string) (string, error) {
 	}
 	paths = append(paths, filepath.Join(dir, "decision_items.json"))
 	sort.Strings(paths)
-	h := sha256.New()
+	type digestEntry struct {
+		label string
+		path  string
+	}
+	entries := make([]digestEntry, 0, len(paths)+5)
 	for _, path := range paths {
-		raw, err := os.ReadFile(path)
+		entries = append(entries, digestEntry{filepath.Base(path), path})
+	}
+	_, gitErr := os.Stat(filepath.Join(root, ".git"))
+	realCheckout := gitErr == nil
+	extra := []struct {
+		rel      string
+		required bool
+	}{
+		{"internal/app/web/index.html", true},
+		{"internal/app/web/style.css", true},
+		{"version.go", true},
+		{"go.mod", true},
+		{"go.sum", false},
+	}
+	for _, item := range extra {
+		path := filepath.Join(root, filepath.FromSlash(item.rel))
+		if _, err := os.ReadFile(path); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				if realCheckout && item.required {
+					return "", fmt.Errorf("missing core input %s", item.rel)
+				}
+				continue
+			}
+			return "", err
+		}
+		entries = append(entries, digestEntry{item.rel, path})
+	}
+	h := sha256.New()
+	for _, entry := range entries {
+		raw, err := os.ReadFile(entry.path)
 		if err != nil {
 			return "", err
 		}
-		fmt.Fprintf(h, "%s\x00%d\x00", filepath.Base(path), len(raw))
+		fmt.Fprintf(h, "%s\x00%d\x00", entry.label, len(raw))
 		h.Write(raw)
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
