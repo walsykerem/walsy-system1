@@ -252,6 +252,9 @@ func isAssignOp(tok string) bool {
 }
 
 // scrubText handles non-JSON user text: strips secrets and auth tokens, then redacts credential spans.
+// shortcut: the scan is per frame, so a credential split across two frames is
+// not redacted. Upgrade when a transport starts writing multi-frame payloads to
+// one log line.
 func scrubText(s string) string {
 	s = stripInvisibles(s)
 	fields := strings.Fields(s)

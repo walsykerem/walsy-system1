@@ -231,6 +231,16 @@ func TestArgsDestructiveCheck(t *testing.T) {
 		`{"command":"'rm' -rf /tmp/x"}`,
 		`{"command":"\"rm\" -rf /tmp/x"}`,
 		`{"command":"r'm' -rf /tmp/x"}`,
+		// Wholesale deleters outside rm/dd/truncate: a force clean, a forced
+		// push (itself or the lease form) and find -delete all destroy state a
+		// diff cannot represent.
+		`{"command":"git clean -fdx"}`,
+		`{"command":"git clean -fd"}`,
+		`{"command":"git -C /repo clean -fd"}`,
+		`{"command":"git push --force origin main"}`,
+		`{"command":"git push --force-with-lease origin main"}`,
+		`{"command":"git push -f origin main"}`,
+		`{"command":"find . -name '*.tmp' -delete"}`,
 	}
 	for _, args := range destructive {
 		v := argsDestructiveCheck("bash", []byte(args))
@@ -244,6 +254,10 @@ func TestArgsDestructiveCheck(t *testing.T) {
 		{"bash", `{"command":"go test ./..."}`},
 		{"bash", `{"command":["go","test","./..."]}`},
 		{"bash", `{"command":"grep -rn rm ./internal"}`},
+		{"bash", `{"command":"git clean -n"}`},         // dry run, nothing removed
+		{"bash", `{"command":"git push origin main"}`}, // fast-forward push
+		{"bash", `{"command":"find . -name '*.tmp'"}`}, // lists, does not delete
+		{"bash", `{"command":"git clean --dry-run"}`},  // no force flag: nothing removed
 	} {
 		if v := argsDestructiveCheck(c.tool, []byte(c.args)); v.Refuse {
 			t.Errorf("argsDestructiveCheck(%s, %s) refused: %+v", c.tool, c.args, v)

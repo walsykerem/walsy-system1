@@ -32,11 +32,11 @@ var diffEnvRef = regexp.MustCompile(`^\$(?:\{[^}]*\}|[A-Z_][A-Z0-9_]*)$`)
 // destructiveCommand shapes a shell command that removes or overwrites data
 // wholesale, where there is no file body to diff. The leading class includes a
 // quote or backtick, because raw arguments and shell substitution wrap the command in one.
-// shortcut: long-option and path-prefixed forms of rm/truncate are matched;
-// other wholesale deleters (find -delete, git clean, redirect-to-empty) are
+// shortcut: long-option and path-prefixed forms of rm/truncate are matched,
+// as are find -delete, git clean -f and git push --force; redirect-to-empty is
 // not. Upgrade when a client ships tools/list schemas that name a shell, so the
 // scan can be wider.
-var destructiveCommand = regexp.MustCompile("(?i)(^|[\\s;&|(\"'\\x60])(?:\\S*/)?(rm\\s+[^|;&\\n]*(?:-[firvdR]*[rfR][firvdR]*\\b|--(?:r|f)[a-z-]*)|mkfs(\\.[a-z0-9]+)?\\b|dd\\s+[^|;]*\\bof=|shred\\b|truncate\\s+(-s\\s*|--size[=\\s]*)?0\\b)")
+var destructiveCommand = regexp.MustCompile(`(?i)(^|[\s;&|("'\x60])(?:\S*/)?(rm\s+[^|;&\n]*(?:-[firvdR]*[rfR][firvdR]*\b|--(?:r|f)[a-z-]*)|\bmkfs(\.[a-z0-9]+)?\b|dd\s+[^|;]*\bof=|shred\b|truncate\s+(-s\s*|--size[=\s]*)?0\b|\bfind\s+[^|;&\n]*\s-delete\b|\bgit\s+(?:-[Cc]\s+\S+\s+)?clean\s+(?:[^|;&\n]*\s)?-[a-zA-Z]*f|\bgit\s+(?:-[Cc]\s+\S+\s+)?push\s+[^|;&\n]*(?:--force(?:-with-lease)?\b|(?:[^|;&\n]*\s)?-[a-zA-Z]*f\b))`)
 
 // diffSecurityCheck is the write gate's security precheck: it scans only the
 // lines the write ADDS, so a file that already carries a secret does not block
