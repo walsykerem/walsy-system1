@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestLoop14KeytestRetryKeepsButtonDisabledUntilRetryFinishes(t *testing.T) {
+func TestLoop14Keytest403DoesNotAdvanceModel(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node not installed")
@@ -50,26 +50,26 @@ global.document = {
     return null;
   }
 };
-let calls = 0, resolveSecond;
+let calls = 0, resolveFirst;
 global.fetch = function () {
   calls++;
-  if (calls === 1) {
-    return Promise.resolve({ok: true, status: 200, json: () => Promise.resolve({status: 403, result: 'KEY REJECTED'})});
-  }
   return new Promise(resolve => {
-    resolveSecond = () => resolve({ok: true, status: 200, json: () => Promise.resolve({status: 200, result: 'KEY OK'})});
+    resolveFirst = () => resolve({ok: true, status: 200, json: () => Promise.resolve({status: 403, result: 'KEY REJECTED'})});
   });
 };
 ` + block + `
 (async () => {
   btnMock.click();
   await new Promise(r => setTimeout(r, 0));
-  assert.strictEqual(calls, 2, 'auto-advance starts the next model request');
-  assert.strictEqual(btnMock.disabled, true, 'button stays disabled while the retry is pending');
-  resolveSecond();
+  assert.strictEqual(calls, 1, 'only the selected model is probed');
+  assert.strictEqual(btnMock.disabled, true, 'button stays disabled while the probe is pending');
+  resolveFirst();
   await new Promise(r => setTimeout(r, 0));
-  assert.strictEqual(btnMock.disabled, false, 'button re-enables after the retry finishes');
-  assert.strictEqual(resultMock.textContent, 'KEY OK');
+  assert.strictEqual(calls, 1, 'a 403 does not start another model request');
+  assert.strictEqual(modelMock.value, 'm1', 'select does not advance to a later model');
+  assert.strictEqual(modelMock.selectedIndex, 0);
+  assert.strictEqual(resultMock.textContent, 'KEY REJECTED');
+  assert.strictEqual(btnMock.disabled, false, 'button re-enables after the probe finishes');
 })().catch(e => { console.error(e); process.exit(1); });
 `
 	dir := t.TempDir()
