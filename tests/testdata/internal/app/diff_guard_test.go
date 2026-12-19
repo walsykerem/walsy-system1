@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -224,6 +225,10 @@ func TestArgsDestructiveCheck(t *testing.T) {
 		`{"command":"truncate -s 0K data.db"}`,
 		`{"command":"truncate --size=00 data.db"}`,
 		`{"command":"truncate -s +0K data.db"}`,
+		`{"command":"truncate -s 0Z data.db"}`,
+		`{"command":"truncate -s 0Q data.db"}`,
+		`{"command":"truncate -r /dev/null data.db"}`,
+		`{"command":"truncate --reference=/dev/zero data.db"}`,
 		`{"command":"rm -r -f /tmp/x"}`,
 		`{"command":"rm -f -r /tmp/x"}`,
 		`{"command":"dd if=/dev/zero of=/dev/sda bs=1M"}`,
@@ -263,6 +268,15 @@ func TestArgsDestructiveCheck(t *testing.T) {
 		v := argsDestructiveCheck("bash", []byte(args))
 		if !v.Refuse || v.Code != "diff-dangerous-command" || v.Steer == "" {
 			t.Errorf("argsDestructiveCheck(bash, %s) = %+v, want refusal", args, v)
+		}
+	}
+	for _, command := range []string{"rm -\\\nf data.db", "truncate -\\\ns 0 data.db"} {
+		args, err := json.Marshal(map[string]string{"command": command})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v := argsDestructiveCheck("bash", args); !v.Refuse || v.Code != "diff-dangerous-command" {
+			t.Errorf("argsDestructiveCheck(bash, %q) = %+v, want refusal", command, v)
 		}
 	}
 	for _, c := range []struct{ tool, args string }{

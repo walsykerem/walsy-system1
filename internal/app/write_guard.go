@@ -877,6 +877,20 @@ func shellWrites(tool string, args json.RawMessage) ([]string, bool) {
 			}
 			out = append(out, targets...)
 		case []any:
+			if lowerArgKey(k) == "commands" {
+				for _, item := range v {
+					body, ok := item.(string)
+					if !ok {
+						return nil, false
+					}
+					targets, ok := shellWriteTargetsChecked(body)
+					if !ok {
+						return nil, false
+					}
+					out = append(out, targets...)
+				}
+				continue
+			}
 			parts := make([]string, 0, len(v))
 			for _, item := range v {
 				body, ok := item.(string)

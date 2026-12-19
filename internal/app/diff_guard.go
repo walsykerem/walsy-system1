@@ -36,7 +36,7 @@ var diffEnvRef = regexp.MustCompile(`^\$(?:\{[^}]*\}|[A-Z_][A-Z0-9_]*)$`)
 // as are find -delete, git clean -f and git push --force; redirect-to-empty is
 // not. Upgrade when a client ships tools/list schemas that name a shell, so the
 // scan can be wider.
-var destructiveCommand = regexp.MustCompile(`(?i)(^|[\s;&|("'\x60])(?:\S*/)?(rm\s+[^|;&\n]*(?:-[firvdR]*[rfR][firvdR]*\b|--(?:r|f)[a-z-]*)|\bmkfs(\.[a-z0-9]+)?\b|dd\s+[^|;]*\bof=|shred\b|truncate\s+[^|;&\n]*(?:-s\s*|--size[=\s]*)\+?0+[kmgtpeKMGTPE]?(?:[iI]?[bB])?\b|\bfind\s+[^|;&\n]*\s-delete\b|\bgit\s+(?:(?:-[Cc]|--git-dir|--work-tree)(?:=|\s+)\S+\s+)?clean\s+(?:[^|;&\n]*\s)?(?:-[a-zA-Z]*f|--force\b)|\bgit\s+(?:(?:-[Cc]|--git-dir|--work-tree)(?:=|\s+)\S+\s+)?reset\s+[^|;&\n]*--hard\b|\bgit\s+(?:(?:-[Cc]|--git-dir|--work-tree)(?:=|\s+)\S+\s+)?stash\s+(?:[^|;&\n]*\s)?(?:clear|drop)\b|\bgit\s+(?:(?:-[Cc]|--git-dir|--work-tree)(?:=|\s+)\S+\s+)?push\s+[^|;&\n]*(?:--force(?:-with-lease)?\b|(?:[^|;&\n]*\s)?-[a-zA-Z]*f\b|(?:[^|;&\n]*\s)?\+[A-Za-z0-9._/@^{}-]+(?::[A-Za-z0-9._/@^{}-]+)?))`)
+var destructiveCommand = regexp.MustCompile(`(?i)(^|[\s;&|("'\x60])(?:\S*/)?(rm\s+[^|;&\n]*(?:-[firvdR]*[rfR][firvdR]*\b|--(?:r|f)[a-z-]*)|\bmkfs(\.[a-z0-9]+)?\b|dd\s+[^|;]*\bof=|shred\b|truncate\s+[^|;&\n]*(?:(?:-s\s*|--size[=\s]*)\+?0+[kmgtpezyrqKMGTPEZYRQ]?(?:[iI]?[bB])?\b|(?:-r\s*|--reference[=\s]*)(?:\S*/)?(?:null|zero)\b)|\bfind\s+[^|;&\n]*\s-delete\b|\bgit\s+(?:(?:-[Cc]|--git-dir|--work-tree)(?:=|\s+)\S+\s+)?clean\s+(?:[^|;&\n]*\s)?(?:-[a-zA-Z]*f|--force\b)|\bgit\s+(?:(?:-[Cc]|--git-dir|--work-tree)(?:=|\s+)\S+\s+)?reset\s+[^|;&\n]*--hard\b|\bgit\s+(?:(?:-[Cc]|--git-dir|--work-tree)(?:=|\s+)\S+\s+)?stash\s+(?:[^|;&\n]*\s)?(?:clear|drop)\b|\bgit\s+(?:(?:-[Cc]|--git-dir|--work-tree)(?:=|\s+)\S+\s+)?push\s+[^|;&\n]*(?:--force(?:-with-lease)?\b|(?:[^|;&\n]*\s)?-[a-zA-Z]*f\b|(?:[^|;&\n]*\s)?\+[A-Za-z0-9._/@^{}-]+(?::[A-Za-z0-9._/@^{}-]+)?))`)
 
 // diffSecurityCheck is the write gate's security precheck: it scans only the
 // lines the write ADDS, so a file that already carries a secret does not block
@@ -241,7 +241,7 @@ func flattenArgStrings(v any) string {
 // mentions "rm" is not refused.
 func argsDestructiveCheck(tool string, args json.RawMessage) diffVerdict {
 	raw := argText(args)
-	folded := strings.NewReplacer("\"", "", "'", "", "\\", "", ":", " ").Replace(raw)
+	folded := strings.NewReplacer("\\\r\n", "", "\\\n", "", "\"", "", "'", "", "\\", "", ":", " ").Replace(raw)
 	if isCommandTool(tool) && (destructiveCommand.MatchString(raw) || destructiveCommand.MatchString(folded)) {
 		return diffVerdict{Refuse: true, Code: "diff-dangerous-command", Steer: diffSteer("diff-dangerous-command", "")}
 	}

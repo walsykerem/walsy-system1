@@ -2864,6 +2864,30 @@ func TestWriteGuardLicenceCapNamesTheCap(t *testing.T) {
 	}
 }
 
+func TestWriteGuardPluralCommandsScanEachShellLine(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "out.txt")
+	call := json.RawMessage(`{"commands":["ls","echo hi > ` + out + `","printf x >> ` + filepath.Join(dir, "two.txt") + `"]}`)
+	targets, ok := shellWrites("run_commands", call)
+	if !ok || !containsString(targets, out) || !containsString(targets, filepath.Join(dir, "two.txt")) {
+		t.Fatalf("plural commands targets = %q ok=%v, want both shell redirects", targets, ok)
+	}
+	g := newWriteGuard()
+	reason, blocked := g.check("run_commands", call)
+	if !blocked || !strings.Contains(reason, "never touched") {
+		t.Fatalf("plural commands unread write: blocked=%v reason=%q", blocked, reason)
+	}
+}
+
+func containsString(values []string, want string) bool {
+	for _, v := range values {
+		if v == want {
+			return true
+		}
+	}
+	return false
+}
+
 // A command runner carrying a payload key the guard does not know must fail
 // closed, not relay the command as if it were read-only metadata.
 func TestWriteGuardUnknownCommandPayloadFailsClosed(t *testing.T) {
