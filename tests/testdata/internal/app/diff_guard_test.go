@@ -237,9 +237,17 @@ func TestArgsDestructiveCheck(t *testing.T) {
 		`{"command":"git clean -fdx"}`,
 		`{"command":"git clean -fd"}`,
 		`{"command":"git -C /repo clean -fd"}`,
+		`{"command":"git clean --force"}`,
+		`{"command":"git clean -d --force"}`,
+		`{"command":"git --work-tree=/tmp clean -fdx"}`,
+		`{"command":"git --git-dir=/tmp/x clean -fdx"}`,
+		`{"command":"git reset --hard"}`,
 		`{"command":"git push --force origin main"}`,
 		`{"command":"git push --force-with-lease origin main"}`,
 		`{"command":"git push -f origin main"}`,
+		`{"command":"git push origin +main"}`,
+		`{"command":"git stash clear"}`,
+		`{"command":"git stash drop stash@{0}"}`,
 		`{"command":"find . -name '*.tmp' -delete"}`,
 	}
 	for _, args := range destructive {
@@ -258,6 +266,8 @@ func TestArgsDestructiveCheck(t *testing.T) {
 		{"bash", `{"command":"git push origin main"}`}, // fast-forward push
 		{"bash", `{"command":"find . -name '*.tmp'"}`}, // lists, does not delete
 		{"bash", `{"command":"git clean --dry-run"}`},  // no force flag: nothing removed
+		{"bash", `{"command":"git stash list"}`},       // lists stashes, drops none
+		{"bash", `{"command":"git reset --soft HEAD~1"}`},
 	} {
 		if v := argsDestructiveCheck(c.tool, []byte(c.args)); v.Refuse {
 			t.Errorf("argsDestructiveCheck(%s, %s) refused: %+v", c.tool, c.args, v)
