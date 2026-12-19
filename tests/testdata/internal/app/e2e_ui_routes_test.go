@@ -284,6 +284,47 @@ func TestUirProviderKeyTestProbesLoopback(t *testing.T) {
 	uirRedirect(t, uirForm(t, h, "/ui/providers/keys", url.Values{"name": {"UIR-OK"}, "action": {"test"}, "index": {"9"}}), "INVALID KEY")
 }
 
+// TEST must take its key-and-base snapshot under the provider locks that
+// endpoint saves hold, so an old key can never be paired with a new host.
+func TestUirKeytestSnapshotWaitsForProviderLocks(t *testing.T) {
+	h, _ := uirHandler(t)
+	up := uirLoopback(t, http.StatusOK)
+	uirRedirect(t, uirForm(t, h, "/ui/providers", addProviderForm("UIR-SNAP", up.URL, "K")), "PROVIDER SAVED")
+	uirRedirect(t, uirForm(t, h, "/ui/providers/keys", url.Values{"name": {"UIR-SNAP"}, "action": {"add"}, "key": {paritySecret}}), "KEY ADDED")
+	keyPath, err := keyFilePath("UIR-SNAP")
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked, release := make(chan struct{}), make(chan struct{})
+	lockDone := make(chan struct{})
+	go func() {
+		_ = withStateFileLocks([]string{"providers.txt", keyLockName(keyPath)}, func() error {
+			close(locked)
+			<-release
+			return nil
+		})
+		close(lockDone)
+	}()
+	<-locked
+	result := make(chan string, 1)
+	go func() { result <- testProviderKey("UIR-SNAP", 1) }()
+	select {
+	case got := <-result:
+		t.Fatalf("probe finished while provider locks were held: %q", got)
+	case <-time.After(150 * time.Millisecond):
+	}
+	close(release)
+	<-lockDone
+	select {
+	case got := <-result:
+		if got != "KEY OK" {
+			t.Fatalf("probe after unlock = %q", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("probe did not finish after unlock")
+	}
+}
+
 // --- provider add / endpoint / reset / remove ---------------------------
 
 func TestUirProviderRemoveRoute(t *testing.T) {

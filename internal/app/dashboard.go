@@ -1018,10 +1018,27 @@ func NewDashboardHandler() http.Handler {
 				return
 			}
 			stateMu.Lock()
-			models, err := loadModels()
-			keys, keyErr := loadKeys(req.Provider)
-			view, viewErr := providerView()
+			var models map[string][]string
+			var keys []string
+			var err, keyErr, lockErr error
+			var view providersResponse
+			var viewErr error
+			keyPath, pathErr := keyFilePath(req.Provider)
+			if pathErr == nil {
+				lockErr = withStateFileLocks([]string{"providers.txt", keyLockName(keyPath)}, func() error {
+					models, err = loadModels()
+					keys, keyErr = loadKeys(req.Provider)
+					view, viewErr = providerView()
+					return nil
+				})
+			} else {
+				lockErr = pathErr
+			}
 			stateMu.Unlock()
+			if lockErr != nil {
+				viewErr = lockErr
+				keyErr = lockErr
+			}
 			if err != nil || len(models[req.Provider]) == 0 {
 				writeJSON(w, http.StatusOK, map[string]any{"status": 400, "result": "NO MODEL CONFIGURED", "winner": ""})
 				return

@@ -456,8 +456,8 @@ func uiProviderKey(w http.ResponseWriter, r *http.Request) {
 		}
 		uiGo(w, r, target, "KEY ADDED")
 	case "test":
-		// Read-only probe: run it without stateMu so its 2s client cannot stall
-		// every other dashboard write.
+		// The probe runs without stateMu; testProviderKey takes a short locked
+		// snapshot of the key and base so its 2s client cannot stall writes.
 		index, err := strconv.Atoi(form.Get("index"))
 		if err != nil {
 			uiGo(w, r, target, "INVALID KEY")
