@@ -25,9 +25,9 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 | Durum ve güvenlik | 6 dosya | 0700/0600 state, anahtar redaction, receipt zinciri | 5/5 |
 | Dashboard ve UI | 5 dosya | Web UI, süreç başlatma, tek sahiplik claim dosyası | 4/5 |
 | Doğrulama araçları | 5 CLI, 14 CI workflow, 24 finalgate claim | Digest pinleme, transcript, sürüm kapıları | 5/5 disiplin, 3/5 maliyet |
-| Testler | 146 dosya, 50.744 satır | 1068 test fonksiyonu, 900 app testi | 4/5 kapsam, 2/5 bakım |
+| Testler | 146 dosya, 50.764 satır | 1069 test fonksiyonu, 900 app testi | 4/5 kapsam, 2/5 bakım |
 
-Üretim kodu 25.235 satır. Test kodu 50.744 satır. Oran 2.0 test satırı karşılığı 1 üretim satırı.
+Üretim kodu 25.235 satır. Test kodu 50.764 satır. Oran 2.0 test satırı karşılığı 1 üretim satırı.
 
 ## Güçlü yönler
 

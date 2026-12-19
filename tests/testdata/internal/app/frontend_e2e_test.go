@@ -761,3 +761,23 @@ func TestE2EFrontendSecretsNeverPrinted(t *testing.T) {
 		t.Error("home did not reflect the key write")
 	}
 }
+
+// Sheet TEST probes only the selected model: a 403 or 404 ends the run per
+// docs/SURFACES.md and must not silently switch the select to a later model.
+func TestE2EFrontendKeytestDoesNotAdvanceModel(t *testing.T) {
+	srv, _ := feServer(t)
+	c := feClient(t)
+	home := feHome(t, c, srv)
+	for _, gone := range []string{
+		"keyModel.selectedIndex + 1",
+		"keyModel.value = next.value",
+		"j.status === 403 || j.status === 404",
+	} {
+		if strings.Contains(home, gone) {
+			t.Errorf("keytest script still has next-model retry: %q", gone)
+		}
+	}
+	if !strings.Contains(home, "fetch('/api/keytest'") {
+		t.Error("home keytest script missing")
+	}
+}

@@ -486,7 +486,6 @@
       keyBtn.addEventListener('click', function () {
         if (!keyEnabled()) return;
         var provider = document.getElementById('keytest-provider').value;
-        var retry = false;
         keyBtn.disabled = true;
         fetch('/api/keytest', {method: 'POST', headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({provider: provider, model: keyModel.value})})
@@ -496,19 +495,11 @@
           })
           .then(function (j) {
             keyResult.textContent = j.result || '';
-            // A model the endpoint does not serve (forbidden or missing) is
-            // worth trying the next one; a refused request (400) is the
-            // provider's answer and would fail the same way for every model.
-            if (j.status === 403 || j.status === 404) {
-              var options = keyModel.options;
-              var next = options[keyModel.selectedIndex + 1];
-              if (next) { retry = true; keyModel.value = next.value; keyModel.dispatchEvent(new Event('change')); keyBtn.click(); }
-            }
           })
           .catch(function (err) {
             keyResult.textContent = err && err.message ? err.message : 'TEST UNAVAILABLE';
           })
-          .finally(function () { if (!retry) keyBtn.disabled = !keyEnabled(); });
+          .finally(function () { keyBtn.disabled = !keyEnabled(); });
       });
     }
     // The reload above puts the page back at the top; the toast in the URL is
