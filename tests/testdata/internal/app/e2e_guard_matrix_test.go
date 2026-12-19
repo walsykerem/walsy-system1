@@ -643,6 +643,8 @@ func TestGrdDestructiveRegexFamilies(t *testing.T) {
 		`dd if=/dev/zero of=/dev/sda`,
 		`mkfs.ext4 /dev/sda1`,
 		`shred -u secrets.txt`,
+		`find . -delete`,
+		`git clean -fdx`,
 	}
 	for _, cmd := range refused {
 		v := argsDestructiveCheck("bash", []byte(`{"command":`+grdJSON(cmd)+`}`))
@@ -653,8 +655,6 @@ func TestGrdDestructiveRegexFamilies(t *testing.T) {
 	// Not claimed by the regex. Kept as an explicit gap list so the boundary is
 	// visible; widen the pattern (and this table) when these matter.
 	open := []string{
-		`find . -delete`,
-		`git clean -fdx`,
 		`: > important.txt`,
 		`unlink important.txt`,
 	}
