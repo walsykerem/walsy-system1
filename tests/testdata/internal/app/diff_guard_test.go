@@ -215,6 +215,12 @@ func TestArgsDestructiveCheck(t *testing.T) {
 		`{"command":"dd if=/dev/zero of=/dev/sda"}`,
 		`{"command":"shred -u secrets.txt"}`,
 		`{"command":"truncate -s 0 data.db"}`,
+		// Options before -s used to slip past the flag-adjacent pattern.
+		`{"command":"truncate -c -s 0 data.db"}`,
+		`{"command":"truncate -o -s 0 data.db"}`,
+		`{"command":"truncate -r /tmp/ref -s 0 data.db"}`,
+		`{"command":"truncate --size 0 data.db"}`,
+		`{"command":"truncate -s +0 data.db"}`,
 		`{"command":"rm -r -f /tmp/x"}`,
 		`{"command":"rm -f -r /tmp/x"}`,
 		`{"command":"dd if=/dev/zero of=/dev/sda bs=1M"}`,
@@ -262,11 +268,12 @@ func TestArgsDestructiveCheck(t *testing.T) {
 		{"bash", `{"command":"go test ./..."}`},
 		{"bash", `{"command":["go","test","./..."]}`},
 		{"bash", `{"command":"grep -rn rm ./internal"}`},
-		{"bash", `{"command":"git clean -n"}`},         // dry run, nothing removed
-		{"bash", `{"command":"git push origin main"}`}, // fast-forward push
-		{"bash", `{"command":"find . -name '*.tmp'"}`}, // lists, does not delete
-		{"bash", `{"command":"git clean --dry-run"}`},  // no force flag: nothing removed
-		{"bash", `{"command":"git stash list"}`},       // lists stashes, drops none
+		{"bash", `{"command":"git clean -n"}`},           // dry run, nothing removed
+		{"bash", `{"command":"truncate -s 10 data.db"}`}, // nonzero size keeps data
+		{"bash", `{"command":"git push origin main"}`},   // fast-forward push
+		{"bash", `{"command":"find . -name '*.tmp'"}`},   // lists, does not delete
+		{"bash", `{"command":"git clean --dry-run"}`},    // no force flag: nothing removed
+		{"bash", `{"command":"git stash list"}`},         // lists stashes, drops none
 		{"bash", `{"command":"git reset --soft HEAD~1"}`},
 	} {
 		if v := argsDestructiveCheck(c.tool, []byte(c.args)); v.Refuse {
