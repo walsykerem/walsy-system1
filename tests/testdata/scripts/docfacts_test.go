@@ -71,19 +71,12 @@ func TestDocsMatchDerivedFacts(t *testing.T) {
 		prodLines += bytes.Count(b, []byte("\n"))
 	}
 
-	all := exec.Command("git", "ls-files", "-z")
-	all.Dir = root
-	allOut, err := all.Output()
-	if err != nil {
-		t.Fatal(err)
-	}
 	var simFiles, simLines, fixFiles, fixLines int
-	for _, raw := range bytes.Split(allOut, []byte{0}) {
-		path := string(raw)
-		if path == "" {
+	for _, path := range trackedGo(t, root) {
+		base := filepath.Base(path)
+		if !strings.HasSuffix(base, "_test.go") {
 			continue
 		}
-		base := filepath.Base(path)
 		if !strings.HasPrefix(base, "sim_") && !strings.HasPrefix(base, "fix") {
 			continue
 		}
