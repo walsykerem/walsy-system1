@@ -364,6 +364,24 @@ func routerBreakerOpenReadOnly(tool string) bool {
 	return b.halfOpen
 }
 
+// routerRecentLatencyReadOnly returns the breaker's median latency in whole
+// milliseconds, or zero when the provider has no samples. Read-only: it never
+// probes or consumes a half-open lease.
+func routerRecentLatencyReadOnly(tool string) int64 {
+	routerMu.Lock()
+	defer routerMu.Unlock()
+	routerInitLocked()
+	name, ok := routerSafeField(tool)
+	if !ok {
+		return 0
+	}
+	b := routerState.breakers[name]
+	if b.latencyCount == 0 {
+		return 0
+	}
+	return b.latencyMedian().Milliseconds()
+}
+
 // routerRouteOrder ranks candidate names without probing or consuming a
 // half-open lease. Healthy candidates come first by descending score; ties keep
 // caller order. A timed-out or slow candidate has an open breaker and is

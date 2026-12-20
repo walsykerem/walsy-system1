@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strings"
 	"sync"
+	"unicode"
 )
 
 // routerV2Enabled gates every additive V2 path. Only the exact strings "on"
@@ -203,7 +205,11 @@ func DiscoverCandidateManifest(path string, base CandidateSet) (CandidateSet, er
 	return NewCandidateSet(base.ID, merged), nil
 }
 
-func bestCandidate(items []Candidate, scores map[string]float64) (Candidate, float64, bool) {
+func bestCandidate(items []Candidate, scores map[string]float64, policies ...RouterPolicy) (Candidate, float64, bool) {
+	policy := RouterPolicy{}
+	if len(policies) > 0 {
+		policy = policies[0]
+	}
 	var best Candidate
 	var bestScore float64
 	found := false
@@ -212,14 +218,18 @@ func bestCandidate(items []Candidate, scores map[string]float64) (Candidate, flo
 		if !ok {
 			continue
 		}
-		if !found || s > bestScore || (s == bestScore && c.ID < best.ID) {
+		if !found || candidatePreferenceLess(c, s, best, bestScore, policy) {
 			best, bestScore, found = c, s, true
 		}
 	}
 	return best, bestScore, found
 }
 
-func topKByScore(items []Candidate, scores map[string]float64, k int) []Candidate {
+func topKByScore(items []Candidate, scores map[string]float64, k int, policies ...RouterPolicy) []Candidate {
+	policy := RouterPolicy{}
+	if len(policies) > 0 {
+		policy = policies[0]
+	}
 	type scored struct {
 		c Candidate
 		s float64
@@ -231,10 +241,7 @@ func topKByScore(items []Candidate, scores map[string]float64, k int) []Candidat
 		}
 	}
 	sort.Slice(ranked, func(i, j int) bool {
-		if ranked[i].s != ranked[j].s {
-			return ranked[i].s > ranked[j].s
-		}
-		return ranked[i].c.ID < ranked[j].c.ID
+		return candidatePreferenceLess(ranked[i].c, ranked[i].s, ranked[j].c, ranked[j].s, policy)
 	})
 	if k <= 0 || k > len(ranked) {
 		k = len(ranked)
@@ -244,6 +251,76 @@ func topKByScore(items []Candidate, scores map[string]float64, k int) []Candidat
 		out = append(out, r.c)
 	}
 	return out
+}
+
+func candidateQualityTier(c Candidate) string {
+	if c.QualityTier != "" {
+		return c.QualityTier
+	}
+	return c.Tier
+}
+
+func routerTierRank(tier string) int {
+	switch tier {
+	case "strong":
+		return 2
+	case "cheap":
+		return 1
+	case "fallback":
+		return 0
+	}
+	return -1
+}
+
+func candidateLatency(c Candidate) int64 {
+	if c.RecentLatencyMS > 0 {
+		return c.RecentLatencyMS
+	}
+	return c.LatencyMS
+}
+
+// candidatePreferenceLess owns all non-random tie-breaking. The SO score stays
+// primary; objective, load balancing and finally ID only order candidates the
+// decision engine rated equally, so a local preference cannot outvote it.
+func candidatePreferenceLess(a Candidate, as float64, b Candidate, bs float64, policy RouterPolicy) bool {
+	if as != bs {
+		return as > bs
+	}
+	if policy.PreferredTier != "" {
+		aPreferred := candidateQualityTier(a) == policy.PreferredTier
+		bPreferred := candidateQualityTier(b) == policy.PreferredTier
+		if aPreferred != bPreferred {
+			return aPreferred
+		}
+	}
+	switch policy.Objective {
+	case "cost":
+		if a.Cost != b.Cost {
+			return a.Cost < b.Cost
+		}
+	case "latency":
+		if candidateLatency(a) != candidateLatency(b) {
+			return candidateLatency(a) < candidateLatency(b)
+		}
+	case "quality":
+		if routerTierRank(candidateQualityTier(a)) != routerTierRank(candidateQualityTier(b)) {
+			return routerTierRank(candidateQualityTier(a)) > routerTierRank(candidateQualityTier(b))
+		}
+	}
+	switch policy.LoadBalance {
+	case "weighted":
+		if a.Weight != b.Weight {
+			return a.Weight > b.Weight
+		}
+		if a.InFlight != b.InFlight {
+			return a.InFlight < b.InFlight
+		}
+	case "least_busy":
+		if a.InFlight != b.InFlight {
+			return a.InFlight < b.InFlight
+		}
+	}
+	return a.ID < b.ID
 }
 
 // TwoStageSelect scores coarse-then-fine only when the snapshot is too wide for
@@ -271,7 +348,7 @@ func TwoStageSelect(set CandidateSet, policy RouterPolicy, score func([]Candidat
 			decision.Reason = "empty_scores"
 			return decision, nil
 		}
-		narrowed := topKByScore(set.Items, coarseScores, policy.TopK)
+		narrowed := topKByScore(set.Items, coarseScores, policy.TopK, policy)
 		if len(narrowed) == 0 {
 			decision.Reason = "empty_scores"
 			return decision, nil
@@ -287,7 +364,7 @@ func TwoStageSelect(set CandidateSet, policy RouterPolicy, score func([]Candidat
 		decision.Reason = "empty_scores"
 		return decision, nil
 	}
-	best, conf, ok := bestCandidate(evaluated, scores)
+	best, conf, ok := bestCandidate(evaluated, scores, policy)
 	if !ok {
 		decision.Reason = "empty_scores"
 		return decision, nil
@@ -301,6 +378,149 @@ func TwoStageSelect(set CandidateSet, policy RouterPolicy, score func([]Candidat
 	decision.Status = RouterSelected
 	decision.Selected = best.ID
 	return decision, nil
+}
+
+// ClassifyComplexity is the local, deterministic gate. It never selects a
+// candidate: a simple request only narrows the set sent to System One.
+func ClassifyComplexity(state string, e stateEnvelope) (simple, complex bool) {
+	return classifyComplexity(state, e, routerDefaultComplexity)
+}
+
+func classifyComplexity(state string, e stateEnvelope, thresholds ComplexityThresholds) (simple, complex bool) {
+	thresholds = normalizeComplexity(thresholds)
+	text := strings.TrimSpace(e.State)
+	if text == "" {
+		text = strings.TrimSpace(e.Request)
+	}
+	if text == "" {
+		text = strings.TrimSpace(state)
+	}
+	if text == "" {
+		return false, false
+	}
+	lower := strings.ToLower(text)
+	words := len(strings.Fields(lower))
+	complex = words >= thresholds.ComplexMinWords ||
+		len(e.Criteria) > 1 ||
+		(len(e.State) > 0 && (!e.Safe || !e.Reversible))
+	for _, marker := range []string{"then", "after that", "step by step", "multi-step", "and then",
+		"sonra", "ardından", "adım adım", "son olarak"} {
+		if strings.Contains(lower, marker) {
+			complex = true
+			break
+		}
+	}
+	if complex {
+		return false, true
+	}
+	simple = words > 0 && words <= thresholds.SimpleMaxWords &&
+		len(e.Criteria) <= 1 && len(e.Evidence) <= 1 &&
+		e.Safe && e.Reversible
+	return simple, false
+}
+
+// LocalCandidateScore is the offline fallback signal set. Every input is local
+// state plus the request text, so the same snapshot and state always produce
+// the same map.
+func LocalCandidateScore(set CandidateSet, state string, policy RouterPolicy) map[string]float64 {
+	text := strings.ToLower(state)
+	scores := make(map[string]float64, len(set.Items))
+	for _, c := range set.Items {
+		score := 0.40
+		switch c.Risk {
+		case "low":
+			score += 0.10
+		case "medium":
+			score += 0.05
+		}
+		if c.Available {
+			score += 0.05
+		}
+		switch c.Kind {
+		case CandidateTool:
+			score += 0.10
+		case CandidateSkill, CandidateMCP:
+			score += 0.08
+		case CandidateCLI:
+			score += 0.06
+		case CandidateModel:
+			score += 0.05
+		default:
+			score += 0.04
+		}
+		if policy.PreferredTier != "" && candidateQualityTier(c) == policy.PreferredTier {
+			score += 0.15
+		}
+		if policy.Objective == "quality" {
+			score += float64(routerTierRank(candidateQualityTier(c))) * 0.05
+		}
+		if strings.Contains(text, strings.ToLower(c.Kind.String())) {
+			score += 0.05
+		}
+		matches := 0
+		for _, token := range routerTokens(c.ID + " " + c.Name + " " + c.Provider + " " + c.Model) {
+			if len(token) < 2 {
+				continue
+			}
+			if strings.Contains(text, token) {
+				matches++
+			}
+		}
+		score += float64(matches) * 0.08
+		if score > 0.99 {
+			score = 0.99
+		}
+		scores[c.ID] = score
+	}
+	return scores
+}
+
+func routerTokens(s string) []string {
+	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+}
+
+// narrowSimpleCandidates keeps the set small for a simple request. It ranks
+// with the local score but leaves the actual choice to System One.
+func narrowSimpleCandidates(items []Candidate, state string, policy RouterPolicy) []Candidate {
+	limit := normalizeComplexity(policy.Complexity).SimpleMaxCandidates
+	if len(items) <= limit {
+		return items
+	}
+	scores := LocalCandidateScore(NewCandidateSet("simple", items), state, policy)
+	ranked := topKByScore(items, scores, limit, policy)
+	return NewCandidateSet("simple", ranked).Items
+}
+
+// SelectWithFallback preserves System One as the quality gate. It falls back to
+// the local scorer only when the remote answer is missing or empty, and marks
+// that reason on the decision.
+func SelectWithFallback(set CandidateSet, policy RouterPolicy, state string, score func([]Candidate) map[string]float64) (RouterDecision, error) {
+	dec, err := TwoStageSelect(set, policy, score)
+	if err == nil && dec.Reason != "empty_scores" {
+		return dec, nil
+	}
+	scores := LocalCandidateScore(set, state, policy)
+	best, conf, ok := bestCandidate(set.Items, scores, policy)
+	dec = RouterDecision{
+		Status:       RouterNoDecision,
+		Reason:       "local_fallback",
+		SnapshotHash: set.SnapshotHash,
+		PolicyHash:   policy.Hash(),
+		Candidates:   set.IDs(),
+		Stage:        "local",
+	}
+	if !ok {
+		return dec, nil
+	}
+	dec.JEVChoice = best.ID
+	dec.Confidence = conf
+	if conf >= policy.MinConfidence {
+		dec.Status = RouterSelected
+		dec.Selected = best.ID
+	}
+	return dec, nil
 }
 
 func candidateIDs(items []Candidate) []string {

@@ -3,6 +3,7 @@ package app
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"sort"
 	"strings"
 )
 
@@ -43,7 +44,10 @@ func setForEnvelope(e stateEnvelope) CandidateSet {
 				items = append(items, Candidate{
 					ID: "model:" + p.Name + "/" + model, Kind: CandidateModel,
 					Name: p.Name, Provider: p.Name, Model: model, Tier: tier,
-					Available: true, Verified: true, Risk: "low",
+					QualityTier: tier, Cost: p.Cost, Weight: s.Weight,
+					RecentLatencyMS: routerRecentLatencyReadOnly(p.Name),
+					Available:       !routerBreakerOpenReadOnly(p.Name),
+					Verified:        true, Risk: "low",
 				})
 			}
 		}
@@ -69,6 +73,12 @@ func routeV2(state string, e stateEnvelope, set CandidateSet, policy RouterPolic
 		return r, true
 	}
 	allowed, reasons := FilterCandidates(set, policy, e.Permissions)
+	healthy, healthReasons := FilterHealthy(allowed)
+	if len(healthReasons) > 0 {
+		reasons = append(reasons, healthReasons...)
+		sort.Strings(reasons)
+	}
+	allowed = healthy
 	if len(allowed) == 0 {
 		dec := RouterDecision{
 			Status: RouterNoDecision, Reason: strings.Join(reasons, ","),
@@ -90,6 +100,10 @@ func routeV2(state string, e stateEnvelope, set CandidateSet, policy RouterPolic
 		return r, true
 	}
 	set = NewCandidateSet("filtered", allowed)
+	if simple, _ := classifyComplexity(state, e, policy.Complexity); simple {
+		allowed = narrowSimpleCandidates(allowed, state, policy)
+		set = NewCandidateSet("filtered", allowed)
+	}
 	score := func(group []Candidate) map[string]float64 {
 		criteria := make(map[string]string, len(group))
 		for _, c := range group {
@@ -111,7 +125,7 @@ func routeV2(state string, e stateEnvelope, set CandidateSet, policy RouterPolic
 		}
 		return map[string]float64{d.Choice: d.Conf}
 	}
-	dec, err := TwoStageSelect(set, policy, score)
+	dec, err := SelectWithFallback(set, policy, state, score)
 	if err != nil {
 		dec = RouterDecision{Status: RouterNoDecision, Reason: "router_error",
 			SnapshotHash: set.SnapshotHash, PolicyHash: policy.Hash(), Candidates: set.IDs()}
