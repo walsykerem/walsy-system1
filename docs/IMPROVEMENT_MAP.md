@@ -173,7 +173,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 
 ### F15 Weakest finalgate claim is close to the floor
 
-- Kanıt: FINALGATE-CURRENT.txt reports 24/24 closed claims, aggregate 0.8577 and minimum score 0.8025.
+- Kanıt: FINALGATE-CURRENT.txt reports 24/24 closed claims, aggregate 0.8585 and minimum score 0.8025.
 - Sınıf: improvement (`answer_confidence=0.8933`, `confidence=0.5101`, `p=0.8933`)
 - Öncelik: P2 (`answer_confidence=0.9344`, `confidence=0.6505`, `p=0.9344`)
 - Efor: low (`answer_confidence=0.9299`, `confidence=0.6339`, `p=0.9299`)

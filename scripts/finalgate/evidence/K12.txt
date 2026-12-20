@@ -4,27 +4,27 @@
 == 4/10 go test -race ==
 ?   	walsy-system1	[no test files]
 ?   	walsy-system1/cmd/walsy-system1	[no test files]
-ok  	walsy-system1/internal/app	308.761s
-ok  	walsy-system1/scripts	121.187s
-ok  	walsy-system1/scripts/asciiscan	3.012s
-ok  	walsy-system1/scripts/finalgate	25.530s
-ok  	walsy-system1/scripts/recondigest	5.671s
-ok  	walsy-system1/scripts/relay56	13.157s
-ok  	walsy-system1/scripts/releasegate	11.786s
-ok  	walsy-system1/scripts/verifykit	5.861s
-ok  	walsy-system1/scripts/verifykit/cmd/evidencecheck	5.310s
-ok  	walsy-system1/internal/app	173.639s
+ok  	walsy-system1/internal/app	209.834s
+ok  	walsy-system1/scripts	70.709s
+ok  	walsy-system1/scripts/asciiscan	2.455s
+ok  	walsy-system1/scripts/finalgate	12.363s
+ok  	walsy-system1/scripts/recondigest	2.639s
+ok  	walsy-system1/scripts/relay56	7.664s
+ok  	walsy-system1/scripts/releasegate	5.144s
+ok  	walsy-system1/scripts/verifykit	2.379s
+ok  	walsy-system1/scripts/verifykit/cmd/evidencecheck	2.147s
+ok  	walsy-system1/internal/app	144.778s
 app test functions: 911
-inputs sha256: 1ffe460fa753f1677f56fd6773280e8c12a5b98961189d9c1dfbab55355aecd7
+inputs sha256: a7055a14de72d9dec6098784f11277450a18910e2469fe33b39e0171e920067d
 == 5/10 artifact digest ==
-artifact digest: 96227f07c129c2fd129ac266845f3a7bb4fb6ecea1f94c6ec6441c857077745b
+artifact digest: 18dbde8cccc0b41e8e4f107e5ae67ec03bdfeab6232499b9b26112442412364b
 artifact digest matches manifest
 == 6/10 non-ascii scan ==
 ascii clean: 216 files
 == 7/10 subpackage vet ==
 == 8/10 decision_items checksum ==
 internal/app/decision_items.json: OK
-evidence pins: OK (24 claims, fingerprint 9e3ee22efe0db01d7f0bec73827a6bb9b73d982cd6ee7bd3accc95f397a8bb70)
+evidence pins: OK (24 claims, fingerprint fd2a8e9191ea17ee76abc46385432db22b417e55eb6087abf509b92e7ea35fae)
 == 9/10 release gate ==
 SKIP 9/10: set WALSY_VERIFY_RELEASE=1 with RELEASE_APPROVAL and a config m1_approval_owner (compiled default endpoint also needs EVREN_API_KEY; validated override is keyless; M1 approval is pending)
 == 10/10 verdict ==
