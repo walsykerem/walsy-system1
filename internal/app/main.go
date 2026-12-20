@@ -136,21 +136,25 @@ func runStdio(args []string) {
 		fmt.Fprintln(os.Stderr, "upstream stdin:", err)
 		os.Exit(1)
 	}
-	upOut, err := cmd.StdoutPipe()
+	outR, outW, err := os.Pipe()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "upstream stdout:", err)
 		os.Exit(1)
 	}
+	cmd.Stdout = outW
 	if err := cmd.Start(); err != nil {
+		outR.Close()
+		outW.Close()
 		fmt.Fprintln(os.Stderr, "upstream start:", err)
 		os.Exit(1)
 	}
+	outW.Close()
 
 	emitMetric(metric{Seq: 1, PID: os.Getpid(), Decision: "passthrough", Reason: "shadow", Passthrough: true})
 	clientGone, relayed := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(relayed)
-		relayStdio(&notifyEOF{r: os.Stdin, gone: clientGone}, os.Stdout, upIn, upOut)
+		relayStdio(&notifyEOF{r: os.Stdin, gone: clientGone}, os.Stdout, upIn, outR)
 	}()
 	select {
 	case <-relayed:
@@ -170,6 +174,7 @@ func runStdio(args []string) {
 	if err := cmd.Wait(); err != nil {
 		emitMetric(metric{Seq: 2, PID: os.Getpid(), UpstreamExit: "error", Decision: "passthrough"})
 	}
+	outR.Close()
 }
 
 const upstreamDrainGrace = 2 * time.Second

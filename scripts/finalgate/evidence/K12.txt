@@ -4,27 +4,27 @@
 == 4/10 go test -race ==
 ?   	walsy-system1	[no test files]
 ?   	walsy-system1/cmd/walsy-system1	[no test files]
-ok  	walsy-system1/internal/app	209.834s
-ok  	walsy-system1/scripts	70.709s
-ok  	walsy-system1/scripts/asciiscan	2.455s
-ok  	walsy-system1/scripts/finalgate	12.363s
-ok  	walsy-system1/scripts/recondigest	2.639s
-ok  	walsy-system1/scripts/relay56	7.664s
-ok  	walsy-system1/scripts/releasegate	5.144s
-ok  	walsy-system1/scripts/verifykit	2.379s
-ok  	walsy-system1/scripts/verifykit/cmd/evidencecheck	2.147s
-ok  	walsy-system1/internal/app	144.778s
-app test functions: 911
-inputs sha256: a7055a14de72d9dec6098784f11277450a18910e2469fe33b39e0171e920067d
+ok  	walsy-system1/internal/app	210.573s
+ok  	walsy-system1/scripts	80.158s
+ok  	walsy-system1/scripts/asciiscan	3.499s
+ok  	walsy-system1/scripts/finalgate	15.245s
+ok  	walsy-system1/scripts/recondigest	3.755s
+ok  	walsy-system1/scripts/relay56	8.302s
+ok  	walsy-system1/scripts/releasegate	8.001s
+ok  	walsy-system1/scripts/verifykit	2.106s
+ok  	walsy-system1/scripts/verifykit/cmd/evidencecheck	2.311s
+ok  	walsy-system1/internal/app	154.714s
+app test functions: 912
+inputs sha256: dbf537eaab47d47e67276efc21fdb37d2d18f5caa9a131cbbb425022d2c722e2
 == 5/10 artifact digest ==
-artifact digest: 18dbde8cccc0b41e8e4f107e5ae67ec03bdfeab6232499b9b26112442412364b
+artifact digest: a71d8632212986b7cbe192a3f4ce9a66e9843de2b6e7c32770293725e51f3975
 artifact digest matches manifest
 == 6/10 non-ascii scan ==
 ascii clean: 216 files
 == 7/10 subpackage vet ==
 == 8/10 decision_items checksum ==
 internal/app/decision_items.json: OK
-evidence pins: OK (24 claims, fingerprint fd2a8e9191ea17ee76abc46385432db22b417e55eb6087abf509b92e7ea35fae)
+evidence pins: OK (24 claims, fingerprint 1aeaeaed33099932371ec7e9a07c146e54812dc1bf49985bb16aabbb78b705b3)
 == 9/10 release gate ==
 SKIP 9/10: set WALSY_VERIFY_RELEASE=1 with RELEASE_APPROVAL and a config m1_approval_owner (compiled default endpoint also needs EVREN_API_KEY; validated override is keyless; M1 approval is pending)
 == 10/10 verdict ==

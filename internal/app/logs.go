@@ -138,6 +138,8 @@ func clearLogs() error {
 	lf, err := lockAuditFile(path)
 	if err == nil {
 		defer unlockAuditFile(lf)
+		auditFileMu.Lock()
+		defer auditFileMu.Unlock()
 		if _, err := os.Lstat(path); err == nil {
 			if err := writeStateFile(path, nil); err != nil {
 				return err
@@ -195,11 +197,8 @@ func logCall(kind, outcome string, d time.Duration, reqB, respB int, usage map[s
 	if len(logRing) > logRingSize {
 		logRing = logRing[len(logRing)-logRingSize:]
 	}
-	logMu.Unlock()
-	// The audit append takes a flock, opens, stats, rotates and writes; holding
-	// logMu across it queued every caller behind this row's disk I/O.
-	// appendAuditLine serialises the line under auditFileMu, so a released logMu
-	// cannot interleave two partial lines.
+	// Keep logMu held across the audit append so clearLogs cannot empty the
+	// file between the ring update and its persisted row.
 	creditStr := strconv.FormatFloat(credits, 'f', -1, 64) // numeric amount only; never the usage object, key or answer
 	// Same source as relayLog: only coarse labels and numeric totals reach disk.
 	kv := []string{"method", kind, "status", outcome, "count", strconv.Itoa(reqB),
@@ -208,6 +207,7 @@ func logCall(kind, outcome string, d time.Duration, reqB, respB int, usage map[s
 		kv = append(kv, "source", "so")
 	}
 	routerAudit("call", kv...)
+	logMu.Unlock()
 }
 
 // usageLine flattens an API usage object to "key=value" pairs, sorted and

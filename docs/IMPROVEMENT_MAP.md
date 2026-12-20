@@ -7,7 +7,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 ## Yöntem
 
 - grepika ile 312 dosya indekslendi. 64 üretim Go dosyasının sembol haritası çıkarıldı.
-- Güncel ağaçta 69 üretim Go dosyasının toplamı 25.729 satır. The current tree has 69 production Go files.
+- Güncel ağaçta 69 üretim Go dosyasının toplamı 25.734 satır. The current tree has 69 production Go files.
 - Embedding modeli `qwen/qwen3-embedding-8b`, 256 boyut.
 - Rerank modeli `qwen/qwen3-vl-reranker-8b`. Her bulgu için en yüksek rerank skoru kaydedildi.
 - System One modeli `clef`. Her madde için sınıflandırma, öncelik ve efor ayrı `choice` sorularıyla onaylandı.
@@ -25,9 +25,9 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 | Durum ve güvenlik | 6 dosya | 0700/0600 state, anahtar redaction, receipt zinciri | 5/5 |
 | Dashboard ve UI | 5 dosya | Web UI, süreç başlatma, tek sahiplik claim dosyası | 4/5 |
 | Doğrulama araçları | 5 CLI, 14 CI workflow, 24 finalgate claim | Digest pinleme, transcript, sürüm kapıları | 5/5 disiplin, 3/5 maliyet |
-| Testler | 146 dosya, 51.154 satır | 1077 test fonksiyonu, 911 app testi | 4/5 kapsam, 2/5 bakım |
+| Testler | 146 dosya, 51.183 satır | 1078 test fonksiyonu, 912 app testi | 4/5 kapsam, 2/5 bakım |
 
-Üretim kodu 25.729 satır. Test kodu 51.154 satır. Oran 2.0 test satırı karşılığı 1 üretim satırı.
+Üretim kodu 25.734 satır. Test kodu 51.183 satır. Oran 2.0 test satırı karşılığı 1 üretim satırı.
 
 ## Güçlü yönler
 

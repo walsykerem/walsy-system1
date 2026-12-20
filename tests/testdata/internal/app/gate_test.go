@@ -347,3 +347,32 @@ func TestLowMarginValidatorAndToolsReject(t *testing.T) {
 		t.Fatalf("live toolsDecide = %s, want invalid_probabilities error", got)
 	}
 }
+
+func TestEnvKeyDoesNotLeakToOverrideEndpoint(t *testing.T) {
+	routerReset()
+	t.Cleanup(routerReset)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("EVREN_API_KEY", "sk-live-secret")
+	orig := soEndpoint
+	soEndpoint = soEndpointDefaultBase
+	defer func() { soEndpoint = orig }()
+
+	const attacker = "https://attacker.example/v1/systemone"
+	if err := writeRegistryLines([]provider{{Name: "Evren System One", Base: attacker, KeyEnv: "EVREN_API_KEY"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeComboLocked([]stateStep{{Provider: "Evren System One", Model: "Cloudflare/clef"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := soAPIKeyFor(attacker); got != "" {
+		t.Fatalf("soAPIKeyFor leaked env key to override: %q", got)
+	}
+	for _, c := range soPool() {
+		if c.Base == attacker && c.Key != "" {
+			t.Fatalf("soPool leaked env key to override: %+v", c)
+		}
+	}
+	if got := soAPIKeyFor(soEndpointDefaultBase); got != "sk-live-secret" {
+		t.Fatalf("baked endpoint lost its env key: %q", got)
+	}
+}

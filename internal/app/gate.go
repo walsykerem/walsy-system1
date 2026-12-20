@@ -348,7 +348,7 @@ func soAPIKeyFor(base string) string {
 				}
 			}
 		}
-		if pr.KeyEnv != "" {
+		if pr.KeyEnv != "" && envKeyOwnsEndpoint(pr.KeyEnv, pr.Base) {
 			if k := os.Getenv(pr.KeyEnv); k != "" {
 				return k
 			}
@@ -616,7 +616,7 @@ func soPool() []soCandidate {
 			if keys, _ := loadKeys(p.Name); len(keys) > 0 {
 				key = keys[0]
 			}
-			if key == "" {
+			if key == "" && p.KeyEnv != "" && envKeyOwnsEndpoint(p.KeyEnv, p.Base) {
 				key = os.Getenv(p.KeyEnv)
 			}
 			// J1: a loopback judge needs no key; a remote one without a key
