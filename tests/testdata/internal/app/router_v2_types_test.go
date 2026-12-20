@@ -1,0 +1,342 @@
+package app
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestRouterV2CandidateSetDedupeAndHashStability(t *testing.T) {
+	a := Candidate{ID: "m1", Kind: CandidateModel, Name: "one", Available: true, Verified: true, Risk: "low"}
+	b := Candidate{ID: "m2", Kind: CandidateModel, Name: "two", Available: true, Verified: true, Risk: "low"}
+	c := Candidate{ID: "", Kind: CandidateModel, Name: "no id"}
+
+	cases := []struct {
+		name  string
+		items []Candidate
+		ids   []string
+	}{
+		{"dedupe", []Candidate{a, b, a}, []string{"m1", "m2"}},
+		{"drops empty id", []Candidate{a, c}, []string{"m1"}},
+		{"sorted", []Candidate{b, a}, []string{"m1", "m2"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := NewCandidateSet("snap", tc.items)
+			if strings.Join(got.IDs(), ",") != strings.Join(tc.ids, ",") {
+				t.Fatalf("ids = %v, want %v", got.IDs(), tc.ids)
+			}
+			if got.SnapshotHash == "" || got.SnapshotHash != got.Hash() {
+				t.Fatalf("snapshot hash not set or unstable: %q vs %q", got.SnapshotHash, got.Hash())
+			}
+		})
+	}
+
+	forward := NewCandidateSet("snap", []Candidate{a, b})
+	reverse := NewCandidateSet("snap", []Candidate{b, a})
+	if forward.SnapshotHash != reverse.SnapshotHash {
+		t.Fatalf("hash depends on input order: %s vs %s", forward.SnapshotHash, reverse.SnapshotHash)
+	}
+	if NewCandidateSet("other", []Candidate{a, b}).SnapshotHash == forward.SnapshotHash {
+		t.Fatal("set id must change the hash")
+	}
+}
+
+func TestRouterV2PolicyDefaultAndHash(t *testing.T) {
+	p := DefaultRouterPolicy()
+	if err := ValidateRouterPolicy(p); err != nil {
+		t.Fatalf("default policy invalid: %v", err)
+	}
+	if p.Version != 2 || p.MinConfidence != 0.55 || p.TopK != 5 || p.SingleStageMaxCandidates != 8 {
+		t.Fatalf("unexpected default policy: %+v", p)
+	}
+	if strings.Join(p.RiskAllowlist, ",") != "low,medium" || strings.Join(p.ConfirmRisk, ",") != "high" {
+		t.Fatalf("unexpected default risk sets: %+v", p)
+	}
+	if p.Hash() == "" {
+		t.Fatal("empty hash")
+	}
+
+	reordered := p
+	reordered.RiskAllowlist = []string{"medium", "low"}
+	if reordered.Hash() != p.Hash() {
+		t.Fatal("hash must not depend on allowlist order")
+	}
+
+	changed := p
+	changed.TopK = 6
+	if changed.Hash() == p.Hash() {
+		t.Fatal("changed policy must change the hash")
+	}
+}
+
+func TestRouterV2LoadRouterPolicy(t *testing.T) {
+	dir := t.TempDir()
+
+	write := func(name, body string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	cases := []struct {
+		name    string
+		path    string
+		wantErr bool
+		wantTop int
+	}{
+		{"missing file", filepath.Join(dir, "absent.json"), false, 5},
+		{"empty path", "", false, 5},
+		{"empty file", write("empty.json", ""), false, 5},
+		{"blank file", write("blank.json", " \n\t"), false, 5},
+		{"malformed json", write("broken.json", "{not json"), true, 0},
+		{"invalid values", write("bad.json", `{"version":2,"min_confidence":0,"top_k":5,"single_stage_max_candidates":8,"risk_allowlist":["low"]}`), true, 0},
+		{"empty allowlist", write("noallow.json", `{"version":2,"min_confidence":0.5,"top_k":5,"single_stage_max_candidates":8,"risk_allowlist":[]}`), true, 0},
+		{"valid file", write("ok.json", `{"version":3,"min_confidence":0.6,"top_k":2,"single_stage_max_candidates":4,"risk_allowlist":["low"]}`), false, 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := LoadRouterPolicy(tc.path)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("want error, got policy %+v", p)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if p.TopK != tc.wantTop {
+				t.Fatalf("top_k = %d, want %d", p.TopK, tc.wantTop)
+			}
+			if err := ValidateRouterPolicy(p); err != nil {
+				t.Fatalf("loaded policy invalid: %v", err)
+			}
+		})
+	}
+}
+
+func TestRouterV2PolicyPermitsAndFilter(t *testing.T) {
+	base := DefaultRouterPolicy()
+	base.RequiredPermissions = []string{"write"}
+
+	safe := Candidate{ID: "safe", Kind: CandidateTool, Name: "safe", Available: true, Verified: true, Risk: "low"}
+	unavailable := Candidate{ID: "down", Kind: CandidateTool, Name: "down", Available: false, Verified: true, Risk: "low"}
+	unverified := Candidate{ID: "raw", Kind: CandidateTool, Name: "raw", Available: true, Verified: false, Risk: "low"}
+	risky := Candidate{ID: "risky", Kind: CandidateTool, Name: "risky", Available: true, Verified: true, Risk: "high"}
+	unknownRisk := Candidate{ID: "norsik", Kind: CandidateTool, Name: "norsik", Available: true, Verified: true}
+
+	type want struct {
+		ok     bool
+		reason string
+	}
+	cases := []struct {
+		name  string
+		c     Candidate
+		actor []string
+		want  want
+	}{
+		{"unavailable first", unavailable, []string{"write"}, want{false, routerReasonUnavailable}},
+		{"unverified", unverified, []string{"write"}, want{false, routerReasonUnverified}},
+		{"risk not allowlisted", unknownRisk, []string{"write"}, want{false, routerReasonRisk}},
+		{"missing permission", safe, nil, want{false, routerReasonPermission}},
+		{"permitted", safe, []string{"write"}, want{true, ""}},
+		{"high risk permitted pending confirmation", risky, []string{"write"}, want{true, ""}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ok, reason := base.Permits(tc.c, tc.actor)
+			if ok != tc.want.ok || reason != tc.want.reason {
+				t.Fatalf("Permits = (%v,%q), want (%v,%q)", ok, reason, tc.want.ok, tc.want.reason)
+			}
+		})
+	}
+
+	set := NewCandidateSet("snap", []Candidate{risky, unverified, safe, unavailable})
+	allowed, reasons := FilterCandidates(set, base, []string{"write"})
+	if len(allowed) != 1 || allowed[0].ID != "safe" {
+		t.Fatalf("allowed = %+v, want only safe", allowed)
+	}
+	if len(reasons) != 3 {
+		t.Fatalf("reasons = %v, want 3 tokens", reasons)
+	}
+	joined := strings.Join(reasons, ",")
+	for _, want := range []string{"down:unavailable", "raw:unverified", "risky:confirmation"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("reasons %q missing %q", joined, want)
+		}
+	}
+
+	// No renormalization: the allowed slice is exactly the set members.
+	if allowed[0].Permissions != nil && len(allowed[0].Permissions) != 0 {
+		t.Fatal("candidate must be passed through unchanged")
+	}
+}
+
+func TestCandidateTiersGrouping(t *testing.T) {
+	set := NewCandidateSet("snap", []Candidate{
+		{ID: "c1", Kind: CandidateModel, Name: "c1", Tier: "cheap"},
+		{ID: "s1", Kind: CandidateModel, Name: "s1", Tier: "strong"},
+		{ID: "f1", Kind: CandidateModel, Name: "f1", Tier: "fallback"},
+		{ID: "c2", Kind: CandidateModel, Name: "c2", Tier: "cheap"},
+		{ID: "x1", Kind: CandidateModel, Name: "x1", Tier: "exotic"},
+		{ID: "n1", Kind: CandidateModel, Name: "n1"},
+	})
+	tiers := CandidateTiers(set)
+	if len(tiers) != 3 {
+		t.Fatalf("tiers = %v, want exactly cheap/strong/fallback", tiers)
+	}
+	cases := map[string][]string{
+		"cheap":    {"c1", "c2"},
+		"strong":   {"s1"},
+		"fallback": {"f1"},
+	}
+	for tier, want := range cases {
+		var ids []string
+		for _, c := range tiers[tier] {
+			ids = append(ids, c.ID)
+		}
+		if strings.Join(ids, ",") != strings.Join(want, ",") {
+			t.Fatalf("tier %s = %v, want %v", tier, ids, want)
+		}
+	}
+}
+
+func TestRouterV2TransitionRouterDecision(t *testing.T) {
+	cases := []struct {
+		name    string
+		from    RouterDecision
+		to      CandidateStatus
+		wantErr bool
+	}{
+		{"new to selected", RouterDecision{Selected: "m1"}, RouterSelected, false},
+		{"new to no_decision", RouterDecision{}, RouterNoDecision, false},
+		{"new to needs_confirmation", RouterDecision{Selected: "m1", Reason: "high"}, RouterNeedsConfirmation, false},
+		{"selected to needs_confirmation", RouterDecision{Status: RouterSelected, Selected: "m1"}, RouterNeedsConfirmation, true},
+		{"confirmation to selected", RouterDecision{Status: RouterNeedsConfirmation, Selected: "m1"}, RouterSelected, false},
+		{"selected without candidate", RouterDecision{}, RouterSelected, true},
+		{"unknown source", RouterDecision{Status: "bogus"}, RouterSelected, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := TransitionRouterDecision(tc.from, tc.to)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("want error, got %+v", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got.Status != tc.to {
+				t.Fatalf("status = %q, want %q", got.Status, tc.to)
+			}
+			if tc.to == RouterNoDecision && (got.Selected != "" || got.Confidence != 0) {
+				t.Fatalf("no_decision must clear selection: %+v", got)
+			}
+		})
+	}
+}
+
+func TestRouterV2MigrateAndRollback(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "router.json")
+	v1 := `{"version":1,"min_confidence":0.5,"top_k":3,"single_stage_max_candidates":4,"risk_allowlist":["low"]}`
+	if err := os.WriteFile(path, []byte(v1), 0600); err != nil {
+		t.Fatal(err)
+	}
+	read := func(p string) string {
+		t.Helper()
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+
+	status, err := MigrateRouterPolicy(path, true)
+	if err != nil {
+		t.Fatalf("dry run: %v", err)
+	}
+	if status != "dry_run" {
+		t.Fatalf("dry run status = %q", status)
+	}
+	if read(path) != v1 {
+		t.Fatal("dry run changed the policy file")
+	}
+	if _, err := os.Stat(path + routerV2PolicyBackupSuffix); !os.IsNotExist(err) {
+		t.Fatal("dry run wrote a backup")
+	}
+
+	status, err = MigrateRouterPolicy(path, false)
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if status != "migrated" {
+		t.Fatalf("migrate status = %q", status)
+	}
+	if got := read(path + routerV2PolicyBackupSuffix); got != v1 {
+		t.Fatalf("backup = %q, want original policy", got)
+	}
+	migrated := read(path)
+	if !strings.Contains(migrated, `"version": 2`) {
+		t.Fatalf("migrated policy missing version 2: %s", migrated)
+	}
+	p, err := LoadRouterPolicy(path)
+	if err != nil || p.Version != 2 || p.TopK != 3 {
+		t.Fatalf("migrated policy not loadable: %+v %v", p, err)
+	}
+	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0600 {
+		t.Fatalf("migrated policy mode = %v (%v), want 0600", st.Mode().Perm(), err)
+	}
+	if status, err = MigrateRouterPolicy(path, false); err != nil || status != "up_to_date" {
+		t.Fatalf("second migrate = %q %v, want up_to_date", status, err)
+	}
+
+	if err := RollbackRouterPolicy(path); err != nil {
+		t.Fatalf("rollback: %v", err)
+	}
+	if read(path) != v1 {
+		t.Fatalf("rollback did not restore original: %s", read(path))
+	}
+	if _, err := os.Stat(path + routerV2PolicyBackupSuffix); err != nil {
+		t.Fatalf("rollback must leave the backup in place: %v", err)
+	}
+}
+
+func TestRouterV2MigrateRejectsMalformedPolicy(t *testing.T) {
+	dir := t.TempDir()
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"malformed", "{nope"},
+		{"invalid", `{"version":0,"min_confidence":0.5,"top_k":3,"single_stage_max_candidates":4,"risk_allowlist":["low"]}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(dir, tc.name+".json")
+			if err := os.WriteFile(path, []byte(tc.body), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := MigrateRouterPolicy(path, false); err == nil {
+				t.Fatal("want error, got nil")
+			}
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(b) != tc.body {
+				t.Fatal("failed migrate modified the file")
+			}
+		})
+	}
+	if err := RollbackRouterPolicy(filepath.Join(dir, "absent.json")); err == nil {
+		t.Fatal("rollback without backup must error")
+	}
+}

@@ -640,6 +640,9 @@ func soPoolWith(cfg soConfig) []soCandidate {
 			}
 			model := s.Model
 			if model == "" {
+				model = providerJEVModelFor(p.Name)
+			}
+			if model == "" {
 				model = soProbeModel
 			}
 			id := target{base: p.Base, model: model}

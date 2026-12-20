@@ -1,0 +1,1 @@
+../../tests/testdata/internal/app/router_v2_receipt_test.go

@@ -962,8 +962,8 @@ func TestPE1SOEndpointIsLoopbackBranches(t *testing.T) {
 
 // Every baked base must name a live /systemone decision path and pass the base
 // boundary, so a future edit cannot silently point a slot at a 404 or a
-// plaintext remote host. Remote codes are recorded live probes (401/400 = path
-// exists and refuses the request; 404 would be the wrong path).
+// plaintext remote host. Remote codes are recorded live probes (401/400/403 =
+// path exists and refuses the request; 404 would be the wrong path).
 func TestPE1BakedProviderBasesAreLiveSystemOnePaths(t *testing.T) {
 	// 2026-12 live probe of each remote base: POST <base> -> status.
 	probed := map[string]int{
@@ -975,6 +975,7 @@ func TestPE1BakedProviderBasesAreLiveSystemOnePaths(t *testing.T) {
 		"https://console.nace.ai/v1/systemone":                    401,
 		"https://opencode.ai/zen/v1/systemone":                    400,
 		"https://opencode.ai/inference/go/systemone/v1/systemone": 401,
+		"https://api.typesafe.ai/v1/systemone":                    403,
 	}
 	const cloudflareDoc = "https://api.cloudflare.com/client/v4/accounts/YOUR_ACCOUNT_ID/ai/run/@cf/cloudflare/clef"
 
@@ -999,8 +1000,8 @@ func TestPE1BakedProviderBasesAreLiveSystemOnePaths(t *testing.T) {
 			t.Fatalf("%s base %q is neither /v1/systemone nor the Cloudflare form", p.Name, p.Base)
 		}
 		if code, ok := probed[p.Base]; ok {
-			if code != 401 && code != 400 {
-				t.Fatalf("%s base %q probed %d, want 401/400 (live path)", p.Name, p.Base, code)
+			if code != 401 && code != 400 && code != 403 {
+				t.Fatalf("%s base %q probed %d, want 401/400/403 (live path)", p.Name, p.Base, code)
 			}
 			if SOEndpointIsLoopback(p.Base) {
 				t.Fatalf("%s base %q probed live but classed loopback", p.Name, p.Base)

@@ -40,6 +40,22 @@ var bakedProviders = [...]provider{
 	{Name: "OpenCode Zen", Base: "https://opencode.ai/zen/v1/systemone"},
 	// Decision endpoint from opencode.ai/docs/console/go; model jev-1.14.
 	{Name: "OpenCode Go", Base: "https://opencode.ai/inference/go/systemone/v1/systemone", KeyEnv: "OPENCODE_API_KEY"},
+	// TypeSafe serves JEV directly. Appended, never inserted: existing provider
+	// order is part of the operator's saved combo order.
+	{Name: "TypeSafe", Base: "https://api.typesafe.ai/v1/systemone", KeyEnv: "TYPESAFE_API_KEY"},
+}
+
+// providerJEVModel is the baked JEV pin for providers that serve JEV directly.
+// Other providers keep their configured model or the clef default.
+var providerJEVModel = map[string]string{
+	"TypeSafe": "jev-1.16.0",
+}
+
+func providerJEVModelFor(name string) string {
+	if i := strings.IndexByte(name, '/'); i > 0 {
+		name = name[:i]
+	}
+	return providerJEVModel[name]
 }
 
 func bakedRegistry() []provider {

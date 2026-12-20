@@ -45,10 +45,14 @@ func soProbeBody(model string) string {
 }
 
 // providerModel returns the model id to probe: the requested one, else the
-// provider's first configured model, else the System One default.
+// provider's baked JEV pin, else its first configured model, else the System
+// One default.
 func providerModel(provider, requested string) string {
 	if requested != "" {
 		return requested
+	}
+	if model := providerJEVModelFor(provider); model != "" {
+		return model
 	}
 	if models, err := loadModels(); err == nil {
 		if list := models[provider]; len(list) > 0 {

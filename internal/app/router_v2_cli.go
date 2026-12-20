@@ -1,0 +1,186 @@
+package app
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+)
+
+const routerCLIMaxInputBytes = 8 << 20
+
+type routerCLIInput struct {
+	Candidates       []Candidate        `json:"candidates"`
+	Policy           *RouterPolicy      `json:"policy"`
+	ActorPermissions []string           `json:"actor_permissions"`
+	Scores           map[string]float64 `json:"scores"`
+}
+
+// RunRouterCLI is the offline router entry point. It only emits a typed
+// decision; receipts and raw traces are written by callers that opt in.
+func RunRouterCLI(args []string, in io.Reader, out, errOut io.Writer) int {
+	fs := flag.NewFlagSet("walsy-router", flag.ContinueOnError)
+	fs.SetOutput(errOut)
+	manifestPath := fs.String("manifest", "", "candidate manifest JSON")
+	policyPath := fs.String("policy", "", "router policy JSON")
+	inputPath := fs.String("input", "", "decision input JSON, '-' for stdin")
+	check := fs.Bool("check", false, "validate manifest and policy")
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintln(errOut, "walsy-router: unexpected arguments")
+		return 1
+	}
+	if *check {
+		return routerCLICheck(*manifestPath, *policyPath, out, errOut)
+	}
+	input, err := readRouterCLIInput(*inputPath, in)
+	if err != nil {
+		fmt.Fprintf(errOut, "walsy-router: %v\n", err)
+		return 1
+	}
+	policy, err := routerCLIPolicy(*policyPath, input.Policy)
+	if err != nil {
+		fmt.Fprintf(errOut, "walsy-router: %v\n", err)
+		return 1
+	}
+	set := NewCandidateSet("cli", input.Candidates)
+	if *manifestPath != "" {
+		if set, err = DiscoverCandidateManifest(*manifestPath, set); err != nil {
+			fmt.Fprintf(errOut, "walsy-router: %v\n", err)
+			return 1
+		}
+	}
+	allowed, _ := FilterCandidates(set, policy, input.ActorPermissions)
+	scored := make([]Candidate, 0, len(allowed))
+	for _, c := range allowed {
+		if _, ok := input.Scores[c.ID]; ok {
+			scored = append(scored, c)
+		}
+	}
+	decision := RouterDecision{
+		Status:       RouterNoDecision,
+		Reason:       "no candidate at or above min_confidence",
+		Candidates:   candidateIDs(scored),
+		SnapshotHash: set.SnapshotHash,
+		PolicyHash:   policy.Hash(),
+		Stage:        "cli",
+	}
+	if best, score, ok := bestCandidate(allowed, input.Scores); ok && score >= policy.MinConfidence {
+		decision.Status = RouterSelected
+		decision.Selected = best.ID
+		decision.Confidence = score
+		decision.Reason = "highest score at or above min_confidence"
+	} else if confirm := ConfirmationCandidates(set, policy, input.ActorPermissions); len(confirm) > 0 {
+		decision.Status = RouterNeedsConfirmation
+		decision.Reason = "confirmation_required"
+		decision.Candidates = candidateIDs(confirm)
+	}
+	enc := json.NewEncoder(out)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(decision); err != nil {
+		fmt.Fprintf(errOut, "walsy-router: encode decision: %v\n", err)
+		return 1
+	}
+	if decision.IsSelected() {
+		return 0
+	}
+	return 2
+}
+
+func routerCLIPolicy(path string, embedded *RouterPolicy) (RouterPolicy, error) {
+	if path != "" {
+		if _, err := os.Stat(path); err != nil {
+			return RouterPolicy{}, fmt.Errorf("policy: %w", err)
+		}
+		return LoadRouterPolicy(path)
+	}
+	if embedded == nil {
+		return DefaultRouterPolicy(), nil
+	}
+	if err := ValidateRouterPolicy(*embedded); err != nil {
+		return RouterPolicy{}, err
+	}
+	return *embedded, nil
+}
+
+func readRouterCLIInput(path string, in io.Reader) (routerCLIInput, error) {
+	var (
+		b   []byte
+		err error
+	)
+	switch path {
+	case "", "-":
+		b, err = io.ReadAll(io.LimitReader(in, routerCLIMaxInputBytes+1))
+	default:
+		b, err = os.ReadFile(path)
+	}
+	if err != nil {
+		return routerCLIInput{}, err
+	}
+	if len(b) > routerCLIMaxInputBytes {
+		return routerCLIInput{}, errors.New("input exceeded size cap")
+	}
+	if len(trimSpaceBytes(b)) == 0 {
+		return routerCLIInput{}, errors.New("empty input")
+	}
+	var input routerCLIInput
+	if err := json.Unmarshal(b, &input); err != nil {
+		return routerCLIInput{}, fmt.Errorf("input: %w", err)
+	}
+	return input, nil
+}
+
+func routerCLICheck(manifestPath, policyPath string, out, errOut io.Writer) int {
+	if manifestPath == "" || policyPath == "" {
+		fmt.Fprintln(errOut, "walsy-router: --check needs --manifest and --policy")
+		return 1
+	}
+	if err := validateRouterManifest(manifestPath); err != nil {
+		fmt.Fprintf(errOut, "walsy-router: %v\n", err)
+		return 1
+	}
+	if _, err := os.Stat(policyPath); err != nil {
+		fmt.Fprintf(errOut, "walsy-router: policy: %v\n", err)
+		return 1
+	}
+	if _, err := LoadRouterPolicy(policyPath); err != nil {
+		fmt.Fprintf(errOut, "walsy-router: %v\n", err)
+		return 1
+	}
+	fmt.Fprintln(out, "ok")
+	return 0
+}
+
+func validateRouterManifest(path string) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("manifest: %w", err)
+	}
+	if len(b) > routerCLIMaxInputBytes {
+		return errors.New("manifest exceeded size cap")
+	}
+	var man struct {
+		Items []Candidate `json:"items"`
+	}
+	if err := json.Unmarshal(b, &man); err != nil {
+		return fmt.Errorf("manifest: %w", err)
+	}
+	if len(man.Items) == 0 {
+		return errors.New("manifest has no candidates")
+	}
+	seen := make(map[string]bool, len(man.Items))
+	for _, c := range man.Items {
+		if c.ID == "" {
+			return errors.New("manifest candidate without id")
+		}
+		if seen[c.ID] {
+			return fmt.Errorf("manifest has duplicate id %q", c.ID)
+		}
+		seen[c.ID] = true
+	}
+	return nil
+}

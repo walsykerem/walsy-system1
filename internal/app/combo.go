@@ -228,6 +228,9 @@ func comboModel(s ComboStep) string {
 	if s.Model != "" {
 		return s.Model
 	}
+	if model := providerJEVModelFor(s.Name); model != "" {
+		return model
+	}
 	// No model on the step: ask for one the provider actually serves. A made-up
 	// id (e.g. "clef" on a provider that only serves its own model) makes a live
 	// endpoint look down: keyless 404 fails, and a keyed 4xx blames the key.

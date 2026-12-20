@@ -38,6 +38,8 @@ type routeResult struct {
 	// cache. The bucket cannot tell 0.80 from 0.89, so a strict cache hit
 	// otherwise flips an admitted 0.85 answer to refused.
 	StrictPass bool
+	// Router is the additive V2 decision. It is nil unless WALSY_ROUTER_V2 is on.
+	Router *RouterDecision
 }
 
 // stateEnvelope is buildState's output. All fields are user-sourced;
@@ -66,6 +68,9 @@ type stateEnvelope struct {
 	// Requires check; the raw value never enters State.
 	UntrustedText string `json:"untrusted_text,omitempty"`
 	ToolOutput    string `json:"tool_output,omitempty"`
+	// Permissions is the caller's declared capability set for V2 candidate
+	// filtering. It is never treated as authority to widen a V1 decision.
+	Permissions []string `json:"permissions,omitempty"`
 }
 
 // soStateFromEnvelope projects an envelope into the explicit SO-bound shape.
@@ -473,6 +478,11 @@ func routeInner(state string, p *pin) routeResult {
 	thr := defaultThreshold()
 	if isItem {
 		thr = item.threshold(thr)
+	}
+	if routerV2Enabled() {
+		if r, ok := routeV2(state, e, setForEnvelope(e), DefaultRouterPolicy(), askSOQ); ok {
+			return r
+		}
 	}
 	if isItem && item.ID == "antishirk.todo_ledger" {
 		// Deterministic: the declared todo list against the done list, no model call.
