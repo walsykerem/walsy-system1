@@ -235,6 +235,13 @@ func requestID(body []byte) json.RawMessage {
 
 func proxyHTTP(ctx context.Context, upstream string, body []byte, r *http.Request) proxyResult {
 	fail := proxyResult{status: http.StatusOK, body: rpcError(requestID(body), -32000, "upstream unavailable"), failed: true}
+	policy := LiveRouterPolicy()
+	server, allowed := policy.MCPUpstreamAllowed(upstream)
+	if !allowed {
+		return proxyResult{status: http.StatusOK,
+			body: rpcError(requestID(body), -32001, "blocked: mcp_policy"), failed: true}
+	}
+	authAllowed := server.Server != "" || len(policy.MCPServers) == 0
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, upstream, bytes.NewReader(body))
 	if err != nil {
 		return fail
@@ -244,6 +251,9 @@ func proxyHTTP(ctx context.Context, upstream string, body []byte, r *http.Reques
 	// carries its session; dropping either turns a Streamable HTTP conversation
 	// into a stream of unrelated one-shot requests.
 	for _, h := range []string{mcpProtocolVersionHeader, mcpMethodHeader, mcpNameHeader, mcpSessionHeader, "Accept", "Authorization"} {
+		if h == "Authorization" && !authAllowed {
+			continue
+		}
 		if v := r.Header.Get(h); v != "" {
 			req.Header.Set(h, v)
 		}

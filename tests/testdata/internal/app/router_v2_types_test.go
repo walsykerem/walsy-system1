@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -338,5 +339,96 @@ func TestRouterV2MigrateRejectsMalformedPolicy(t *testing.T) {
 	}
 	if err := RollbackRouterPolicy(filepath.Join(dir, "absent.json")); err == nil {
 		t.Fatal("rollback without backup must error")
+	}
+}
+
+func writeMCPPolicy(t *testing.T, p RouterPolicy) string {
+	t.Helper()
+	if p.Version == 0 {
+		base := DefaultRouterPolicy()
+		base.MCPServers = p.MCPServers
+		p = base
+	}
+	path := filepath.Join(t.TempDir(), "policy.json")
+	raw, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WALSY_ROUTER_POLICY", path)
+	return path
+}
+
+func TestMCPPolicyValidationAndHash(t *testing.T) {
+	base := DefaultRouterPolicy()
+	base.MCPServers = map[string]MCPPolicy{
+		"github": {AllowedTools: []string{"read", "write"}, AllowedHosts: []string{"api.github.com"}},
+	}
+	if err := ValidateRouterPolicy(base); err != nil {
+		t.Fatalf("valid mcp policy rejected: %v", err)
+	}
+	reordered := base
+	reordered.MCPServers = map[string]MCPPolicy{
+		"github": {AllowedTools: []string{"write", "read"}, AllowedHosts: []string{"api.github.com"}},
+	}
+	if base.Hash() != reordered.Hash() {
+		t.Fatal("allowlist order changed the policy hash")
+	}
+	bad := DefaultRouterPolicy()
+	bad.MCPServers = map[string]MCPPolicy{" ": {AllowedTools: []string{"read"}}}
+	if err := ValidateRouterPolicy(bad); err == nil {
+		t.Fatal("empty mcp server key accepted")
+	}
+	bad = DefaultRouterPolicy()
+	bad.MCPServers = map[string]MCPPolicy{"github": {Server: "other"}}
+	if err := ValidateRouterPolicy(bad); err == nil {
+		t.Fatal("mcp server alias accepted")
+	}
+}
+
+func TestMCPAllowedAndFilter(t *testing.T) {
+	p := DefaultRouterPolicy()
+	p.MCPServers = map[string]MCPPolicy{
+		"github": {Server: "github", AllowedTools: []string{"read_file"}},
+	}
+	for _, tc := range []struct {
+		server, tool string
+		want         bool
+	}{
+		{"github", "read_file", true},
+		{"github", "delete_repo", false},
+		{"unknown", "read_file", false},
+	} {
+		if got, reason := p.MCPAllowed(tc.server, tc.tool); got != tc.want || (!got && reason != routerReasonMCPPolicy) {
+			t.Fatalf("MCPAllowed(%q,%q) = %v,%q want %v", tc.server, tc.tool, got, reason, tc.want)
+		}
+	}
+	c := Candidate{ID: "mcp", Kind: CandidateMCP, Name: "delete_repo",
+		Available: true, Verified: true, Risk: "low", MCPPolicy: &MCPPolicy{Server: "github", AllowedTools: []string{"read_file"}}}
+	if ok, reason := p.Permits(c, nil); ok || reason != routerReasonMCPPolicy {
+		t.Fatalf("mcp candidate = %v,%q, want refused mcp_policy", ok, reason)
+	}
+}
+
+func TestSetForEnvelopeEnrichesMCPPolicy(t *testing.T) {
+	writeMCPPolicy(t, RouterPolicy{MCPServers: map[string]MCPPolicy{
+		"github": {AllowedTools: []string{"read_file"}, AllowedHosts: []string{"api.github.com"}},
+	}})
+	set := setForEnvelope(stateEnvelope{Item: "github/read_file"})
+	if len(set.Items) != 1 {
+		t.Fatalf("candidates = %d", len(set.Items))
+	}
+	c := set.Items[0]
+	if c.Kind != CandidateMCP || c.Name != "read_file" || c.MCPPolicy == nil || c.MCPPolicy.Server != "github" {
+		t.Fatalf("not enriched: %+v", c)
+	}
+}
+
+func TestLiveRouterPolicyMissingFileIsV1Default(t *testing.T) {
+	t.Setenv("WALSY_ROUTER_POLICY", filepath.Join(t.TempDir(), "missing.json"))
+	if p := LiveRouterPolicy(); len(p.MCPServers) != 0 {
+		t.Fatalf("missing policy enforced %+v", p.MCPServers)
 	}
 }

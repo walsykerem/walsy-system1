@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	neturl "net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -214,5 +215,48 @@ func TestProxyHTTPOversizedUpstream(t *testing.T) {
 	}
 	if string(out.ID) != "11" || out.Error.Code != -32001 || out.Error.Message != "upstream response too large" {
 		t.Fatalf("want id 11 with -32001 overflow error, got %s", res.body)
+	}
+}
+
+func TestProxyHTTPMCPPolicyBlocksUnknownUpstream(t *testing.T) {
+	var hits int
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer up.Close()
+	writeMCPPolicy(t, RouterPolicy{MCPServers: map[string]MCPPolicy{
+		"github": {AllowedTools: []string{"read_file"}, AllowedHosts: []string{"api.github.com"}},
+	}})
+	body := []byte(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"github/read_file"}}`)
+	res := proxyHTTP(context.Background(), up.URL, body, httptest.NewRequest(http.MethodPost, "/", nil))
+	if !res.failed || !strings.Contains(string(res.body), "mcp_policy") {
+		t.Fatalf("unknown upstream not refused: %+v", res)
+	}
+	if hits != 0 {
+		t.Fatalf("upstream contacted %d times despite policy", hits)
+	}
+}
+
+func TestProxyHTTPMCPAuthorizationOnlyForAllowedHost(t *testing.T) {
+	var gotAuth string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer up.Close()
+	u, _ := neturl.Parse(up.URL)
+	writeMCPPolicy(t, RouterPolicy{MCPServers: map[string]MCPPolicy{
+		"local": {AllowedTools: []string{"read_file"}, AllowedHosts: []string{u.Hostname()}, RequireAuth: true},
+	}})
+	body := []byte(`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"local/read_file"}}`)
+	r := httptest.NewRequest(http.MethodPost, "/", nil)
+	r.Header.Set("Authorization", "Bearer secret")
+	res := proxyHTTP(context.Background(), up.URL, body, r)
+	if res.failed {
+		t.Fatalf("allowed upstream refused: %s", res.body)
+	}
+	if gotAuth != "Bearer secret" {
+		t.Fatalf("authorization = %q, want forwarded to matching server", gotAuth)
 	}
 }

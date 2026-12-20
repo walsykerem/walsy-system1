@@ -49,6 +49,18 @@ func runToolsServer(in io.Reader, out io.Writer) {
 		if json.Unmarshal(line, &req) != nil || len(req.ID) == 0 {
 			return
 		}
+		if req.Method == "tools/call" {
+			if server, tool, ok := mcpCallTarget(req.Params); ok {
+				if allowed, reason := LiveRouterPolicy().MCPAllowed(server, tool); !allowed {
+					routerAudit("gate", "reason", reason, "mcp_server", server, "tool", tool)
+					_ = enc.Encode(map[string]any{
+						"jsonrpc": "2.0", "id": req.ID,
+						"error": rpcFailure(-32001, "blocked: "+reason, reason),
+					})
+					return
+				}
+			}
+		}
 		var idemKey [32]byte
 		cacheable := false
 		if req.Method == "tools/call" && replayableTool(req.Params) {

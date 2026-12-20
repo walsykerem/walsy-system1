@@ -29,6 +29,17 @@ const (
 	RouterNeedsConfirmation CandidateStatus = "needs_confirmation"
 )
 
+// MCPPolicy is the router-side identity and network policy for one MCP
+// server. The sandbox profile name is enforced by the host; the router only
+// chooses and permits.
+type MCPPolicy struct {
+	Server         string   `json:"server,omitempty"`
+	AllowedTools   []string `json:"allowed_tools,omitempty"`
+	AllowedHosts   []string `json:"allowed_hosts,omitempty"`
+	RequireAuth    bool     `json:"require_auth,omitempty"`
+	SandboxProfile string   `json:"sandbox_profile,omitempty"`
+}
+
 // Candidate is one routable thing. ID is stable and is the SO criteria key.
 type Candidate struct {
 	ID           string        `json:"id"`
@@ -42,6 +53,7 @@ type Candidate struct {
 	Permissions  []string      `json:"permissions,omitempty"`
 	Risk         string        `json:"risk,omitempty"`
 	Confirmation string        `json:"confirmation,omitempty"`
+	MCPPolicy    *MCPPolicy    `json:"mcp_policy,omitempty"`
 }
 
 // CandidateSet is a snapshot. The hash covers the normalized, deduped items so
@@ -115,13 +127,14 @@ func (d RouterDecision) IsSelected() bool { return d.Status == RouterSelected }
 
 // RouterPolicy is the V2 policy file shape.
 type RouterPolicy struct {
-	Version                  int      `json:"version"`
-	MinConfidence            float64  `json:"min_confidence"`
-	TopK                     int      `json:"top_k"`
-	SingleStageMaxCandidates int      `json:"single_stage_max_candidates"`
-	RiskAllowlist            []string `json:"risk_allowlist"`
-	RequiredPermissions      []string `json:"required_permissions"`
-	ConfirmRisk              []string `json:"confirm_risk"`
+	Version                  int                  `json:"version"`
+	MinConfidence            float64              `json:"min_confidence"`
+	TopK                     int                  `json:"top_k"`
+	SingleStageMaxCandidates int                  `json:"single_stage_max_candidates"`
+	RiskAllowlist            []string             `json:"risk_allowlist"`
+	RequiredPermissions      []string             `json:"required_permissions"`
+	ConfirmRisk              []string             `json:"confirm_risk"`
+	MCPServers               map[string]MCPPolicy `json:"mcp_servers,omitempty"`
 }
 
 // PlanMode is the execution shape of one router plan.
