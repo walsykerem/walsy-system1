@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
+	"time"
 )
 
 // Reason codes emitted by Permits and FilterCandidates. They are fixed
@@ -18,7 +20,9 @@ const (
 	routerReasonUnverified   = "unverified"
 	routerReasonRisk         = "risk"
 	routerReasonPermission   = "permission"
+	routerReasonCandidatePerm = "candidate_permission"
 	routerReasonConfirmation = "confirmation"
+	routerReasonOverride     = "override"
 )
 
 func DefaultRouterPolicy() RouterPolicy {
@@ -76,6 +80,30 @@ func ValidateRouterPolicy(p RouterPolicy) error {
 				return fmt.Errorf("policy risk and permission values must not be empty")
 			}
 		}
+	}
+	if p.ConfirmationTTLSeconds < 0 {
+		return fmt.Errorf("policy confirmation_ttl_seconds must not be negative")
+	}
+	if p.CacheTTLSeconds < 0 {
+		return fmt.Errorf("policy cache_ttl_seconds must not be negative")
+	}
+	switch p.Rollout.Mode {
+	case "", "off", "shadow":
+	case "percent":
+		if p.Rollout.Percent < 1 || p.Rollout.Percent > 100 {
+			return fmt.Errorf("policy rollout.percent must be in 1..100")
+		}
+	default:
+		return fmt.Errorf("policy rollout.mode must be off, shadow or percent")
+	}
+	if p.Rollout.Percent < 0 || p.Rollout.Percent > 100 {
+		return fmt.Errorf("policy rollout.percent must be in 0..100")
+	}
+	if p.SLO.MaxErrorRate < 0 || p.SLO.MaxErrorRate > 1 {
+		return fmt.Errorf("policy slo.max_error_rate must be in [0,1]")
+	}
+	if p.SLO.MaxLatencyMS < 0 || p.SLO.WindowSeconds < 0 || p.SLO.MinSamples < 0 {
+		return fmt.Errorf("policy slo values must not be negative")
 	}
 	return nil
 }
@@ -159,6 +187,11 @@ func (p RouterPolicy) Permits(c Candidate, actor []string) (bool, string) {
 	for _, need := range p.RequiredPermissions {
 		if !have[need] {
 			return false, routerReasonPermission
+		}
+	}
+	for _, need := range c.Permissions {
+		if !have[need] {
+			return false, routerReasonCandidatePerm
 		}
 	}
 	return true, ""
@@ -340,5 +373,310 @@ func RollbackRouterPolicy(path string) error {
 	if err := ValidateRouterPolicy(p); err != nil {
 		return err
 	}
-	return routerV2WriteAtomic(path, b)
+	if err := routerV2WriteAtomic(path, b); err != nil {
+		return err
+	}
+	InvalidateLiveRouterPolicy()
+	return nil
+}
+
+const routerV2PolicyFile = "router-v2-policy.json"
+
+// RouterPolicyPath is the live policy location. Empty when state is unavailable,
+// which callers treat as "defaults only".
+func RouterPolicyPath() string {
+	dir, err := stateDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, routerV2PolicyFile)
+}
+
+var livePolicyMu sync.Mutex
+var livePolicyStamp os.FileInfo
+var livePolicyValue RouterPolicy
+
+// LiveRouterPolicy reloads only when the file stamp moves, and keeps serving the
+// last good policy when an operator writes a file that fails validation.
+func LiveRouterPolicy() RouterPolicy {
+	livePolicyMu.Lock()
+	defer livePolicyMu.Unlock()
+	if livePolicyValue.Version == 0 {
+		livePolicyValue = DefaultRouterPolicy()
+	}
+	path := RouterPolicyPath()
+	if path == "" {
+		return livePolicyValue
+	}
+	st, err := os.Stat(path)
+	if err != nil || !st.Mode().IsRegular() {
+		return livePolicyValue
+	}
+	if livePolicyStamp != nil && os.SameFile(livePolicyStamp, st) && livePolicyStamp.Size() == st.Size() && livePolicyStamp.ModTime().Equal(st.ModTime()) {
+		return livePolicyValue
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return livePolicyValue
+	}
+	var p RouterPolicy
+	if err := json.Unmarshal(b, &p); err != nil {
+		return livePolicyValue
+	}
+	if err := ValidateRouterPolicy(p); err != nil {
+		return livePolicyValue
+	}
+	livePolicyValue = p
+	livePolicyStamp = st
+	return p
+}
+
+// InvalidateLiveRouterPolicy drops the cached policy; the next read goes to disk.
+func InvalidateLiveRouterPolicy() {
+	livePolicyMu.Lock()
+	livePolicyStamp = nil
+	livePolicyValue = DefaultRouterPolicy()
+	livePolicyMu.Unlock()
+}
+
+// SaveRouterPolicy validates, writes atomically and invalidates the live cache.
+func SaveRouterPolicy(path string, p RouterPolicy) error {
+	if path == "" {
+		return fmt.Errorf("router policy: empty path")
+	}
+	if err := ValidateRouterPolicy(p); err != nil {
+		return err
+	}
+	out, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		return err
+	}
+	out = append(out, '\n')
+	if err := routerV2WriteAtomic(path, out); err != nil {
+		return err
+	}
+	InvalidateLiveRouterPolicy()
+	return nil
+}
+
+func ValidateRouterOverride(o RouterOverride) error {
+	if o.Objective != "" && !routerV2Contains(routerV2Objectives, o.Objective) {
+		return fmt.Errorf("router override: objective must be cheap, fast or quality")
+	}
+	if o.MinConfidence < 0 || o.MinConfidence > 1 {
+		return fmt.Errorf("router override: min_confidence must be in [0,1]")
+	}
+	if o.TopK < 0 || o.MaxCost < 0 {
+		return fmt.Errorf("router override: top_k and max_cost must not be negative")
+	}
+	for _, id := range o.Allowed {
+		if id == "" {
+			return fmt.Errorf("router override: allowed ids must not be empty")
+		}
+	}
+	return nil
+}
+
+// ApplyRouterOverride narrows a policy. Each rule can only tighten, so a request
+// can never widen what the operator allowed.
+func ApplyRouterOverride(p RouterPolicy, o RouterOverride) (RouterPolicy, error) {
+	if err := ValidateRouterOverride(o); err != nil {
+		return p, err
+	}
+	if o.MinConfidence > p.MinConfidence {
+		p.MinConfidence = o.MinConfidence
+	}
+	if o.TopK > 0 && o.TopK < p.TopK {
+		p.TopK = o.TopK
+	}
+	if o.Fallback != "" {
+		p.FallbackCandidate = o.Fallback
+	}
+	return p, nil
+}
+
+// RestrictCandidates drops candidates an override excludes. Rejected ids are
+// reported like filter reasons so the caller can see why the pool shrank.
+func RestrictCandidates(set CandidateSet, o RouterOverride) (CandidateSet, []string) {
+	reasons := make([]string, 0)
+	if len(o.Allowed) == 0 && o.MaxCost == 0 {
+		return set, reasons
+	}
+	allow := make(map[string]bool, len(o.Allowed))
+	for _, id := range o.Allowed {
+		allow[id] = true
+	}
+	out := CandidateSet{SnapshotHash: set.SnapshotHash, Items: make([]Candidate, 0, len(set.Items))}
+	for _, c := range set.Items {
+		if len(allow) > 0 && !allow[c.ID] {
+			reasons = append(reasons, c.ID+":"+routerReasonOverride)
+			continue
+		}
+		if o.MaxCost > 0 && c.Cost > o.MaxCost {
+			reasons = append(reasons, c.ID+":"+routerReasonOverride)
+			continue
+		}
+		out.Items = append(out.Items, c)
+	}
+	sort.Strings(reasons)
+	return out, reasons
+}
+
+// SelectRollout reports whether V2 runs for this request. "shadow" runs V2 for
+// real and evaluates a second policy beside it; "off" leaves the caller on V1.
+func SelectRollout(r RouterRollout, key string) bool {
+	switch r.Mode {
+	case "", "shadow":
+		return true
+	case "percent":
+		sum := sha256.Sum256([]byte("rollout\x00" + r.ExperimentID + "\x00" + key))
+		n := int(sum[0])<<8 | int(sum[1])
+		return n%100 < r.Percent
+	}
+	return false
+}
+
+// SelectFallback picks the candidate to steer to when the primary pick is
+// unavailable. The policy pin wins, then the objective's tier preference, then
+// tier order.
+func SelectFallback(set CandidateSet, p RouterPolicy, actor []string, objective string) (Candidate, bool) {
+	allowed, _ := FilterCandidates(set, p, actor)
+	if len(allowed) == 0 {
+		return Candidate{}, false
+	}
+	if p.FallbackCandidate != "" {
+		for _, c := range allowed {
+			if c.ID == p.FallbackCandidate {
+				return c, true
+			}
+		}
+	}
+	order := []string{"fallback", "cheap", "strong"}
+	switch objective {
+	case "cheap":
+		order = []string{"cheap", "fallback", "strong"}
+	case "quality":
+		order = []string{"strong", "fallback", "cheap"}
+	}
+	for _, tier := range order {
+		for _, c := range allowed {
+			if c.Tier == tier {
+				return c, true
+			}
+		}
+	}
+	return allowed[0], true
+}
+
+const routerV2DefaultConfirmTTL = 300 * time.Second
+const routerV2ConfirmCap = 1024
+
+var routerConfirmMu sync.Mutex
+var routerConfirmSet = map[string]time.Time{}
+
+// RouterConfirmKey scopes a confirmation to the exact snapshot, policy and
+// candidate, so it cannot authorize a different decision.
+func RouterConfirmKey(snapshotHash, policyHash, selected string) string {
+	sum := sha256.Sum256([]byte(snapshotHash + "\x00" + policyHash + "\x00" + selected))
+	return hex.EncodeToString(sum[:])
+}
+
+func ConfirmRouterDecision(snapshotHash, policyHash, selected string, ttl time.Duration, now time.Time) (string, error) {
+	if selected == "" {
+		return "", fmt.Errorf("router confirm: empty candidate")
+	}
+	if ttl <= 0 {
+		ttl = routerV2DefaultConfirmTTL
+	}
+	key := RouterConfirmKey(snapshotHash, policyHash, selected)
+	routerConfirmMu.Lock()
+	for k, exp := range routerConfirmSet {
+		if now.After(exp) {
+			delete(routerConfirmSet, k)
+		}
+	}
+	for len(routerConfirmSet) >= routerV2ConfirmCap {
+		var oldest string
+		var oldestExp time.Time
+		for k, exp := range routerConfirmSet {
+			if oldest == "" || exp.Before(oldestExp) {
+				oldest, oldestExp = k, exp
+			}
+		}
+		delete(routerConfirmSet, oldest)
+	}
+	routerConfirmSet[key] = now.Add(ttl)
+	routerConfirmMu.Unlock()
+	return key, nil
+}
+
+// RouterDecisionConfirmed reports whether this exact decision was confirmed and
+// the confirmation has not expired.
+func RouterDecisionConfirmed(snapshotHash, policyHash, selected string, now time.Time) bool {
+	key := RouterConfirmKey(snapshotHash, policyHash, selected)
+	routerConfirmMu.Lock()
+	defer routerConfirmMu.Unlock()
+	exp, ok := routerConfirmSet[key]
+	if !ok {
+		return false
+	}
+	if now.After(exp) {
+		delete(routerConfirmSet, key)
+		return false
+	}
+	return true
+}
+
+// InvalidateRouterConfirmations drops every pending confirmation.
+func InvalidateRouterConfirmations() {
+	routerConfirmMu.Lock()
+	routerConfirmSet = map[string]time.Time{}
+	routerConfirmMu.Unlock()
+}
+
+// RouterSLOSample is one observed request outcome.
+type RouterSLOSample struct {
+	OK        bool
+	LatencyMS int
+}
+
+// RouterSLOBreached evaluates the window and names the first breached rule. The
+// latency rule breaches when the slowest sample exceeds the SLO.
+func RouterSLOBreached(slo RouterSLO, samples []RouterSLOSample) (bool, string) {
+	if len(samples) == 0 {
+		return false, ""
+	}
+	if slo.MinSamples > 0 && len(samples) < slo.MinSamples {
+		return false, ""
+	}
+	errs := 0
+	slowest := 0
+	for _, s := range samples {
+		if !s.OK {
+			errs++
+		}
+		if s.LatencyMS > slowest {
+			slowest = s.LatencyMS
+		}
+	}
+	if slo.MaxErrorRate > 0 && float64(errs)/float64(len(samples)) > slo.MaxErrorRate {
+		return true, "error_rate"
+	}
+	if slo.MaxLatencyMS > 0 && slowest > slo.MaxLatencyMS {
+		return true, "latency"
+	}
+	return false, ""
+}
+
+// AutoRollbackOnSLOBreach restores the policy backup when the window breaches,
+// so an operator can drive it from the sampler of their choice.
+func AutoRollbackOnSLOBreach(path string, slo RouterSLO, samples []RouterSLOSample) (string, error) {
+	breached, rule := RouterSLOBreached(slo, samples)
+	if !breached {
+		return "", nil
+	}
+	if err := RollbackRouterPolicy(path); err != nil {
+		return rule, err
+	}
+	return rule, nil
 }

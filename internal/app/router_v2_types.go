@@ -42,6 +42,7 @@ type Candidate struct {
 	Permissions  []string      `json:"permissions,omitempty"`
 	Risk         string        `json:"risk,omitempty"`
 	Confirmation string        `json:"confirmation,omitempty"`
+	Cost         int           `json:"cost,omitempty"`
 }
 
 // CandidateSet is a snapshot. The hash covers the normalized, deduped items so
@@ -109,19 +110,59 @@ type RouterDecision struct {
 	RawJEVHash   string          `json:"raw_jev_sha256,omitempty"`
 	Stage        string          `json:"stage,omitempty"`
 	PlanID       string          `json:"plan_id,omitempty"`
+	ExperimentID string          `json:"experiment_id,omitempty"`
+	ShadowSelect string          `json:"shadow_selected,omitempty"`
 }
 
 func (d RouterDecision) IsSelected() bool { return d.Status == RouterSelected }
 
+// RouterOverride is a per-request narrowing of the live policy. It can only
+// tighten: a request never widens a policy the operator already set.
+type RouterOverride struct {
+	Objective     string   `json:"objective,omitempty"` // cheap | fast | quality
+	MinConfidence float64  `json:"min_confidence,omitempty"`
+	TopK          int      `json:"top_k,omitempty"`
+	MaxCost       int      `json:"max_cost,omitempty"`
+	Allowed       []string `json:"allowed,omitempty"`
+	Fallback      string   `json:"fallback,omitempty"`
+}
+
+var routerV2Objectives = []string{"cheap", "fast", "quality"}
+
+// RouterRollout decides whether V2 runs and whether a shadow policy is
+// evaluated beside it.
+type RouterRollout struct {
+	Mode             string `json:"mode,omitempty"` // "" | off | shadow | percent
+	Percent          int    `json:"percent,omitempty"`
+	ShadowPolicyPath string `json:"shadow_policy_path,omitempty"`
+	ExperimentID     string `json:"experiment_id,omitempty"`
+}
+
+// RouterSLO is the rollback tripwire shape. It is evaluated against recorded
+// samples; nothing here rolls back on its own.
+type RouterSLO struct {
+	WindowSeconds int     `json:"window_seconds,omitempty"`
+	MaxErrorRate  float64 `json:"max_error_rate,omitempty"`
+	MaxLatencyMS  int     `json:"max_latency_ms,omitempty"`
+	MinSamples    int     `json:"min_samples,omitempty"`
+}
+
 // RouterPolicy is the V2 policy file shape.
 type RouterPolicy struct {
-	Version                  int      `json:"version"`
-	MinConfidence            float64  `json:"min_confidence"`
-	TopK                     int      `json:"top_k"`
-	SingleStageMaxCandidates int      `json:"single_stage_max_candidates"`
-	RiskAllowlist            []string `json:"risk_allowlist"`
-	RequiredPermissions      []string `json:"required_permissions"`
-	ConfirmRisk              []string `json:"confirm_risk"`
+	Version                  int           `json:"version"`
+	MinConfidence            float64       `json:"min_confidence"`
+	TopK                     int           `json:"top_k"`
+	SingleStageMaxCandidates int           `json:"single_stage_max_candidates"`
+	RiskAllowlist            []string      `json:"risk_allowlist"`
+	RequiredPermissions      []string      `json:"required_permissions"`
+	ConfirmRisk              []string      `json:"confirm_risk"`
+	FallbackCandidate        string        `json:"fallback_candidate,omitempty"`
+	ConfirmationTTLSeconds   int           `json:"confirmation_ttl_seconds,omitempty"`
+	Rollout                  RouterRollout `json:"rollout,omitempty"`
+	SLO                      RouterSLO     `json:"slo,omitempty"`
+	CacheTTLSeconds          int           `json:"cache_ttl_seconds,omitempty"`
+	ModelCatalogVersion      string        `json:"model_catalog_version,omitempty"`
+	PromptVersion            string        `json:"prompt_version,omitempty"`
 }
 
 // PlanMode is the execution shape of one router plan.
@@ -161,6 +202,8 @@ type routerReceipt struct {
 	Candidates   []string `json:"candidates,omitempty"`
 	Stage        string   `json:"stage,omitempty"`
 	PlanID       string   `json:"plan_id,omitempty"`
+	ExperimentID string   `json:"experiment_id,omitempty"`
+	ShadowSelect string   `json:"shadow_selected,omitempty"`
 }
 
 // RawJEVRecord is the opt-in, short-retention raw decision trace. It is never

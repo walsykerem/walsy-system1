@@ -8,7 +8,10 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strconv"
 	"sync"
+	"sync/atomic"
+	"time"
 )
 
 // routerV2Enabled gates every additive V2 path. Only the exact strings "on"
@@ -24,19 +27,41 @@ func routerV2Enabled() bool {
 // RouterCacheKey binds a decision to the inputs it was computed from, so a new
 // snapshot or a new policy can never read a stale entry.
 func RouterCacheKey(state string, set CandidateSet, p RouterPolicy) string {
+	return RouterCacheKeyVersioned(state, set, p, "", "", "")
+}
+
+// RouterCacheKeyVersioned also binds catalog, prompt and cache versions, so a
+// model or prompt change cannot serve a decision computed against the old set.
+func RouterCacheKeyVersioned(state string, set CandidateSet, p RouterPolicy, catalogVersion, promptVersion, generation string) string {
 	h := sha256.New()
-	for _, part := range []string{state, set.SnapshotHash, p.Hash()} {
+	for _, part := range []string{state, set.SnapshotHash, p.Hash(), catalogVersion, promptVersion, generation} {
 		fmt.Fprintf(h, "%d:%s", len(part), part)
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+var routerCacheGeneration atomic.Uint64
+
+// InvalidateRouterCache retires every cached decision process-wide by moving the
+// generation that cache keys are bound to.
+func InvalidateRouterCache() { routerCacheGeneration.Add(1) }
+
+func RouterCacheGeneration() string {
+	return strconv.FormatUint(routerCacheGeneration.Load(), 10)
 }
 
 // RouterCache is a bounded FIFO cache of router decisions.
 type RouterCache struct {
 	mu       sync.Mutex
 	capacity int
+	ttl      time.Duration
 	order    []string
-	entries  map[string]RouterDecision
+	entries  map[string]routerCacheEntry
+}
+
+type routerCacheEntry struct {
+	decision  RouterDecision
+	expiresAt time.Time
 }
 
 func NewRouterCache(capacity int) *RouterCache {
@@ -45,22 +70,41 @@ func NewRouterCache(capacity int) *RouterCache {
 	}
 	return &RouterCache{
 		capacity: capacity,
-		entries:  make(map[string]RouterDecision, capacity),
+		entries:  make(map[string]routerCacheEntry, capacity),
 	}
+}
+
+// SetTTL sets the entry lifetime. Zero keeps entries until they are evicted.
+func (c *RouterCache) SetTTL(ttl time.Duration) {
+	c.mu.Lock()
+	c.ttl = ttl
+	c.mu.Unlock()
 }
 
 func (c *RouterCache) Get(key string) (RouterDecision, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	d, ok := c.entries[key]
-	return d, ok
+	e, ok := c.entries[key]
+	if !ok {
+		return RouterDecision{}, false
+	}
+	if !e.expiresAt.IsZero() && !time.Now().Before(e.expiresAt) {
+		delete(c.entries, key)
+		c.dropOrder(key)
+		return RouterDecision{}, false
+	}
+	return e.decision, true
 }
 
 func (c *RouterCache) Put(key string, d RouterDecision) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	expiresAt := time.Time{}
+	if c.ttl > 0 {
+		expiresAt = time.Now().Add(c.ttl)
+	}
 	if _, exists := c.entries[key]; exists {
-		c.entries[key] = d
+		c.entries[key] = routerCacheEntry{decision: d, expiresAt: expiresAt}
 		return
 	}
 	for len(c.order) >= c.capacity {
@@ -68,8 +112,17 @@ func (c *RouterCache) Put(key string, d RouterDecision) {
 		c.order = c.order[1:]
 		delete(c.entries, oldest)
 	}
-	c.entries[key] = d
+	c.entries[key] = routerCacheEntry{decision: d, expiresAt: expiresAt}
 	c.order = append(c.order, key)
+}
+
+func (c *RouterCache) dropOrder(key string) {
+	for i, k := range c.order {
+		if k == key {
+			c.order = append(c.order[:i], c.order[i+1:]...)
+			return
+		}
+	}
 }
 
 // ResolveFilteredChoice keeps the decision engine's choice when policy allows
