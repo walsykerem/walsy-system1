@@ -59,36 +59,38 @@ func dashboardClaimPath() (string, error) {
 
 // maybeOpenDashboard opens the dashboard once per live dashboard owner. Every
 // MCP process races for the claim file; losers leave the existing tab alone.
-func maybeOpenDashboard(ctx context.Context, addr string) {
+// It returns the nonce of the claim it created, or "" when it did not claim.
+func maybeOpenDashboard(ctx context.Context, addr string) string {
 	if os.Getenv(dashboardOpenOptOut) == "1" || ctx.Err() != nil {
-		return
+		return ""
 	}
 	u, err := dashboardURL(addr)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "dashboard: auto-open skipped:", err)
-		return
+		return ""
 	}
 	path, err := dashboardClaimPath()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "dashboard: auto-open skipped:", err)
-		return
+		return ""
 	}
 	claim, ok := claimDashboard(path, addr)
 	if !ok {
-		return
+		return ""
 	}
 	nonce := claim.Nonce
 	if ctx.Err() != nil {
 		releaseDashboardClaim(path, addr, nonce)
-		return
+		return ""
 	}
 	if err := openDashboardURL(u); err != nil {
 		fmt.Fprintln(os.Stderr, "dashboard: auto-open failed:", err)
 		releaseDashboardClaim(path, addr, nonce)
-		return
+		return ""
 	}
 	dashboardClaimNonces.Store(addr, nonce)
 	go watchDashboardClaim(ctx, path, addr, nonce)
+	return nonce
 }
 
 const (
@@ -144,6 +146,23 @@ func releaseDashboardClaimForAddr(addr string) {
 		return
 	}
 	releaseDashboardClaim(path, addr, v.(string))
+}
+
+// releaseDashboardClaimNonce releases only the claim created with nonce, so a
+// late cleanup from an old listener cannot delete a newer owner's claim.
+func releaseDashboardClaimNonce(addr, nonce string) {
+	if addr == "" || nonce == "" {
+		return
+	}
+	if v, ok := dashboardClaimNonces.Load(addr); !ok || v.(string) != nonce {
+		return
+	}
+	dashboardClaimNonces.CompareAndDelete(addr, nonce)
+	path, err := dashboardClaimPath()
+	if err != nil {
+		return
+	}
+	releaseDashboardClaim(path, addr, nonce)
 }
 
 func dashboardClaimMatches(path, addr, nonce string) bool {

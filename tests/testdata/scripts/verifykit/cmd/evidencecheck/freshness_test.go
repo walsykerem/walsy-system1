@@ -29,7 +29,7 @@ func TestGECurrentEvidencePin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := geWrite(t, "current.md", "CLAIMTEXT "+fp+" closed 1/1\ncited sha256: "+cited+"\nK1 done 0.9500\n")
+	path := geWrite(t, "current.md", "CLAIMTEXT "+fp+" closed 1/1\ncited sha256: "+cited+"\nK1 done 0.9500\nAGGREGATE 0.9500 mean over 1 closed claims, min 0.9500, open 0\nVERDICT COMPLETE 1/1\n")
 	if err := checkCurrent(path, claims, fp, root); err != nil {
 		t.Fatalf("valid pin = %v", err)
 	}
@@ -62,7 +62,7 @@ func TestGECurrentEvidenceRejectsStaleCitedDigest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := "CLAIMTEXT " + fp + " closed 1/1\ncited sha256: " + cited + "\nK1 done 0.9500\n"
+	body := "CLAIMTEXT " + fp + " closed 1/1\ncited sha256: " + cited + "\nK1 done 0.9500\nAGGREGATE 0.9500 mean over 1 closed claims, min 0.9500, open 0\nVERDICT COMPLETE 1/1\n"
 	path := filepath.Join(root, "FINALGATE-CURRENT.txt")
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
@@ -95,16 +95,31 @@ func TestGEHistoricalEvidencePin(t *testing.T) {
 }
 
 func TestGETranscriptVerdictInEvidencecheck(t *testing.T) {
-	valid := geWrite(t, "transcript.txt", "SKIP 5/10: stage unavailable\nPASS 9/10, skipped: 5\nEXIT=0\n")
-	if err := checkTranscript(valid); err != nil {
+	root := k12Root(t)
+	inputs, err := verifykit.AppInputDigest(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := "app test functions: 1\nartifact digest: " + strings.Repeat("a", 64) + "\ninputs sha256: " + inputs + "\nSKIP 5/10: stage unavailable\nPASS 9/10, skipped: 5\nEXIT=0\n"
+	path := filepath.Join(root, "transcript.txt")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkTranscript(root, path); err != nil {
 		t.Fatalf("valid transcript = %v", err)
 	}
-	tampered := geWrite(t, "tampered.txt", "SKIP 5/10: stage unavailable\nPASS 9/10, skipped: 5\nEXIT=1\n")
-	if err := checkTranscript(tampered); err == nil || !strings.Contains(err.Error(), "verdict is invalid") {
+	tampered := strings.Replace(body, "EXIT=0", "EXIT=1", 1)
+	if err := os.WriteFile(path, []byte(tampered), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkTranscript(root, path); err == nil || !strings.Contains(err.Error(), "verdict is invalid") {
 		t.Fatalf("tampered transcript = %v", err)
 	}
-	missing := geWrite(t, "missing.txt", "PASS 10/10\n")
-	if err := checkTranscript(missing); err == nil || !strings.Contains(err.Error(), "verdict is invalid") {
+	missing := "PASS 10/10\n"
+	if err := os.WriteFile(path, []byte(missing), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkTranscript(root, path); err == nil || !strings.Contains(err.Error(), "verdict is invalid") {
 		t.Fatalf("incomplete transcript = %v", err)
 	}
 }

@@ -16,11 +16,9 @@ import (
 )
 
 var (
-	currentPin   = regexp.MustCompile(`(?m)^CLAIMTEXT ([0-9a-f]{64}) closed ([0-9]+)/([0-9]+)$`)
-	historyPin   = regexp.MustCompile(`(?m)^# CLAIMTEXT ([0-9a-f]{64})`)
-	doneLine     = regexp.MustCompile(`(?m)^K([0-9]+)[ \t]+done[ \t]+([0-9]+\.[0-9]+)$`)
-	doneLineLike = regexp.MustCompile(`^K[0-9]+[ \t]`)
-	citedLine    = regexp.MustCompile(`(?m)^cited sha256: ([0-9a-f]{64})$`)
+	currentPin = regexp.MustCompile(`(?m)^CLAIMTEXT ([0-9a-f]{64}) closed ([0-9]+)/([0-9]+)$`)
+	historyPin = regexp.MustCompile(`(?m)^# CLAIMTEXT ([0-9a-f]{64})`)
+	citedLine  = regexp.MustCompile(`(?m)^cited sha256: ([0-9a-f]{64})$`)
 )
 
 func main() {
@@ -51,7 +49,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "STALE PIN: %v\n", err)
 		return 1
 	}
-	if err := checkTranscript(filepath.Join(dir, "K12.txt")); err != nil {
+	if err := checkTranscript(".", filepath.Join(dir, "K12.txt")); err != nil {
 		fmt.Fprintf(stderr, "STALE PIN: %v\n", err)
 		return 1
 	}
@@ -92,34 +90,8 @@ func checkCurrent(path string, claims []verifykit.Claim, fp, root string) error 
 	if err1 != nil || err2 != nil || closed != len(claims) || total != len(claims) {
 		return fmt.Errorf("%s records %s/%s closed, current claim list has %d claims", path, pin[2], pin[3], len(claims))
 	}
-	var malformedDone error
-	for _, line := range strings.Split(string(body), "\n") {
-		if doneLineLike.MatchString(line) && doneLine.FindStringSubmatch(line) == nil {
-			malformedDone = fmt.Errorf("%s has a malformed done line", path)
-			break
-		}
-	}
-	seen := map[string]bool{}
-	for _, hit := range doneLine.FindAllStringSubmatch(string(body), -1) {
-		confidence, err := strconv.ParseFloat(hit[2], 64)
-		if err != nil || confidence < 0 || confidence > 1 {
-			return fmt.Errorf("%s records out-of-range confidence %s for K%s", path, hit[2], hit[1])
-		}
-		if confidence < 0.8 {
-			return fmt.Errorf("%s records confidence %s for K%s below the 0.8 close threshold", path, hit[2], hit[1])
-		}
-		seen["K"+hit[1]] = true
-	}
-	for _, c := range claims {
-		if !seen[c.ID] {
-			return fmt.Errorf("%s has no done score for %s", path, c.ID)
-		}
-	}
-	if n := doneLine.FindAllStringSubmatchIndex(string(body), -1); len(n) != len(claims) {
-		return fmt.Errorf("%s has %d done scores, current claim list has %d", path, len(n), len(claims))
-	}
-	if malformedDone != nil {
-		return malformedDone
+	if err := verifykit.ValidateFinalgateScores(string(body), claims); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
 	}
 	cited := citedLine.FindStringSubmatch(string(body))
 	if cited == nil {
@@ -166,13 +138,16 @@ func checkHistory(path, current string) error {
 	return nil
 }
 
-func checkTranscript(path string) error {
+func checkTranscript(root, path string) error {
 	body, err := os.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("%s unreadable: %w", path, err)
 	}
 	if err := verifykit.VerifyVerdict(string(body)); err != nil {
 		return fmt.Errorf("%s verdict is invalid: %w", path, err)
+	}
+	if err := verifykit.ValidateK12Freshness(root, string(body)); err != nil {
+		return err
 	}
 	return nil
 }

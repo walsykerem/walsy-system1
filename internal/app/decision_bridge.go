@@ -23,9 +23,9 @@ import (
 )
 
 // soConfigMu serialises SO config rotation against the decision goroutines.
-// Every bridge path that can reach gate.go's soEndpoint/soClient readers holds
-// RLock; a rotation takes Lock. gate.go should own this lock and apply it to its
-// own callers too; this file only covers the async decision paths.
+// Every reader of soEndpoint/soClient/soAPIKey snapshots under RLock; no
+// snapshot helper takes it again while held, so a waiting writer cannot
+// deadlock a nested reader.
 var soConfigMu sync.RWMutex
 
 // Decision wiring: the stdio/unix relays call the real engine on the JSON-RPC
@@ -78,11 +78,10 @@ func newDecisionBridge() *decisionBridge {
 	// The mutable SO globals are read under the config lock: a rotation, or a
 	// test writing them, must not race a bridge construction on a server
 	// goroutine that outlives the test that started it.
-	soConfigMu.RLock()
-	keySet := soAPIKey() != "" // presence only, never logged or forwarded to client
-	oraclePin := soOracleIdentity()
-	endpointSnapshot := soEndpoint
-	soConfigMu.RUnlock()
+	cfg := snapshotSOConfig()
+	keySet := cfg.key != "" // presence only, never logged or forwarded to client
+	oraclePin := cfg.oracleIdentity()
+	endpointSnapshot := cfg.endpoint
 	list, err := loadRegistry()
 	if err != nil {
 		list = bakedRegistry()
@@ -150,11 +149,31 @@ func (d *decisionBridge) sessionIdentityForRequest(sid string) (sessionIdentity,
 	}
 	now := time.Now()
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if sid != "" {
 		d.pruneSessionPins(now)
 		if p, ok := d.sessionPins[sid]; ok {
 			p.lastSeen = now
+			d.sessionPins[sid] = p
+			d.mu.Unlock()
+			return p.identity, true, false
+		}
+		if len(d.sessionPins) >= maxSessionPins {
+			d.mu.Unlock()
+			return sessionIdentity{}, false, false
+		}
+	}
+	d.mu.Unlock()
+	// Snapshot config without holding d.mu: rotation takes soConfigMu, and a
+	// nested d.mu -> soConfigMu order would invert enforcingGate's order.
+	cfg := snapshotSOConfig()
+	ident := sessionIdentity{keySet: cfg.key != "", pin: cfg.oracleIdentity(),
+		endpoint: cfg.endpoint, valid: true}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if sid != "" {
+		d.pruneSessionPins(now)
+		if p, ok := d.sessionPins[sid]; ok {
+			p.lastSeen = time.Now()
 			d.sessionPins[sid] = p
 			return p.identity, true, false
 		}
@@ -162,12 +181,6 @@ func (d *decisionBridge) sessionIdentityForRequest(sid string) (sessionIdentity,
 			return sessionIdentity{}, false, false
 		}
 	}
-	soConfigMu.RLock()
-	ident := sessionIdentity{keySet: soAPIKey() != "", pin: soOracleIdentity(),
-		endpoint: soEndpoint, valid: true}
-	soConfigMu.RUnlock()
-	d.sessionID = sid
-	d.keySet, d.oraclePin, d.endpointSnapshot = ident.keySet, ident.pin, ident.endpoint
 	return ident, true, sid != ""
 }
 
@@ -667,7 +680,8 @@ func (d *decisionBridge) decide(request []byte) routeResult {
 // request; gateKeyBytes reads prompts from disk, so a frame-level caller must
 // not pay for it twice.
 func (d *decisionBridge) decideWithKey(request []byte, base *[32]byte, identities ...sessionIdentity) routeResult {
-	keySet := d.decisionCall(request, identities).ident.keySet
+	ident := d.decisionCall(request, identities).ident
+	keySet := ident.keySet
 	if keySet {
 		d.marker.Do(func() {
 			emitMetric(metric{Seq: 1, PID: os.Getpid(), Route: markerKey, Reason: "key_set"})
@@ -709,7 +723,7 @@ func (d *decisionBridge) decideWithKey(request []byte, base *[32]byte, identitie
 			routerAudit("gate", "reason", "skip-audit")
 		}
 		if strings.HasPrefix(reason, "layer0-") && policySkip {
-			d.emitReceiptDetailed(r, "", "", receiptDetails{Event: "skip", Force: true})
+			d.emitReceiptDetailed(r, "", "", receiptDetails{Event: "skip", Force: true, Identity: &ident})
 		}
 		return r
 	}
@@ -936,9 +950,10 @@ func (d *decisionBridge) decideFrameDetailedInner(raw []byte, identities ...sess
 		routerAudit("gate", "reason", "layer0-scope", "method", f.Method)
 		return passResult("layer0-scope", false), soDecision{}
 	}
+	ident := d.decisionCall(raw, identities).ident
 	params := unwrapParams(raw, f)
 	keyHash := gateKeyBytes(params, soCapability())
-	r := d.decideWithKey(params, &keyHash, identities...)
+	r := d.decideWithKey(params, &keyHash, ident)
 	tool := toolName(f.Params)
 	det := receiptDetails{
 		Force:     true, // every in-scope frame is chained, including local passes
@@ -949,6 +964,7 @@ func (d *decisionBridge) decideFrameDetailedInner(raw []byte, identities ...sess
 		LatencyMS: r.LastDecision.LatencyMS,
 		FrameID:   safeReceiptField(receiptFrameID(f)),
 		TS:        time.Now().UTC().Format(time.RFC3339),
+		Identity:  &ident,
 	}
 	// A degraded advisory exception must be on the ledger before the caller
 	// reads it; every other receipt stays off the reply path.
@@ -968,6 +984,7 @@ type receiptDetails struct {
 	Event, GateKey, Item, Phase, Choice, Outcome, FrameID, TS string
 	LatencyMS                                                 int64
 	Force                                                     bool // outbound receipts are recorded even for local passes
+	Identity                                                  *sessionIdentity
 }
 
 func safeReceiptField(s string) string {
@@ -1088,6 +1105,9 @@ func (d *decisionBridge) emitReceiptDetailed(r routeResult, method, tool string,
 		LatencyMS: det.LatencyMS, FrameID: det.FrameID, TS: det.TS,
 	}
 	pin, endpoint := d.pinIdentity()
+	if det.Identity != nil {
+		pin, endpoint = det.Identity.pin, det.Identity.endpoint
+	}
 	// N8.2: advisory degraded exceptions are signed and time-bounded. The
 	// keyed identity is RAM-only; no endpoint or key text reaches the ledger.
 	if r.Reason == "so-degraded" && soMode() != soModeEnforcing {
@@ -1207,8 +1227,6 @@ func (d *decisionBridge) enforcingGate(request []byte, identities ...sessionIden
 // enforcingGateScoped keys pending read licenses by guardKey so concurrent
 // HTTP requests with the same JSON-RPC id cannot resolve each other's reads.
 func (d *decisionBridge) enforcingGateScoped(guardKey string, request []byte, identities ...sessionIdentity) ([]byte, bool) {
-	soConfigMu.RLock()
-	defer soConfigMu.RUnlock()
 	return d.enforcingGateLocked(guardKey, request, identities...)
 }
 
@@ -1272,7 +1290,8 @@ func (d *decisionBridge) enforcingGateLocked(guardKey string, request []byte, id
 	// in enforcing mode. Advisory mode never consults the pin.
 	ident := d.decisionCall(request, identities).ident
 	if soMode() == soModeEnforcing {
-		liveKeySet, livePin, liveEndpoint := soAPIKey() != "", soOracleIdentity(), soEndpoint
+		live := snapshotSOConfig()
+		liveKeySet, livePin, liveEndpoint := live.key != "", live.oracleIdentity(), live.endpoint
 		if !ident.valid || ident.keySet != liveKeySet || string(ident.pin) != string(livePin) || ident.endpoint != liveEndpoint {
 			routerAudit("gate", "reason", "so-unpinned-oracle", "method", f.Method)
 			return block("blocked: decision unavailable (so-unpinned-oracle)")
@@ -1371,16 +1390,23 @@ func (d *decisionBridge) enforcingGateLocked(guardKey string, request []byte, id
 				return block("blocked: " + v.Steer)
 			}
 		}
-		// Spend only after the decision and any enforcing refusal: an admitted or
-		// steered tool call is the budget boundary, not every policy check.
+		if !d.guard.noteForward(guardKey) {
+			if guard.undo != nil {
+				guard.undo()
+			}
+			routerAudit("writeguard", "reason", "guard-table-full")
+			return block("blocked: write guard request table full")
+		}
+		// Spend only after the decision, any enforcing refusal and the guard
+		// reservation succeeded: a refused or table-full call never spends budget.
 		if _, max, spent := routerBudgetSpend(); !spent {
+			d.guard.cancel(guardKey)
+			if guard.undo != nil {
+				guard.undo()
+			}
 			routerAudit("budget", "tool", tool, "budget", "exhausted",
 				"count", strconv.Itoa(max))
 			return block(budgetSteer(max))
-		}
-		if !d.guard.noteForward(guardKey) {
-			routerAudit("writeguard", "reason", "guard-table-full")
-			return block("blocked: write guard request table full")
 		}
 		if guard.commit != nil {
 			guard.commit()
@@ -1508,7 +1534,6 @@ const mirrorCanaryMaxInFlight = 8
 var mirrorCanarySlots = make(chan struct{}, mirrorCanaryMaxInFlight)
 
 func mirrorCanary(mirrorURL string, request []byte) {
-	// Caller holds soConfigMu.RLock; taking it again deadlocks behind a writer.
 	body := scrubbedMirror(request)
 	select {
 	case mirrorCanarySlots <- struct{}{}:
@@ -1692,10 +1717,8 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 				if soMode() == "enforcing" {
 					return
 				}
-				soConfigMu.RLock()
 				d.inspectClient(frame)
 				d.advisoryHooks(frame)
-				soConfigMu.RUnlock()
 			}
 			for {
 				select {
@@ -1803,9 +1826,7 @@ serverLoop:
 		if len(frame) > 0 && (err == nil || err == io.EOF) {
 			relayLog("server", frame)
 			enforcing := soMode() == "enforcing"
-			soConfigMu.RLock()
 			out := d.inspectServer(frame)
-			soConfigMu.RUnlock()
 			d.guard.resolveRead(responseIDKey(out), out)
 			// Deliver before chaining the receipt, matching the HTTP path's
 			// post-flush receipt: a stalled ledger must not withhold a reply.
@@ -1830,9 +1851,7 @@ serverLoop:
 					break serverLoop
 				}
 			}
-			soConfigMu.RLock()
 			d.inspectServerResponse(out, enforcing)
-			soConfigMu.RUnlock()
 		}
 		if err != nil {
 			break

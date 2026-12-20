@@ -211,6 +211,28 @@ func TestGapSoReleaseComplete(t *testing.T) {
 		s.Close()
 	}
 
+	// An enforcing gate refuses a non-default remote override even though the
+	// advisory process accepted it; only the baked endpoint or loopback pass.
+	t.Setenv("WALSY_SO_MODE", "enforcing")
+	t.Setenv("WALSY_SO_APPROVER", "gap-test-approver")
+	remoteSent = ""
+	soEndpoint, soClient = remoteBase, &http.Client{Transport: gapRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		remoteSent = r.Header.Get("x-api-key")
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(complete)),
+		}, nil
+	})}
+	if soReleaseComplete() {
+		t.Fatal("enforcing accepted non-default remote endpoint")
+	}
+	if remoteSent != "" {
+		t.Fatalf("enforcing sent x-api-key to rejected endpoint: %q", remoteSent)
+	}
+	t.Setenv("WALSY_SO_MODE", "")
+	t.Setenv("WALSY_SO_APPROVER", "")
+
 	// A 30x must be refused, never replayed with the key.
 	redir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(complete))

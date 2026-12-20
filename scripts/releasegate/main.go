@@ -5,19 +5,15 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -56,7 +52,7 @@ func main() {
 	inputDigestOnly := flag.Bool("app-input-digest", false, "print internal/app inputs sha256 and exit")
 	flag.Parse()
 	if *inputDigestOnly {
-		d, err := appInputDigest(".")
+		d, err := verifykit.AppInputDigest(".")
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "app-input-digest failed:", err)
 			os.Exit(1)
@@ -193,89 +189,8 @@ func finalgateShape(root, body string) error {
 		return err
 	}
 	want := verifykit.ClaimIDs(claims)
-	got := map[string]bool{}
-	scores := map[string]float64{}
-	var malformedClaim error
-	for _, line := range strings.Split(body, "\n") {
-		if recordedClaimLine.MatchString(line) && recordedClaim.FindStringSubmatch(line) == nil {
-			malformedClaim = fmt.Errorf("evidence FINALGATE-CURRENT.txt has a malformed claim line: %q", line)
-			break
-		}
-	}
-	for _, m := range recordedClaim.FindAllStringSubmatch(body, -1) {
-		if got[m[1]] {
-			return fmt.Errorf("evidence FINALGATE-CURRENT.txt records claim K%s twice", m[1])
-		}
-		score, err := strconv.ParseFloat(m[2], 64)
-		if err != nil || score < minClaimConfidence || score > 1 {
-			return fmt.Errorf("evidence FINALGATE-CURRENT.txt claim K%s confidence %s is outside [%v, 1]", m[1], m[2], minClaimConfidence)
-		}
-		got[m[1]] = true
-		scores[m[1]] = score
-	}
-	for _, id := range want {
-		if !got[id] {
-			return fmt.Errorf("evidence FINALGATE-CURRENT.txt does not record claim K%s", id)
-		}
-	}
-	if len(got) != len(want) {
-		return fmt.Errorf("evidence FINALGATE-CURRENT.txt records %d claims, the final gate asserts %d", len(got), len(want))
-	}
-	if malformedClaim != nil {
-		return malformedClaim
-	}
-	var verdictLines [][]string
-	for _, line := range strings.Split(body, "\n") {
-		if !strings.HasPrefix(line, "VERDICT ") {
-			continue
-		}
-		v := recordedVerdict.FindStringSubmatch(line)
-		if v == nil {
-			return errors.New("evidence FINALGATE-CURRENT.txt has a malformed VERDICT line")
-		}
-		verdictLines = append(verdictLines, v)
-	}
-	if len(verdictLines) != 1 {
-		return errors.New("evidence FINALGATE-CURRENT.txt lacks a VERDICT COMPLETE n/n line")
-	}
-	v := verdictLines[0]
-	if v[1] != v[2] || v[1] != strconv.Itoa(len(want)) {
-		return fmt.Errorf("evidence FINALGATE-CURRENT.txt verdict %s/%s does not close %d claims", v[1], v[2], len(want))
-	}
-	var aggregateLines [][]string
-	for _, line := range strings.Split(body, "\n") {
-		if !strings.HasPrefix(line, "AGGREGATE ") {
-			continue
-		}
-		a := recordedAggregate.FindStringSubmatch(line)
-		if a == nil {
-			return errors.New("evidence FINALGATE-CURRENT.txt has a malformed AGGREGATE line")
-		}
-		aggregateLines = append(aggregateLines, a)
-	}
-	if len(aggregateLines) != 1 {
-		return errors.New("evidence FINALGATE-CURRENT.txt lacks an AGGREGATE ... open n line")
-	}
-	a := aggregateLines[0]
-	if a[4] != "0" {
-		return fmt.Errorf("evidence FINALGATE-CURRENT.txt records %s open claims", a[4])
-	}
-	if a[2] != strconv.Itoa(len(want)) {
-		return fmt.Errorf("evidence FINALGATE-CURRENT.txt aggregate covers %s claims, the final gate asserts %d", a[2], len(want))
-	}
-	// The per-claim scores are the source of the aggregate. Without this check a
-	// single score can be edited into a passing value while the untouched mean
-	// still closes the gate.
-	sum, low := 0.0, 1.0
-	for _, id := range want {
-		sum += scores[id]
-		if scores[id] < low {
-			low = scores[id]
-		}
-	}
-	mean := sum / float64(len(want))
-	if fmt.Sprintf("%.4f", mean) != a[1] || fmt.Sprintf("%.4f", low) != a[3] {
-		return fmt.Errorf("evidence FINALGATE-CURRENT.txt aggregate mean %s min %s does not follow from the recorded claim confidences (mean %.4f, min %.4f)", a[1], a[3], mean, low)
+	if err := verifykit.ValidateFinalgateScores(body, claims); err != nil {
+		return fmt.Errorf("evidence FINALGATE-CURRENT.txt: %w", err)
 	}
 	digest, err := claimTextFingerprint(root)
 	if err != nil {
@@ -301,8 +216,8 @@ func finalgateShape(root, body string) error {
 	if bound[0][1] != digest {
 		return errors.New("evidence FINALGATE-CURRENT.txt claim text differs from scripts/finalgate/main.go; a changed claim needs a current rescoring run")
 	}
-	if bound[0][2] != bound[0][3] || bound[0][2] != strconv.Itoa(len(got)) {
-		return fmt.Errorf("evidence FINALGATE-CURRENT.txt records %s/%s closed claims from the run that hashed this text, the transcript grades %d", bound[0][2], bound[0][3], len(got))
+	if bound[0][2] != bound[0][3] || bound[0][2] != strconv.Itoa(len(want)) {
+		return fmt.Errorf("evidence FINALGATE-CURRENT.txt records %s/%s closed claims from the run that hashed this text, the transcript grades %d", bound[0][2], bound[0][3], len(want))
 	}
 	return nil
 }
@@ -353,11 +268,7 @@ var evidenceAnchors = map[string][]string{
 var (
 	recordedTests        = regexp.MustCompile(`(?m)^app test functions: ([0-9]+)$`)
 	recordedDigest       = regexp.MustCompile(`(?m)^artifact digest: ([0-9a-f]{64})$`)
-	recordedClaim        = regexp.MustCompile(`(?m)^K([0-9]+)[ \t]+done[ \t]+([0-9]\.[0-9]{4})$`)
-	recordedClaimLine    = regexp.MustCompile(`^K[0-9]+[ \t]`)
 	recordedClaimText    = regexp.MustCompile(`^CLAIMTEXT ([0-9a-f]{64}) closed ([0-9]+)/([0-9]+)$`)
-	recordedVerdict      = regexp.MustCompile(`(?m)^VERDICT COMPLETE ([0-9]+)/([0-9]+)$`)
-	recordedAggregate    = regexp.MustCompile(`(?m)^AGGREGATE ([0-9]\.[0-9]{4}) mean over ([0-9]+) closed claims, min ([0-9]\.[0-9]{4}), open ([0-9]+)$`)
 	recordedEvidencePins = regexp.MustCompile(`(?m)^evidence pins: OK \(([0-9]+) claims, fingerprint ([0-9a-f]{64})\)$`)
 	recordedCited        = regexp.MustCompile(`(?m)^cited sha256: ([0-9a-f]{64})$`)
 	recordedOK           = regexp.MustCompile(`(?m)^ok\s+\S+\s+\S+$`)
@@ -421,7 +332,7 @@ func freshEvidence(root, rel, body string) error {
 		}
 	}
 	if m := recordedTests.FindStringSubmatch(body); m != nil {
-		live, err := countAppTests(filepath.Join(root, "internal", "app"))
+		live, err := verifykit.CountAppTests(filepath.Join(root, "internal", "app"))
 		if err != nil {
 			return fmt.Errorf("evidence %s: cannot count app tests: %w", rel, err)
 		}
@@ -487,7 +398,7 @@ func freshEvidence(root, rel, body string) error {
 		if m == nil {
 			return fmt.Errorf("evidence %s lacks inputs sha256 line", rel)
 		}
-		want, err := appInputDigest(root)
+		want, err := verifykit.AppInputDigest(root)
 		if err != nil {
 			return fmt.Errorf("evidence %s: cannot hash app inputs: %w", rel, err)
 		}
@@ -503,117 +414,7 @@ func freshEvidence(root, rel, body string) error {
 // the current tree; a hand edit to today's digest is rejected.
 const historicalK16Inputs = "29292d9a785313bd9fdf81bfc7d11ab0129ad27d88d532dce73cf7c82011a98a"
 
-// appInputDigest binds the app test transcripts to the production and test
-// inputs in this checkout. Any source change invalidates them until rerun.
-func appInputDigest(root string) (string, error) {
-	type digestEntry struct {
-		label string
-		path  string
-	}
-	entries := make([]digestEntry, 0, 256)
-	_, gitErr := os.Stat(filepath.Join(root, ".git"))
-	realCheckout := gitErr == nil
-	extra := []struct {
-		rel      string
-		required bool
-	}{
-		{"version.go", true},
-		{"go.mod", true},
-		{"go.sum", false},
-		{"decision_items.json.sha256.sig", false},
-	}
-	for _, item := range extra {
-		path := filepath.Join(root, filepath.FromSlash(item.rel))
-		if _, err := os.Stat(path); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				if realCheckout && item.required {
-					return "", fmt.Errorf("missing core input %s", item.rel)
-				}
-				continue
-			}
-			return "", err
-		}
-		entries = append(entries, digestEntry{item.rel, path})
-	}
-	for _, rel := range []string{"internal/app/web/index.html", "internal/app/web/style.css", "internal/app/decision_items.json"} {
-		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); err != nil {
-			if errors.Is(err, os.ErrNotExist) && !realCheckout {
-				continue
-			}
-			return "", fmt.Errorf("missing core input %s", rel)
-		}
-	}
-	var appFiles int
-	for _, relRoot := range []string{"internal", "cmd", "scripts", "tests/testdata"} {
-		dir := filepath.Join(root, filepath.FromSlash(relRoot))
-		if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
-			continue
-		} else if err != nil {
-			return "", err
-		}
-		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			rel, err := filepath.Rel(root, path)
-			if err != nil {
-				return err
-			}
-			relSlash := filepath.ToSlash(rel)
-			if d.IsDir() {
-				if relSlash == "scripts/finalgate/evidence" {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if strings.HasPrefix(relSlash, "internal/app/") && strings.HasSuffix(relSlash, ".go") {
-				appFiles++
-			}
-			entries = append(entries, digestEntry{relSlash, path})
-			return nil
-		})
-		if err != nil {
-			return "", err
-		}
-	}
-	if appFiles == 0 {
-		return "", errors.New("internal/app has no Go source files")
-	}
-	// Production and test inputs that can change verify.sh or app test results
-	// all bind the transcripts: app code, cmd, script packages, test mirrors and
-	// module pins. Evidence outputs are excluded to avoid a self-referential hash.
-	sort.Slice(entries, func(i, j int) bool { return entries[i].label < entries[j].label })
-	h := sha256.New()
-	for _, entry := range entries {
-		raw, err := os.ReadFile(entry.path)
-		if err != nil {
-			return "", err
-		}
-		fmt.Fprintf(h, "%s\x00%d\x00", entry.label, len(raw))
-		h.Write(raw)
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
-func countAppTests(dir string) (int, error) {
-	names, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
-	if err != nil {
-		return 0, err
-	}
-	n := 0
-	for _, name := range names {
-		raw, err := os.ReadFile(name)
-		if err != nil {
-			return 0, err
-		}
-		for _, line := range strings.Split(string(raw), "\n") {
-			if strings.HasPrefix(line, "func Test") {
-				n++
-			}
-		}
-	}
-	return n, nil
-}
+func appInputDigest(root string) (string, error) { return verifykit.AppInputDigest(root) }
 
 func manifestDigest(root string) string {
 	digest, _ := verifykit.ManifestDigest(filepath.Join(root, "walsy-system1.digest.json"))

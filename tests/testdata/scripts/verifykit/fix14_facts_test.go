@@ -30,17 +30,25 @@ func TestVerifyDocManifestFieldsMatch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("walsy-system1.digest.json", `{"target":{"size":14659922},"names":"pclntab:11636"}`)
-	write("docs/VERIFY.md", "size 14659922 `pclntab:11636`\n")
+	write("walsy-system1.digest.json", `{"target":{"file_sha256":"`+strings.Repeat("a", 64)+`","size":14659922},"names":"pclntab:11636"}`)
+	write("docs/VERIFY.md", "## Records to fill after the full run\n- size 14659922 `pclntab:11636`, digest `"+strings.Repeat("a", 64)+"`\n")
 	if err := ValidateVerifyDocManifest(root); err != nil {
 		t.Fatalf("matching fixture rejected: %v", err)
 	}
-	write("docs/VERIFY.md", "size 14659923 `pclntab:11636`\n")
+	write("docs/VERIFY.md", "## Records to fill after the full run\n- size 14659923 `pclntab:11636`, digest `"+strings.Repeat("a", 64)+"`\n")
 	if err := ValidateVerifyDocManifest(root); err == nil || !strings.Contains(err.Error(), "size 14659923") {
 		t.Fatalf("tampered size error = %v, want size mismatch", err)
 	}
-	write("docs/VERIFY.md", "size 14659922 `pclntab:11635`\n")
+	write("docs/VERIFY.md", "## Records to fill after the full run\n- size 14659922 `pclntab:11635`, digest `"+strings.Repeat("a", 64)+"`\n")
 	if err := ValidateVerifyDocManifest(root); err == nil || !strings.Contains(err.Error(), "pclntab:11635") {
 		t.Fatalf("tampered pclntab error = %v, want pclntab mismatch", err)
+	}
+	write("docs/VERIFY.md", "## Records to fill after the full run\n- size 14659922 `pclntab:11636`, digest `"+strings.Repeat("b", 64)+"`\n")
+	if err := ValidateVerifyDocManifest(root); err == nil || !strings.Contains(err.Error(), "records digest") {
+		t.Fatalf("tampered digest error = %v, want digest mismatch", err)
+	}
+	write("docs/VERIFY.md", "## Records to fill after the full run\n- size 14659922 `pclntab:11636`\n")
+	if err := ValidateVerifyDocManifest(root); err == nil || !strings.Contains(err.Error(), "no current artifact digest") {
+		t.Fatalf("missing digest error = %v, want missing digest refusal", err)
 	}
 }

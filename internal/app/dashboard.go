@@ -856,9 +856,10 @@ func soReleaseComplete() bool {
 	// is bounded by seconds and must not stall config rotation.
 	soConfigMu.RLock()
 	endpoint, client := soEndpoint, soClient
-	key := soAPIKey()
 	soConfigMu.RUnlock()
-	if endpoint == "" || baseRejectReason(endpoint) != "" {
+	key := soAPIKeyFor(endpoint)
+	if endpoint == "" || baseRejectReason(endpoint) != "" ||
+		(soMode() == soModeEnforcing && !sameSOEndpoint(endpoint, soEndpointDefaultBase) && !isLoopbackBase(endpoint)) {
 		return false
 	}
 	loopback := isLoopbackBase(endpoint)
@@ -1533,22 +1534,32 @@ func startDashboardWithMCP(ctx context.Context, port string) func() {
 	}
 	var cleanupMu sync.Mutex
 	cleanup := func() {}
+	closed := false
+	stopRetry := make(chan struct{})
+	var stopRetryOnce sync.Once
+	var retryDone chan struct{}
 	serve := func(ln net.Listener) {
 		addr := ln.Addr().String()
-		mcpDashboardAddr.Store(addr)
-		emitMetric(metric{Seq: 1, PID: os.Getpid(), Decision: "passthrough", Reason: "shadow", Passthrough: true, ListenAddr: addr})
 		openDone := make(chan struct{})
-		go func() {
-			defer close(openDone)
-			maybeOpenDashboard(ctx, addr)
-		}()
+		nonce := ""
 		release := func() {
 			<-openDone
-			releaseDashboardClaimForAddr(addr)
+			releaseDashboardClaimNonce(addr, nonce)
 		}
 		cleanupMu.Lock()
+		if closed {
+			cleanupMu.Unlock()
+			_ = ln.Close()
+			return
+		}
 		cleanup = release
 		cleanupMu.Unlock()
+		mcpDashboardAddr.Store(addr)
+		emitMetric(metric{Seq: 1, PID: os.Getpid(), Decision: "passthrough", Reason: "shadow", Passthrough: true, ListenAddr: addr})
+		go func() {
+			defer close(openDone)
+			nonce = maybeOpenDashboard(ctx, addr)
+		}()
 		go func() {
 			if err := serveDashboardContext(ctx, ln); err != nil && err != http.ErrServerClosed {
 				fmt.Fprintln(os.Stderr, "dashboard:", err)
@@ -1560,6 +1571,14 @@ func startDashboardWithMCP(ctx context.Context, port string) func() {
 		}()
 	}
 	cleanupFn := func() {
+		cleanupMu.Lock()
+		closed = true
+		rd := retryDone
+		cleanupMu.Unlock()
+		stopRetryOnce.Do(func() { close(stopRetry) })
+		if rd != nil {
+			<-rd
+		}
 		cleanupMu.Lock()
 		fn := cleanup
 		cleanupMu.Unlock()
@@ -1575,12 +1594,19 @@ func startDashboardWithMCP(ctx context.Context, port string) func() {
 		return func() {}
 	}
 	fmt.Fprintln(os.Stderr, "dashboard: port busy, waiting:", err)
+	cleanupMu.Lock()
+	retryDone = make(chan struct{})
+	rd := retryDone
+	cleanupMu.Unlock()
 	go func() {
+		defer close(rd)
 		ticker := time.NewTicker(dashboardRetryInterval)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
+				return
+			case <-stopRetry:
 				return
 			case <-ticker.C:
 			}

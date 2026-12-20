@@ -116,7 +116,7 @@ func writeEvidence(t *testing.T, root string) {
 	if err := os.MkdirAll(filepath.Join(root, "docs"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "docs", "VERIFY.md"), []byte("size 123 `pclntab:7`\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "docs", "VERIFY.md"), []byte("## Records to fill after the full run\n- size 123 `pclntab:7`, digest `"+fixtureDigest+"`\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "walsy-system1"), fixtureBinary, 0o600); err != nil {
@@ -498,6 +498,10 @@ func TestCheckEvidenceRejectsStaleTranscript(t *testing.T) {
 		writeEvidence(t, root)
 		manifest := `{"target":{"file_sha256":"` + strings.Repeat("a", 64) + `","size":123},"names":"pclntab:7"}`
 		if err := os.WriteFile(filepath.Join(root, "walsy-system1.digest.json"), []byte(manifest), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		doc := "## Records to fill after the full run\n- size 123 `pclntab:7`, digest `" + strings.Repeat("a", 64) + "`\n"
+		if err := os.WriteFile(filepath.Join(root, "docs", "VERIFY.md"), []byte(doc), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		setFinalgateAnchors(t, root, "0", strings.Repeat("a", 64))

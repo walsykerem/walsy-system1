@@ -195,6 +195,7 @@ type guardCheck struct {
 	reason  string
 	blocked bool
 	commit  func()
+	undo    func()
 }
 
 func (g *writeGuard) check(tool string, args json.RawMessage) (string, bool) {
@@ -299,16 +300,22 @@ func (g *writeGuard) inspectWith(id string, deferRead bool, tool string, args js
 	// Only writes carry the runaway-repeat guard: repeating a read is normal.
 	// The seen map is capped like paths, so distinct blocked writes never grow
 	// it without bound; a key already present keeps counting past the cap.
+	// Reserve the count while holding g.mu so two concurrent identical calls
+	// cannot both observe the last allowed slot.
 	var seenCommit func()
+	var undo func()
 	if n, ok := g.seen[key]; ok {
 		n++
-		// Sticky: keep the entry so an unchanged call stays refused. Deleting it
-		// here would reset the count and relay the ninth call of every cycle;
-		// the refusal message tells the client to change the arguments.
-		seenCommit = func() {
+		g.seen[key] = n
+		seenCommit = func() {}
+		undo = func() {
 			g.mu.Lock()
 			defer g.mu.Unlock()
-			g.seen[key]++
+			if g.seen[key] <= 1 {
+				delete(g.seen, key)
+			} else {
+				g.seen[key]--
+			}
 		}
 		if n > guardRepeatLimit {
 			return guardCheck{
@@ -316,10 +323,12 @@ func (g *writeGuard) inspectWith(id string, deferRead bool, tool string, args js
 					" times: change the arguments or say why it must repeat",
 				blocked: true,
 				commit:  seenCommit,
+				undo:    undo,
 			}
 		}
 	} else {
 		var evict string
+		evictedCount := 0
 		if len(g.seen) >= guardMaxPaths {
 			// Evict the counter least likely to catch a loop (lowest count) and
 			// never the key this call is guarding.
@@ -333,14 +342,29 @@ func (g *writeGuard) inspectWith(id string, deferRead bool, tool string, args js
 				}
 			}
 		}
-		seenCommit = func() {
+		if evict != "" {
+			evictedCount = g.seen[evict]
+			delete(g.seen, evict)
+		}
+		g.seen[key] = 1
+		seenCommit = func() {}
+		undo = func() {
 			g.mu.Lock()
 			defer g.mu.Unlock()
-			if _, ok := g.seen[key]; !ok && evict != "" {
-				delete(g.seen, evict)
+			if g.seen[key] <= 1 {
+				delete(g.seen, key)
+			} else {
+				g.seen[key]--
 			}
-			g.seen[key]++
+			if evict != "" {
+				if _, ok := g.seen[evict]; !ok {
+					g.seen[evict] = evictedCount
+				}
+			}
 		}
+	}
+	if seenCommit == nil {
+		seenCommit = func() {}
 	}
 	// Judge every path the call names: a rename whose dest was never read must
 	// block even if its source was.
@@ -371,7 +395,7 @@ func (g *writeGuard) inspectWith(id string, deferRead bool, tool string, args js
 			}
 		}
 	}
-	return guardCheck{commit: seenCommit}
+	return guardCheck{commit: seenCommit, undo: undo}
 }
 
 // noteForward records one client request id just before it is relayed. A

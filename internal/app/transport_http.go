@@ -62,11 +62,33 @@ var (
 	advisoryHTTPGrace = 100 * time.Millisecond
 )
 
+// advisoryGroup guards WaitGroup Add against Wait: a handler must register its
+// advisory goroutine before Wait observes zero, and Wait must not return while
+// a new Add can still race it.
+type advisoryGroup struct {
+	mu sync.Mutex
+	wg sync.WaitGroup
+}
+
+func (g *advisoryGroup) Add(d int) {
+	g.mu.Lock()
+	g.wg.Add(d)
+	g.mu.Unlock()
+}
+
+func (g *advisoryGroup) Done() { g.wg.Done() }
+
+func (g *advisoryGroup) Wait() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.wg.Wait()
+}
+
 // advisoryWG tracks advisory goroutines a reply no longer waits for. Reads of
 // environment-derived state in those goroutines race the next request's
 // per-session refresh, so a slow one must not outlive the process test that
 // started it; tests drain it before switching HOME.
-var advisoryWG sync.WaitGroup
+var advisoryWG advisoryGroup
 
 // listenHTTP binds loopback only. Empty addr means MCP_PROXY_PORT override,
 // else 127.0.0.1:0 (OS picks a free port). No port++ retry, no SSE, no
@@ -263,11 +285,20 @@ func (d *decisionBridge) advisoryHTTP(ctx context.Context, request []byte, f fra
 }
 
 func (d *decisionBridge) advisoryHTTPAt(home string, ctx context.Context, request []byte, f frame) {
+	d.advisoryHTTPAtWithIdentity(home, ctx, request, f, nil)
+}
+
+func (d *decisionBridge) advisoryHTTPAtWithIdentity(home string, ctx context.Context, request []byte, f frame, ident *sessionIdentity) {
 	if ctx.Err() != nil {
 		return
 	}
 	withGoroutineHome(home, func() {
-		r, _ := d.decideFrameDetailed(request)
+		var r routeResult
+		if ident != nil {
+			r, _ = d.decideFrameDetailedChecked(request, *ident)
+		} else {
+			r, _ = d.decideFrameDetailed(request)
+		}
 		if ctx.Err() != nil {
 			return
 		}
@@ -276,8 +307,9 @@ func (d *decisionBridge) advisoryHTTPAt(home string, ctx context.Context, reques
 		// Outbound (server -> client) mirror: the HTTP response is already written
 		// and flushed, so chain the decision for this direction without delaying it.
 		det := receiptDetails{Event: "outbound_response", Force: true,
-			FrameID: safeReceiptField(receiptFrameID(f)),
-			TS:      time.Now().UTC().Format(time.RFC3339)}
+			FrameID:  safeReceiptField(receiptFrameID(f)),
+			TS:       time.Now().UTC().Format(time.RFC3339),
+			Identity: ident}
 		d.emitReceiptDetailed(r, "response", "", det)
 	})
 }
@@ -489,13 +521,17 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 			ctx, cancel := context.WithCancel(r.Context())
 			done := make(chan struct{})
 			home, _ := userHomeDir()
+			var advIdent *sessionIdentity
+			if pinned {
+				advIdent = &identity
+			}
 			advisoryWG.Add(1)
 			go func() {
 				defer close(done)
 				defer cancel()
 				defer advisoryWG.Done()
 				defer func() { _ = recover() }()
-				d.advisoryHTTPAt(home, ctx, body, f)
+				d.advisoryHTTPAtWithIdentity(home, ctx, body, f, advIdent)
 			}()
 			select {
 			case <-done:

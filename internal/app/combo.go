@@ -112,7 +112,7 @@ func probeComboStep(s ComboStep, timeout time.Duration) ComboResult {
 		r.LatencyMS = time.Since(start).Milliseconds()
 		return r
 	}
-	resp, err := soClient.Do(req)
+	resp, err := soClientSnapshot().Do(req)
 	if err != nil {
 		cancel()
 		routerRecord(s.Name, false)

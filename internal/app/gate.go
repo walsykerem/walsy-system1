@@ -40,15 +40,41 @@ var (
 // strips Authorization/Cookie on a cross-host hop but forwards x-api-key.
 func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
+// soConfig is one consistent snapshot of the mutable SO globals. Callers take
+// it under soConfigMu.RLock so a rotation cannot race a request or mix an
+// endpoint with another endpoint's key.
+type soConfig struct {
+	endpoint string
+	client   *http.Client
+	key      string
+}
+
+func snapshotSOConfig() soConfig {
+	soConfigMu.RLock()
+	endpoint, client := soEndpoint, soClient
+	soConfigMu.RUnlock()
+	return soConfig{endpoint: endpoint, client: client, key: soAPIKeyFor(endpoint)}
+}
+
+func (c soConfig) oracleIdentity() []byte {
+	h := sha256.New()
+	_, _ = h.Write([]byte(c.endpoint))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(c.key))
+	return h.Sum(nil)
+}
+
+func soClientSnapshot() *http.Client {
+	soConfigMu.RLock()
+	defer soConfigMu.RUnlock()
+	return soClient
+}
+
 // soOracleIdentity is a RAM-only hash of the SO endpoint + key identity with
 // x00 separation. Key bytes are never stored or printed. A bridge pins this at
 // session start; enforcing mode abstains if the endpoint/key drifts later.
 func soOracleIdentity() []byte {
-	h := sha256.New()
-	_, _ = h.Write([]byte(soEndpoint))
-	_, _ = h.Write([]byte{0})
-	_, _ = h.Write([]byte(soAPIKey()))
-	return h.Sum(nil)
+	return snapshotSOConfig().oracleIdentity()
 }
 
 // soEndpointDefault resolves the gate endpoint. Enforcing accepts only the
@@ -146,9 +172,13 @@ func soEndpointCandidates() []string {
 }
 
 func soSelectEndpoint() string {
+	return soSelectEndpointFor(snapshotSOConfig().endpoint)
+}
+
+func soSelectEndpointFor(soEndpointCurrent string) string {
 	cands := soEndpointCandidates()
 	if len(cands) == 0 {
-		return soEndpoint
+		return soEndpointCurrent
 	}
 	soEndpointMu.Lock()
 	defer soEndpointMu.Unlock()
@@ -312,7 +342,12 @@ func promotionOK() bool {
 }
 
 // soAPIKey resolves the key for the configured endpoint.
-func soAPIKey() string { return soAPIKeyFor(soEndpoint) }
+func soAPIKey() string {
+	soConfigMu.RLock()
+	endpoint := soEndpoint
+	soConfigMu.RUnlock()
+	return soAPIKeyFor(endpoint)
+}
 
 // soAPIKeyFor resolves the SO provider key generically: a stored key on the
 // provider whose base matches base, then that provider's env var. The legacy
@@ -570,15 +605,19 @@ func bakedEquivalentProvider(p provider) bool {
 // endpoint as the backstop. The pool only grows on the default endpoint: an
 // explicit override pins one platform and keeps stubbed tests hermetic.
 func soPool() []soCandidate {
-	if !sameSOEndpoint(soEndpoint, soEndpointDefaultBase) {
+	return soPoolWith(snapshotSOConfig())
+}
+
+func soPoolWith(cfg soConfig) []soCandidate {
+	if !sameSOEndpoint(cfg.endpoint, soEndpointDefaultBase) {
 		// HF1: enforcing never posts to an endpoint that was only legal while the
 		// process ran advisory; the baked oracle and loopback stubs stay allowed.
-		if soMode() == soModeEnforcing && !isLoopbackBase(soEndpoint) {
+		if soMode() == soModeEnforcing && !isLoopbackBase(cfg.endpoint) {
 			routerAudit("gate", "reason", "so-endpoint-unpinned", "status", "denied")
 			return nil
 		}
 		// FA9: an explicit override still honours the latency-aware endpoint list.
-		selected := soSelectEndpoint()
+		selected := soSelectEndpointFor(cfg.endpoint)
 		return []soCandidate{{Name: "systemone", Base: selected, Key: soAPIKeyFor(selected), Model: soProbeModel}}
 	}
 	out := make([]soCandidate, 0, 4)
@@ -628,7 +667,7 @@ func soPool() []soCandidate {
 			out = append(out, soCandidate{Name: p.Name, Base: p.Base, Key: key, Model: model})
 		}
 	}
-	back := soCandidate{Name: "systemone", Base: soEndpoint, Key: soAPIKey(), Model: soProbeModel}
+	back := soCandidate{Name: "systemone", Base: cfg.endpoint, Key: cfg.key, Model: soProbeModel}
 	if back.Key != "" && baseRejectReason(back.Base) == "" {
 		for _, c := range out {
 			if c.Base == back.Base && c.Model == back.Model {
@@ -644,11 +683,15 @@ func soPool() []soCandidate {
 // validity is checked by the parser; the caller applies the confidence cut
 // and all admission policy.
 func askSOQOnce(state string, q soQuestion) soDecision {
+	return askSOQOnceWith(snapshotSOConfig(), state, q)
+}
+
+func askSOQOnceWith(cfg soConfig, state string, q soQuestion) soDecision {
 	if !questionApplicable(q, state) {
 		routerAudit("gate", "reason", "no-applicable-question", "status", "skipped")
 		return soDecision{Reason: "no-applicable-question"}
 	}
-	cands := soPool()
+	cands := soPoolWith(cfg)
 	if len(cands) == 0 {
 		routerAudit("gate", "reason", "so-endpoint-rejected", "status", "denied")
 		if soMode() == soModeEnforcing {
@@ -680,7 +723,7 @@ func askSOQOnce(state string, q soQuestion) soDecision {
 			timedOut = true
 			break
 		}
-		d, ok := soAskCandidate(ctx, cand, state, q, questions, slice)
+		d, ok := soAskCandidateWith(cfg, ctx, cand, state, q, questions, slice)
 		if ok {
 			if cand.Name != "systemone" {
 				routerAudit("gate", "provider", cand.Name)
@@ -706,6 +749,10 @@ func askSOQOnce(state string, q soQuestion) soDecision {
 // only for a usable SO answer; a transport or body failure fails over to the
 // next candidate inside the shared deadline.
 func soAskCandidate(ctx context.Context, cand soCandidate, state string, q soQuestion, questions map[string]soQuestion, slice time.Duration) (soDecision, bool) {
+	return soAskCandidateWith(snapshotSOConfig(), ctx, cand, state, q, questions, slice)
+}
+
+func soAskCandidateWith(cfg soConfig, ctx context.Context, cand soCandidate, state string, q soQuestion, questions map[string]soQuestion, slice time.Duration) (soDecision, bool) {
 	// A remote judge without a key must never be contacted. The default pool
 	// filters it; the explicit override used to bypass that rule.
 	if cand.Key == "" && !isLoopbackBase(cand.Base) {
@@ -751,7 +798,11 @@ func soAskCandidate(ctx context.Context, cand soCandidate, state string, q soQue
 		logCall("systemone", outcome, latency, len(body), respB, usage)
 	}()
 
-	resp, err := soClient.Do(req)
+	client := cfg.client
+	if client == nil {
+		client = &http.Client{CheckRedirect: refuseRedirect}
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		d := soDecision{}
 		if errors.Is(cctx.Err(), context.DeadlineExceeded) {
@@ -1100,7 +1151,7 @@ func (a *soAutonomy) act(state string, q soQuestion, f layer0, suggestion string
 		return soAutonomyResult{Reason: "layer0-gate"}
 	}
 	h := sha256.New()
-	h.Write(soOracleIdentity())
+	h.Write(snapshotSOConfig().oracleIdentity())
 	h.Write([]byte{0})
 	h.Write([]byte(suggestion))
 	var key [32]byte
