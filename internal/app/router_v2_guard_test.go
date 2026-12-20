@@ -59,6 +59,8 @@ func TestFilterSignalsAndSessionWindow(t *testing.T) {
 	if _, reasons := FilterCandidatesWithSignals(set, p, nil, []string{"complexity"}); len(reasons) != 1 {
 		t.Fatalf("candidate handling set must reject, got %v", reasons)
 	}
+	item.ContentSignals = []string{"complexity"}
+	set = NewCandidateSet("t", []Candidate{item})
 
 	p.SessionSignalWindowSeconds = 30
 	var seen soQuestion
@@ -66,12 +68,12 @@ func TestFilterSignalsAndSessionWindow(t *testing.T) {
 		seen = q
 		return soDecision{Choice: "model:a", Conf: 0.9}
 	}
-	env := stateEnvelope{State: "hello", Signals: &ContentSignals{PII: true, Complexity: "high"}}
+	env := stateEnvelope{State: "hello", Signals: &ContentSignals{Complexity: "high"}}
 	routerV2Cache = NewRouterCache(8)
 	if _, ok := routeV2("state", env, set, p, ask); !ok {
 		t.Fatal("routeV2 must fire")
 	}
-	if !strings.Contains(seen.Instructions, "pii") || !strings.Contains(seen.Instructions, "30s") {
+	if !strings.Contains(seen.Instructions, "complexity") || !strings.Contains(seen.Instructions, "30s") {
 		t.Fatalf("score input must carry signal codes and window: %q", seen.Instructions)
 	}
 	other := p
