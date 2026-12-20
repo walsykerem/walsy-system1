@@ -42,7 +42,6 @@ type Candidate struct {
 	Permissions  []string      `json:"permissions,omitempty"`
 	Risk         string        `json:"risk,omitempty"`
 	Confirmation string        `json:"confirmation,omitempty"`
-
 	// Cost and latency are normalized router units, not prices or wall-clock
 	// promises. Weight and InFlight come from the combo registry and recent
 	// selections; zero means unknown.
@@ -52,6 +51,11 @@ type Candidate struct {
 	Weight          int    `json:"weight,omitempty"`
 	InFlight        int    `json:"in_flight,omitempty"`
 	RecentLatencyMS int64  `json:"recent_latency_ms,omitempty"`
+
+	// EffectScope names what the candidate may touch. Empty means read-only.
+	EffectScope string `json:"effect_scope,omitempty"`
+	CostMicros  int64  `json:"cost_micros,omitempty"`
+	DeadlineMS  int    `json:"deadline_ms,omitempty"`
 }
 
 // ComplexityThresholds bounds the local simple/complex classifier. Zero values
@@ -179,6 +183,13 @@ type RouterPolicy struct {
 	PreferredTier            string               `json:"preferred_tier,omitempty"`
 	LoadBalance              string               `json:"load_balance,omitempty"`
 	Complexity               ComplexityThresholds `json:"complexity,omitempty"`
+	AllowedEffectScopes      []string             `json:"allowed_effect_scopes,omitempty"`
+	MaxCostMicros            int64                `json:"max_cost_micros,omitempty"`
+	MaxDeadlineMS            int                  `json:"max_deadline_ms,omitempty"`
+	MaxInputBytes            int                  `json:"max_input_bytes,omitempty"`
+	MaxInputTokens           int                  `json:"max_input_tokens,omitempty"`
+	TimeoutMS                int                  `json:"timeout_ms,omitempty"`
+	MinEnvelopeScore         float64              `json:"min_envelope_score,omitempty"`
 	FallbackCandidate        string               `json:"fallback_candidate,omitempty"`
 	ConfirmationTTLSeconds   int                  `json:"confirmation_ttl_seconds,omitempty"`
 	Rollout                  RouterRollout        `json:"rollout,omitempty"`

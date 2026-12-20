@@ -21,10 +21,15 @@ const (
 	routerReasonRisk          = "risk"
 	routerReasonPermission    = "permission"
 	routerReasonCandidatePerm = "candidate_permission"
-	routerReasonConfirmation  = "confirmation"
-	routerReasonOverride      = "override"
+	routerReasonEffectScope   = "effect_scope"
 	routerReasonCost          = "cost"
 	routerReasonLatency       = "latency"
+	routerReasonDeadline      = "deadline"
+	routerReasonInputCap      = "input_cap"
+	routerReasonEnvelope      = "envelope_score"
+	routerReasonQuota         = "quota"
+	routerReasonConfirmation  = "confirmation"
+	routerReasonOverride      = "override"
 )
 
 var routerDefaultComplexity = ComplexityThresholds{
@@ -52,9 +57,11 @@ func routerV2CanonicalPolicy(p RouterPolicy) RouterPolicy {
 	out.RiskAllowlist = append([]string{}, p.RiskAllowlist...)
 	out.RequiredPermissions = append([]string{}, p.RequiredPermissions...)
 	out.ConfirmRisk = append([]string{}, p.ConfirmRisk...)
+	out.AllowedEffectScopes = append([]string{}, p.AllowedEffectScopes...)
 	sort.Strings(out.RiskAllowlist)
 	sort.Strings(out.RequiredPermissions)
 	sort.Strings(out.ConfirmRisk)
+	sort.Strings(out.AllowedEffectScopes)
 	if out.Objective == "" {
 		out.Objective = "balanced"
 	}
@@ -136,7 +143,7 @@ func ValidateRouterPolicy(p RouterPolicy) error {
 	if c.SimpleMaxWords > 0 && c.ComplexMinWords > 0 && c.SimpleMaxWords >= c.ComplexMinWords {
 		return fmt.Errorf("policy simple_max_words must be lower than complex_min_words")
 	}
-	for _, set := range [][]string{p.RiskAllowlist, p.ConfirmRisk, p.RequiredPermissions} {
+	for _, set := range [][]string{p.RiskAllowlist, p.ConfirmRisk, p.RequiredPermissions, p.AllowedEffectScopes} {
 		for _, s := range set {
 			if s == "" {
 				return fmt.Errorf("policy risk and permission values must not be empty")
@@ -166,6 +173,13 @@ func ValidateRouterPolicy(p RouterPolicy) error {
 	}
 	if p.SLO.MaxLatencyMS < 0 || p.SLO.WindowSeconds < 0 || p.SLO.MinSamples < 0 {
 		return fmt.Errorf("policy slo values must not be negative")
+	}
+	if p.MaxCostMicros < 0 || p.MaxDeadlineMS < 0 || p.MaxInputBytes < 0 ||
+		p.MaxInputTokens < 0 || p.TimeoutMS < 0 {
+		return fmt.Errorf("policy limits must not be negative")
+	}
+	if p.MinEnvelopeScore < 0 || p.MinEnvelopeScore >= 1 {
+		return fmt.Errorf("policy min_envelope_score must be in [0,1)")
 	}
 	return nil
 }
@@ -241,6 +255,21 @@ func (p RouterPolicy) Permits(c Candidate, actor []string) (bool, string) {
 	}
 	if !p.riskAllowed(c.Risk) && !routerV2Contains(p.ConfirmRisk, c.Risk) {
 		return false, routerReasonRisk
+	}
+	if len(p.AllowedEffectScopes) > 0 {
+		scope := c.EffectScope
+		if scope == "" {
+			scope = "read"
+		}
+		if !routerV2Contains(p.AllowedEffectScopes, scope) {
+			return false, routerReasonEffectScope
+		}
+	}
+	if p.MaxCostMicros > 0 && c.CostMicros > p.MaxCostMicros {
+		return false, routerReasonCost
+	}
+	if p.MaxDeadlineMS > 0 && c.DeadlineMS > p.MaxDeadlineMS {
+		return false, routerReasonDeadline
 	}
 	have := make(map[string]bool, len(actor))
 	for _, a := range actor {

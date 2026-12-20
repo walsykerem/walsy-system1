@@ -71,6 +71,7 @@ type stateEnvelope struct {
 	// Permissions is the caller's declared capability set for V2 candidate
 	// filtering. It is never treated as authority to widen a V1 decision.
 	Permissions []string `json:"permissions,omitempty"`
+	Scope       string   `json:"scope,omitempty"`
 }
 
 // soStateFromEnvelope projects an envelope into the explicit SO-bound shape.
@@ -480,7 +481,7 @@ func routeInner(state string, p *pin) routeResult {
 		thr = item.threshold(thr)
 	}
 	if routerV2Enabled() {
-		if r, ok := routeV2(state, e, setForEnvelope(e), DefaultRouterPolicy(), askSOQ); ok {
+		if r, ok := routeV2Guarded(state, e, setForEnvelope(e), DefaultRouterPolicy(), askSOQ); ok {
 			return r
 		}
 	}

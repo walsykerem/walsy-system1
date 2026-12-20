@@ -14,6 +14,7 @@ import (
 	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -377,10 +378,22 @@ func soAPIKeyFor(base string) string {
 			continue
 		}
 		if keys, err := loadKeys(pr.Name); err == nil {
+			usable := make([]string, 0, len(keys))
 			for _, k := range keys {
 				if k != "" {
-					return k
+					usable = append(usable, k)
 				}
+			}
+			if len(usable) == 0 {
+				// fall through to the env slot
+			} else if !routerV2Enabled() || len(usable) == 1 {
+				return usable[0]
+			} else if slot, ok := routerKeyRefs.Select(pr.Name, routerKeySlots(len(usable)), time.Now()); ok {
+				if idx, err := strconv.Atoi(slot); err == nil && idx >= 0 && idx < len(usable) {
+					return usable[idx]
+				}
+			} else {
+				return ""
 			}
 		}
 		if pr.KeyEnv != "" && envKeyOwnsEndpoint(pr.KeyEnv, pr.Base) {

@@ -124,6 +124,7 @@ func AppendRouterReceipt(path string, d RouterDecision) error {
 	}
 	routerReceiptMu.Lock()
 	defer routerReceiptMu.Unlock()
+	d = redactRouterDecision(d)
 	if err := ensureRouterPrivateDir(filepath.Dir(path)); err != nil {
 		return err
 	}
