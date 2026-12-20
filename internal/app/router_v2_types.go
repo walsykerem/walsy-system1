@@ -113,15 +113,25 @@ type RouterDecision struct {
 
 func (d RouterDecision) IsSelected() bool { return d.Status == RouterSelected }
 
+// RouterGuardrails toggles the runtime checks. Moderation is the only check
+// that needs an SO answer, so a policy that leaves it off pays no extra POST.
+type RouterGuardrails struct {
+	PromptInjection  bool `json:"prompt_injection"`
+	Moderation       bool `json:"moderation"`
+	Redaction        bool `json:"redaction"`
+	StructuredOutput bool `json:"structured_output"`
+}
+
 // RouterPolicy is the V2 policy file shape.
 type RouterPolicy struct {
-	Version                  int      `json:"version"`
-	MinConfidence            float64  `json:"min_confidence"`
-	TopK                     int      `json:"top_k"`
-	SingleStageMaxCandidates int      `json:"single_stage_max_candidates"`
-	RiskAllowlist            []string `json:"risk_allowlist"`
-	RequiredPermissions      []string `json:"required_permissions"`
-	ConfirmRisk              []string `json:"confirm_risk"`
+	Version                  int              `json:"version"`
+	MinConfidence            float64          `json:"min_confidence"`
+	TopK                     int              `json:"top_k"`
+	SingleStageMaxCandidates int              `json:"single_stage_max_candidates"`
+	RiskAllowlist            []string         `json:"risk_allowlist"`
+	RequiredPermissions      []string         `json:"required_permissions"`
+	ConfirmRisk              []string         `json:"confirm_risk"`
+	Guardrails               RouterGuardrails `json:"guardrails"`
 }
 
 // PlanMode is the execution shape of one router plan.

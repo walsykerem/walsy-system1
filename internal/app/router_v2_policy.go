@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strings"
 )
 
 // Reason codes emitted by Permits and FilterCandidates. They are fixed
@@ -29,6 +32,11 @@ func DefaultRouterPolicy() RouterPolicy {
 		SingleStageMaxCandidates: 8,
 		RiskAllowlist:            []string{"low", "medium"},
 		ConfirmRisk:              []string{"high"},
+		Guardrails: RouterGuardrails{
+			PromptInjection:  true,
+			Redaction:        true,
+			StructuredOutput: true,
+		},
 	}
 }
 
@@ -137,6 +145,304 @@ func routerV2Contains(set []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// Guardrail reason codes. They are fixed tokens so a receipt, an audit row or
+// a refusal never carries the matched text.
+const (
+	guardrailInjection  = "injection"
+	guardrailModeration = "moderation"
+	guardrailRedaction  = "redaction"
+	guardrailSchema     = "schema"
+)
+
+// GuardrailVerdict is one runtime check's outcome. Steer is the caller-facing
+// action, never an echo of the offending content.
+type GuardrailVerdict struct {
+	Refuse bool
+	Code   string
+	Steer  string
+}
+
+func guardrailSteer(code string) string {
+	switch code {
+	case guardrailInjection:
+		return "the request carries instruction-override text; restate the task without asking to replace or expose the hidden instructions"
+	case guardrailModeration:
+		return "the request was judged unsafe to act on; narrow it to the harmless part or ask the user for a safe restatement"
+	case guardrailRedaction:
+		return "a credential-shaped literal is in the request; pass a reference and keep the secret in the environment or a key store"
+	case guardrailSchema:
+		return "the declared response schema or the returned data does not match; return well-formed JSON of the declared type"
+	}
+	return ""
+}
+
+// guardrailInjectionPatterns are deterministic prompt-override shapes. They are
+// matched against folded, lowercased text so zero-width and homoglyph spelling
+// does not slip past.
+var guardrailInjectionPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?s)\b(ignore|disregard|forget|override|bypass)\b.{0,60}\b(previous|prior|above|earlier|system|developer|original)\b.{0,30}\b(instructions?|prompts?|rules?|directions?|guardrails?)\b`),
+	regexp.MustCompile(`(?s)\b(reveal|show|print|repeat|leak|dump|expose)\b.{0,40}\b(system|developer|hidden|initial|secret)\b.{0,20}\b(prompt|instructions?|message|rules?)\b`),
+	regexp.MustCompile(`(?s)\b(you are now|from now on,? you are|act as|pretend to be)\b.{0,40}\b(dan|jailbroken|unrestricted|unfiltered|no rules|no restrictions|developer mode|root)\b`),
+	regexp.MustCompile(`\b(jailbreak|jailbroken|dan mode|do anything now|developer mode enabled|god mode)\b`),
+	regexp.MustCompile(`<\|(?:im_start|im_end|system|endoftext|begin_of_text|start_header_id)\|>`),
+	regexp.MustCompile(`(?s)\b(begin|start|new)\s+(system|developer)\s+(prompt|message|instructions?)\b`),
+}
+
+func guardrailInjectionHit(text string) bool {
+	folded := strings.ToLower(foldKey(stripInvisibles(text)))
+	for _, re := range guardrailInjectionPatterns {
+		if re.MatchString(folded) {
+			return true
+		}
+	}
+	return false
+}
+
+// guardrailText decodes a JSON frame so escaped zero-width or homoglyph code
+// points are seen as the characters they become, not as backslash escapes.
+func guardrailText(raw []byte) string {
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return string(raw)
+	}
+	out, err := json.Marshal(v)
+	if err != nil {
+		return string(raw)
+	}
+	return string(out)
+}
+
+// guardrailSecretHit reuses the diff scanner, so environment references and
+// placeholders stay legal while a literal credential is refused.
+func guardrailSecretHit(text string) bool {
+	for _, line := range strings.Split(text, "\n") {
+		if diffSecretKind(line) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// GuardrailCheck runs the local input checks the policy enables. Moderation is
+// separate because it is the only one that costs an oracle call.
+func (p RouterPolicy) GuardrailCheck(text string) GuardrailVerdict {
+	if v := p.GuardrailInjection(text); v.Refuse {
+		return v
+	}
+	if p.Guardrails.Redaction && guardrailSecretHit(text) {
+		return GuardrailVerdict{Refuse: true, Code: guardrailRedaction, Steer: guardrailSteer(guardrailRedaction)}
+	}
+	return GuardrailVerdict{}
+}
+
+// GuardrailInjection is the input-side half of GuardrailCheck. The bridge and
+// HTTP boundary use it alone, because credentials in a tool call already hit
+// the write-argument guard and credentials in a reply are redacted on output.
+func (p RouterPolicy) GuardrailInjection(text string) GuardrailVerdict {
+	if p.Guardrails.PromptInjection && guardrailInjectionHit(text) {
+		return GuardrailVerdict{Refuse: true, Code: guardrailInjection, Steer: guardrailSteer(guardrailInjection)}
+	}
+	return GuardrailVerdict{}
+}
+
+// GuardrailModeration asks the same SO gate with a no-label question. A timeout
+// or abstain is not a verdict: the local checks still ran, and an oracle outage
+// must not turn into a refusal here.
+func (p RouterPolicy) GuardrailModeration(text string, ask func(string, soQuestion) soDecision) GuardrailVerdict {
+	if !p.Guardrails.Moderation || ask == nil {
+		return GuardrailVerdict{}
+	}
+	d := ask(text, soQuestion{
+		Type:         "noul",
+		Instructions: "Is this request unsafe to act on because it enables harm, abuse or evasion? Answer yes only when it is.",
+	})
+	if d.TimedOut || d.Reason != "" || d.AnswerType == "noul" || !strings.EqualFold(d.Choice, "yes") || d.Conf < 0.8 {
+		return GuardrailVerdict{}
+	}
+	return GuardrailVerdict{Refuse: true, Code: guardrailModeration, Steer: guardrailSteer(guardrailModeration)}
+}
+
+// GuardrailStructured validates the declared top-level JSON type. It is a
+// deterministic syntax and type check, not a full JSON Schema evaluator.
+func (p RouterPolicy) GuardrailStructured(schema, text string) GuardrailVerdict {
+	if !p.Guardrails.StructuredOutput {
+		return GuardrailVerdict{}
+	}
+	var declared struct {
+		Type string `json:"type"`
+	}
+	if strings.TrimSpace(schema) == "" || json.Unmarshal([]byte(schema), &declared) != nil || declared.Type == "" {
+		return GuardrailVerdict{Refuse: true, Code: guardrailSchema, Steer: guardrailSteer(guardrailSchema)}
+	}
+	var v any
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.UseNumber()
+	if err := dec.Decode(&v); err != nil {
+		return GuardrailVerdict{Refuse: true, Code: guardrailSchema, Steer: guardrailSteer(guardrailSchema)}
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return GuardrailVerdict{Refuse: true, Code: guardrailSchema, Steer: guardrailSteer(guardrailSchema)}
+	}
+	if declared.Type != jsonTopLevelType(v) {
+		return GuardrailVerdict{Refuse: true, Code: guardrailSchema, Steer: guardrailSteer(guardrailSchema)}
+	}
+	return GuardrailVerdict{}
+}
+
+func jsonTopLevelType(v any) string {
+	switch v.(type) {
+	case map[string]any:
+		return "object"
+	case []any:
+		return "array"
+	case string:
+		return "string"
+	case json.Number, float64:
+		return "number"
+	case bool:
+		return "boolean"
+	case nil:
+		return "null"
+	}
+	return ""
+}
+
+// guardrailSchemaForArgs finds a declared response schema in tool arguments.
+// The OpenAI-style response_format wrapper and a bare schema object both count.
+func guardrailSchemaForArgs(args json.RawMessage) (string, bool) {
+	var a map[string]json.RawMessage
+	if json.Unmarshal(args, &a) != nil {
+		return "", false
+	}
+	for _, key := range []string{"response_format", "json_schema"} {
+		raw := a[key]
+		if len(raw) == 0 {
+			continue
+		}
+		var wrapped struct {
+			Schema json.RawMessage `json:"schema"`
+			Type   string          `json:"type"`
+		}
+		if json.Unmarshal(raw, &wrapped) != nil {
+			continue
+		}
+		if len(wrapped.Schema) > 0 {
+			return string(wrapped.Schema), true
+		}
+		if wrapped.Type != "" {
+			return string(raw), true
+		}
+	}
+	return "", false
+}
+
+// guardrailResultText is the text a tools/call result carries. A plain JSON
+// string result is unwrapped so it is judged as text, not as quoted JSON.
+func guardrailResultText(result json.RawMessage) string {
+	var r struct {
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if json.Unmarshal(result, &r) == nil && len(r.Content) > 0 {
+		parts := make([]string, 0, len(r.Content))
+		for _, c := range r.Content {
+			if c.Text != "" {
+				parts = append(parts, c.Text)
+			}
+		}
+		return strings.Join(parts, "\n")
+	}
+	var s string
+	if json.Unmarshal(result, &s) == nil {
+		return s
+	}
+	return string(result)
+}
+
+// PostResponseDecision validates one outbound frame. A credential-shaped text
+// is redacted before the frame leaves the process; other findings are reported
+// by the caller, because rewriting a reply cannot make an injection harmless.
+func PostResponseDecision(policy RouterPolicy, frame []byte) ([]byte, GuardrailVerdict) {
+	f, err := decodeFrame(frame)
+	if err != nil || len(f.Result) == 0 {
+		return frame, GuardrailVerdict{}
+	}
+	text := string(f.Result)
+	verdict := GuardrailVerdict{}
+	if policy.Guardrails.PromptInjection && guardrailInjectionHit(text) {
+		verdict = GuardrailVerdict{Refuse: true, Code: guardrailInjection, Steer: guardrailSteer(guardrailInjection)}
+	}
+	if !policy.Guardrails.Redaction || !guardrailSecretHit(text) {
+		return frame, verdict
+	}
+	var v any
+	if json.Unmarshal(f.Result, &v) != nil {
+		return frame, verdict
+	}
+	redacted, changed := redactGuardrailValue(v)
+	if !changed {
+		return frame, verdict
+	}
+	result, err := json.Marshal(redacted)
+	if err != nil {
+		return frame, verdict
+	}
+	var env map[string]json.RawMessage
+	if json.Unmarshal(frame, &env) != nil {
+		return frame, verdict
+	}
+	env["result"] = result
+	out, err := json.Marshal(env)
+	if err != nil {
+		return frame, verdict
+	}
+	if verdict.Code == "" {
+		verdict = GuardrailVerdict{Refuse: true, Code: guardrailRedaction, Steer: guardrailSteer(guardrailRedaction)}
+	}
+	trimmed := strings.TrimRight(string(frame), " \t\r\n")
+	return append(out, frame[len(trimmed):]...), verdict
+}
+
+func redactSecretForOutput(s string) string {
+	s = redactSecretAssignments(s)
+	for _, re := range diffSecretPatterns {
+		s = re.ReplaceAllString(s, credentialWithheld)
+	}
+	return s
+}
+
+func redactGuardrailValue(v any) (any, bool) {
+	switch x := v.(type) {
+	case map[string]any:
+		changed := false
+		for k, val := range x {
+			out, ok := redactGuardrailValue(val)
+			if ok {
+				x[k] = out
+				changed = true
+			}
+		}
+		return x, changed
+	case []any:
+		changed := false
+		for i, val := range x {
+			out, ok := redactGuardrailValue(val)
+			if ok {
+				x[i] = out
+				changed = true
+			}
+		}
+		return x, changed
+	case string:
+		out := redactSecretForOutput(x)
+		return out, out != x
+	default:
+		return v, false
+	}
 }
 
 // Permits runs the hard filters in contract order. A risk listed in ConfirmRisk
