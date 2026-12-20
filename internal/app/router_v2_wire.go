@@ -3,6 +3,7 @@ package app
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"strconv"
 	"strings"
 )
 
@@ -12,9 +13,13 @@ import (
 func setForEnvelope(e stateEnvelope) CandidateSet {
 	items := make([]Candidate, 0, 8)
 	if e.Item != "" {
+		// Only a locally known item is verified. An unknown item is still an
+		// observed candidate, but it is not certified by this registry.
+		_, known := decisionItemFor(e.Item)
 		items = append(items, Candidate{
 			ID: "tool:" + e.Item, Kind: CandidateTool, Name: e.Item,
-			Available: true, Verified: true, Risk: "low",
+			Available: true, Verified: known, Risk: "low",
+			ToolSchemaHash: schemaHashForTool(e.Item),
 		})
 	}
 	steps, err := loadCombo()
@@ -40,11 +45,23 @@ func setForEnvelope(e stateEnvelope) CandidateSet {
 				if providerJEVModelFor(p.Name) != "" {
 					tier = "strong"
 				}
-				items = append(items, Candidate{
+				c := Candidate{
 					ID: "model:" + p.Name + "/" + model, Kind: CandidateModel,
 					Name: p.Name, Provider: p.Name, Model: model, Tier: tier,
 					Available: true, Verified: true, Risk: "low",
-				})
+					Capabilities: CandidateCapabilities{
+						ContextTokens: p.Meta.ContextTokens,
+						Modalities:    []string{"text"},
+					},
+					ContentSignals: append([]string{}, p.Meta.Signals...),
+				}
+				if p.Meta.Region != "" || p.Meta.Retention != "" || p.Meta.Tenant != "" || p.Meta.ZDR {
+					c.DataPolicy = &DataPolicy{
+						Region: p.Meta.Region, Retention: p.Meta.Retention,
+						Tenant: p.Meta.Tenant, ZDR: p.Meta.ZDR,
+					}
+				}
+				items = append(items, c)
 			}
 		}
 	}
@@ -57,6 +74,18 @@ func routeV2(state string, e stateEnvelope, set CandidateSet, policy RouterPolic
 	if len(set.Items) == 0 {
 		return routeResult{}, false
 	}
+	policy, ok := applyRequestOverride(policy, e.Override)
+	if !ok {
+		dec := RouterDecision{
+			Status: RouterNoDecision, Reason: "override_conflict",
+			SnapshotHash: set.SnapshotHash, ManifestHash: set.ManifestHash,
+			PolicyHash: policy.Hash(), Candidates: set.IDs(),
+		}
+		r := passResult("router-v2-override-conflict", true)
+		r.Router = &dec
+		return r, true
+	}
+	signals := e.Signals.Codes()
 	cacheKey := RouterCacheKey(state, set, policy)
 	if cached, ok := routerV2Cache.Get(cacheKey); ok {
 		r := passResult("router-v2-cache", true)
@@ -68,14 +97,16 @@ func routeV2(state string, e stateEnvelope, set CandidateSet, policy RouterPolic
 		}
 		return r, true
 	}
-	allowed, reasons := FilterCandidates(set, policy, e.Permissions)
+	manifestHash := set.ManifestHash
+	allowed, reasons := FilterCandidatesWithSignals(set, policy, e.Permissions, signals)
 	if len(allowed) == 0 {
 		dec := RouterDecision{
 			Status: RouterNoDecision, Reason: strings.Join(reasons, ","),
-			SnapshotHash: set.SnapshotHash, PolicyHash: policy.Hash(),
+			SnapshotHash: set.SnapshotHash, ManifestHash: manifestHash,
+			PolicyHash: policy.Hash(),
 			Candidates: set.IDs(),
 		}
-		if confirm := ConfirmationCandidates(set, policy, e.Permissions); len(confirm) > 0 {
+		if confirm := ConfirmationCandidatesWithSignals(set, policy, e.Permissions, signals); len(confirm) > 0 {
 			dec.Status = RouterNeedsConfirmation
 			dec.Selected = confirm[0].ID
 			dec.Reason = "confirmation_required"
@@ -90,14 +121,16 @@ func routeV2(state string, e stateEnvelope, set CandidateSet, policy RouterPolic
 		return r, true
 	}
 	set = NewCandidateSet("filtered", allowed)
+	set.ManifestHash = manifestHash
+	hint := routerSignalHint(e.Signals, policy.SessionSignalWindowSeconds)
 	score := func(group []Candidate) map[string]float64 {
 		criteria := make(map[string]string, len(group))
 		for _, c := range group {
-			criteria[c.ID] = c.Kind.String() + " " + c.Name
+			criteria[c.ID] = c.Kind.String() + " " + c.Name + hint
 		}
 		d := ask(state, soQuestion{
 			Type:         "choice",
-			Instructions: "Choose the one candidate that best completes the request. Answer only with a candidate id.",
+			Instructions: "Choose the one candidate that best completes the request. Answer only with a candidate id." + hint,
 			Criteria:     criteria,
 		})
 		if d.Reason != "" {
@@ -114,7 +147,8 @@ func routeV2(state string, e stateEnvelope, set CandidateSet, policy RouterPolic
 	dec, err := TwoStageSelect(set, policy, score)
 	if err != nil {
 		dec = RouterDecision{Status: RouterNoDecision, Reason: "router_error",
-			SnapshotHash: set.SnapshotHash, PolicyHash: policy.Hash(), Candidates: set.IDs()}
+			SnapshotHash: set.SnapshotHash, ManifestHash: manifestHash,
+			PolicyHash: policy.Hash(), Candidates: set.IDs()}
 	}
 	dec.RawJEVHash = routerRawHash(dec)
 	routerV2Cache.Put(cacheKey, dec)
@@ -127,6 +161,23 @@ func routeV2(state string, e stateEnvelope, set CandidateSet, policy RouterPolic
 	r := passResult("router-v2-"+dec.Reason, true)
 	r.Router = &dec
 	return r, true
+}
+
+// routerSignalHint is the only place request signals reach the decision engine:
+// fixed codes plus the configured session window, never raw request text.
+func routerSignalHint(s *ContentSignals, windowSeconds int) string {
+	codes := s.Codes()
+	if len(codes) == 0 {
+		return ""
+	}
+	hint := " Request signals: " + strings.Join(codes, ",") + "."
+	if s.Complexity != "" {
+		hint += " complexity=" + s.Complexity + "."
+	}
+	if windowSeconds > 0 {
+		hint += " Session signal window: " + strconv.Itoa(windowSeconds) + "s."
+	}
+	return hint
 }
 
 func routerRawHash(d RouterDecision) string {

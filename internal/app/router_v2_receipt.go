@@ -158,6 +158,7 @@ func AppendRouterReceipt(path string, d RouterDecision) error {
 		JEVChoice:    d.JEVChoice,
 		Fallback:     d.Fallback,
 		SnapshotHash: d.SnapshotHash,
+		ManifestHash: d.ManifestHash,
 		PolicyHash:   d.PolicyHash,
 		RawJEVHash:   d.RawJEVHash,
 		Candidates:   d.Candidates,

@@ -15,6 +15,7 @@ type routerCLIInput struct {
 	Candidates       []Candidate        `json:"candidates"`
 	Policy           *RouterPolicy      `json:"policy"`
 	ActorPermissions []string           `json:"actor_permissions"`
+	Signals          *ContentSignals    `json:"signals,omitempty"`
 	Scores           map[string]float64 `json:"scores"`
 }
 
@@ -54,7 +55,7 @@ func RunRouterCLI(args []string, in io.Reader, out, errOut io.Writer) int {
 			return 1
 		}
 	}
-	allowed, _ := FilterCandidates(set, policy, input.ActorPermissions)
+	allowed, _ := FilterCandidatesWithSignals(set, policy, input.ActorPermissions, input.Signals.Codes())
 	scored := make([]Candidate, 0, len(allowed))
 	for _, c := range allowed {
 		if _, ok := input.Scores[c.ID]; ok {
@@ -66,6 +67,7 @@ func RunRouterCLI(args []string, in io.Reader, out, errOut io.Writer) int {
 		Reason:       "no candidate at or above min_confidence",
 		Candidates:   candidateIDs(scored),
 		SnapshotHash: set.SnapshotHash,
+		ManifestHash: set.ManifestHash,
 		PolicyHash:   policy.Hash(),
 		Stage:        "cli",
 	}
@@ -74,7 +76,7 @@ func RunRouterCLI(args []string, in io.Reader, out, errOut io.Writer) int {
 		decision.Selected = best.ID
 		decision.Confidence = score
 		decision.Reason = "highest score at or above min_confidence"
-	} else if confirm := ConfirmationCandidates(set, policy, input.ActorPermissions); len(confirm) > 0 {
+	} else if confirm := ConfirmationCandidatesWithSignals(set, policy, input.ActorPermissions, input.Signals.Codes()); len(confirm) > 0 {
 		decision.Status = RouterNeedsConfirmation
 		decision.Reason = "confirmation_required"
 		decision.Candidates = candidateIDs(confirm)
@@ -181,6 +183,17 @@ func validateRouterManifest(path string) error {
 			return fmt.Errorf("manifest has duplicate id %q", c.ID)
 		}
 		seen[c.ID] = true
+		if c.Digest != "" {
+			if !routerV2HexDigest(c.Digest) {
+				return fmt.Errorf("manifest digest rejected for %q", c.ID)
+			}
+			if c.Digest != routerCandidateDigest(c) {
+				return fmt.Errorf("manifest digest mismatch for %q", c.ID)
+			}
+		}
+		if c.SignedBy != "" && !safeMetaValue(c.SignedBy) {
+			return fmt.Errorf("manifest signer rejected for %q", c.ID)
+		}
 	}
 	return nil
 }

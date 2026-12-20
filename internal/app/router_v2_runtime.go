@@ -23,7 +23,11 @@ func routerV2Enabled() bool {
 
 // RouterCacheKey binds a decision to the inputs it was computed from, so a new
 // snapshot or a new policy can never read a stale entry.
+// RouterCacheKey keys on the state, the snapshot and the policy. The session
+// signal window is excluded on purpose: it shapes the score input, not the
+// identity of the decision.
 func RouterCacheKey(state string, set CandidateSet, p RouterPolicy) string {
+	p.SessionSignalWindowSeconds = 0
 	h := sha256.New()
 	for _, part := range []string{state, set.SnapshotHash, p.Hash()} {
 		fmt.Fprintf(h, "%d:%s", len(part), part)
@@ -170,7 +174,8 @@ func RunRouterPlan(plan RouterPlan, policy RouterPolicy, exec func(PlanStep) (bo
 
 // DiscoverCandidateManifest merges an offline manifest over the base snapshot.
 // Discovery never mutates the base and never reaches the network, so a stale
-// or hostile manifest can only add candidates, not certify them.
+// or hostile manifest can only add candidates, not certify them. A row is
+// Verified only when its sha256 digest matches the row's own content.
 func DiscoverCandidateManifest(path string, base CandidateSet) (CandidateSet, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -188,9 +193,10 @@ func DiscoverCandidateManifest(path string, base CandidateSet) (CandidateSet, er
 		if c.ID == "" {
 			continue
 		}
-		// Available is what discovery observed; Verified is what the manifest
-		// attests, and only the manifest may claim it.
+		// Available is what discovery observed. Verified needs a digest that
+		// matches the row content; SignedBy alone is a label, not a key.
 		c.Available = true
+		c.Verified = c.Digest != "" && c.Digest == routerCandidateDigest(c)
 		present[c.ID] = true
 		merged = append(merged, c)
 	}
@@ -200,7 +206,30 @@ func DiscoverCandidateManifest(path string, base CandidateSet) (CandidateSet, er
 		}
 		merged = append(merged, c)
 	}
-	return NewCandidateSet(base.ID, merged), nil
+	set := NewCandidateSet(base.ID, merged)
+	set.ManifestHash = sha256Hex(b)
+	return set, nil
+}
+
+// routerCandidateDigest is the digest a manifest row must carry. The trust
+// flags and the claim fields are excluded, so a row cannot verify itself by
+// changing Digest or SignedBy.
+func routerCandidateDigest(c Candidate) string {
+	c.Available = false
+	c.Verified = false
+	c.Digest = ""
+	c.SignedBy = ""
+	b, err := json.Marshal(c)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
 func bestCandidate(items []Candidate, scores map[string]float64) (Candidate, float64, bool) {
@@ -256,6 +285,7 @@ func TwoStageSelect(set CandidateSet, policy RouterPolicy, score func([]Candidat
 		Status:       RouterNoDecision,
 		Candidates:   set.IDs(),
 		SnapshotHash: set.SnapshotHash,
+		ManifestHash: set.ManifestHash,
 		PolicyHash:   policy.Hash(),
 	}
 	if len(set.Items) == 0 {

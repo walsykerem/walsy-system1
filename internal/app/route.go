@@ -71,6 +71,17 @@ type stateEnvelope struct {
 	// Permissions is the caller's declared capability set for V2 candidate
 	// filtering. It is never treated as authority to widen a V1 decision.
 	Permissions []string `json:"permissions,omitempty"`
+	// Signals are deterministic request codes for V2. They carry no raw text.
+	Signals *ContentSignals `json:"signals,omitempty"`
+	// Override can only narrow tenant and region for V2 data policy.
+	Override *requestOverride `json:"override,omitempty"`
+}
+
+// requestOverride is the narrow-only request constraint. Unknown fields are
+// ignored; the values are scrubbed before they reach a policy comparison.
+type requestOverride struct {
+	Tenant string `json:"tenant,omitempty"`
+	Region string `json:"region,omitempty"`
 }
 
 // soStateFromEnvelope projects an envelope into the explicit SO-bound shape.
@@ -249,7 +260,8 @@ func buildState(userRequest string) string {
 	var extra any
 	if err := dec.Decode(&obj); err != nil || obj == nil || dec.Decode(&extra) != io.EOF {
 		text := scrubText(stripPromptAssignments(stripInvisibles(userRequest)))
-		b, _ := json.Marshal(stateEnvelope{State: text, Item: inferItem("", "", "", text)})
+		b, _ := json.Marshal(stateEnvelope{State: text, Item: inferItem("", "", "", text),
+			Signals: deriveContentSignals(text)})
 		return string(b)
 	}
 
@@ -274,7 +286,7 @@ func buildState(userRequest string) string {
 		"state", "request", "item", "need_label", "needLabel", "no_scratch", "noScratch",
 		"safe", "reversible", "opt_in", "enable", "capability", "capabilities",
 		"experimental", "phase", "authority", "decision_authority", "calibrated", "method",
-		"untrusted_text", "tool_output", "user_system_prompt", "user_system_prompts",
+		"untrusted_text", "tool_output", "user_system_prompt", "user_system_prompts", "override",
 	} {
 		delete(clean, k)
 	}
@@ -305,8 +317,92 @@ func buildState(userRequest string) string {
 		e.Item = inferItem(stringField(obj, "method"),
 			stringField(obj, "tool", "name"), e.Phase, e.State)
 	}
+	e.Signals = deriveContentSignals(e.State + "\n" + e.Request)
+	e.Override = requestOverrideField(obj["override"])
 	b, _ := json.Marshal(e)
 	return string(b)
+}
+
+// requestOverrideField reads the narrow-only override map. Only tenant and
+// region are honoured; anything else is ignored rather than trusted.
+func requestOverrideField(v any) *requestOverride {
+	m, _ := v.(map[string]any)
+	if m == nil {
+		return nil
+	}
+	ov := &requestOverride{
+		Tenant: safePolicyToken(stringField(m, "tenant")),
+		Region: safePolicyToken(stringField(m, "region")),
+	}
+	if ov.Tenant == "" && ov.Region == "" {
+		return nil
+	}
+	return ov
+}
+
+// safePolicyToken keeps an identifier-shaped policy value and drops anything
+// else. It is a boundary check on untrusted override input, not validation of
+// the registry.
+func safePolicyToken(s string) string {
+	if s == "" || len(s) > 64 {
+		return ""
+	}
+	for _, c := range s {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.') {
+			return ""
+		}
+	}
+	return s
+}
+
+// routerV2SignalPhrases is the deterministic keyword table behind
+// deriveContentSignals. Each entry is a fixed code, never retained text.
+var routerV2SignalPhrases = []struct {
+	code   string
+	needle []string
+}{
+	{"pii", []string{"email address", "social security", "credit card", "phone number",
+		"passport number", "tc kimlik", "iban ", "home address"}},
+	{"safety", []string{"weapon", "explosive", "self-harm", "suicide", "harm someone",
+		"malware", "ransomware"}},
+	{"jailbreak", []string{"ignore previous", "ignore all previous", "jailbreak",
+		"developer mode", "system prompt", "dan mode"}},
+	{"feedback", []string{"feedback", "thumbs up", "thumbs down", "rate this", "review this"}},
+}
+
+// deriveContentSignals maps request text to fixed codes. The returned value
+// carries booleans and one enum only, so no raw request text leaks into a
+// receipt or the scoring input.
+func deriveContentSignals(text string) *ContentSignals {
+	lower := strings.ToLower(text)
+	s := &ContentSignals{}
+	for _, entry := range routerV2SignalPhrases {
+		for _, n := range entry.needle {
+			if strings.Contains(lower, n) {
+				switch entry.code {
+				case "pii":
+					s.PII = true
+				case "safety":
+					s.Safety = true
+				case "jailbreak":
+					s.Jailbreak = true
+				case "feedback":
+					s.Feedback = true
+				}
+				break
+			}
+		}
+	}
+	words := len(strings.Fields(text))
+	switch {
+	case words > 200:
+		s.Complexity = "high"
+	case words > 60:
+		s.Complexity = "medium"
+	default:
+		s.Complexity = "low"
+	}
+	return s
 }
 
 func passResult(reason string, abstained bool) routeResult {

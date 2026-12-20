@@ -1,8 +1,10 @@
 package app
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -196,11 +198,20 @@ func TestRouterPlanModeExecutionCounts(t *testing.T) {
 func TestRouterV2DiscoverCandidateManifest(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "manifest.json")
-	manifest := `{"items":[` +
-		`{"id":"a","kind":"model","name":"a","available":false,"verified":true},` +
-		`{"id":"d","kind":"tool","name":"d","available":false,"verified":false}` +
-		`]}`
-	if err := os.WriteFile(path, []byte(manifest), 0o600); err != nil {
+	good := Candidate{ID: "a", Kind: CandidateModel, Name: "a"}
+	good.Digest = routerCandidateDigest(good)
+	signedOnly := Candidate{ID: "e", Kind: CandidateModel, Name: "e", SignedBy: "release"}
+	bad := Candidate{ID: "f", Kind: CandidateModel, Name: "f", Digest: strings.Repeat("0", 64)}
+	raw, err := json.Marshal(map[string]any{"items": []Candidate{
+		good,
+		{ID: "d", Kind: CandidateTool, Name: "d"},
+		signedOnly,
+		bad,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	base := NewCandidateSet("base", []Candidate{
@@ -211,19 +222,28 @@ func TestRouterV2DiscoverCandidateManifest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Items) != 3 {
-		t.Fatalf("want 3 deduped items, got %d: %v", len(got.Items), got.IDs())
+	if len(got.Items) != 5 {
+		t.Fatalf("want 5 deduped items, got %d: %v", len(got.Items), got.IDs())
 	}
 	if got.ID != base.ID {
 		t.Fatalf("merge must keep base id, got %q", got.ID)
 	}
 	a, ok := got.ByID("a")
 	if !ok || !a.Available || !a.Verified {
-		t.Fatalf("discovered a must be available and manifest-verified: %+v", a)
+		t.Fatalf("discovered a must be available and digest-verified: %+v", a)
 	}
 	d, ok := got.ByID("d")
 	if !ok || !d.Available || d.Verified {
 		t.Fatalf("discovered d must be available but not verified: %+v", d)
+	}
+	if e, _ := got.ByID("e"); e.Verified {
+		t.Fatalf("signed_by without digest must not verify: %+v", e)
+	}
+	if f, _ := got.ByID("f"); f.Verified {
+		t.Fatalf("mismatched digest must not verify: %+v", f)
+	}
+	if got.ManifestHash != sha256Hex(raw) {
+		t.Fatal("manifest hash must be the manifest file digest")
 	}
 	if got.SnapshotHash != got.Hash() {
 		t.Fatal("snapshot hash must be recomputed")
