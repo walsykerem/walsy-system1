@@ -442,6 +442,9 @@ func routerAudit(event string, kv ...string) {
 		if !ok {
 			value = "redacted"
 		}
+		if routerV2Enabled() {
+			value = minimizePII(value)
+		}
 		fields[key] = value
 	}
 	if len(kv)%2 != 0 {

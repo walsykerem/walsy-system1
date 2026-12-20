@@ -42,6 +42,10 @@ type Candidate struct {
 	Permissions  []string      `json:"permissions,omitempty"`
 	Risk         string        `json:"risk,omitempty"`
 	Confirmation string        `json:"confirmation,omitempty"`
+	// EffectScope names what the candidate may touch. Empty means read-only.
+	EffectScope string `json:"effect_scope,omitempty"`
+	CostMicros  int64  `json:"cost_micros,omitempty"`
+	DeadlineMS  int    `json:"deadline_ms,omitempty"`
 }
 
 // CandidateSet is a snapshot. The hash covers the normalized, deduped items so
@@ -122,6 +126,13 @@ type RouterPolicy struct {
 	RiskAllowlist            []string `json:"risk_allowlist"`
 	RequiredPermissions      []string `json:"required_permissions"`
 	ConfirmRisk              []string `json:"confirm_risk"`
+	AllowedEffectScopes      []string `json:"allowed_effect_scopes,omitempty"`
+	MaxCostMicros            int64    `json:"max_cost_micros,omitempty"`
+	MaxDeadlineMS            int      `json:"max_deadline_ms,omitempty"`
+	MaxInputBytes            int      `json:"max_input_bytes,omitempty"`
+	MaxInputTokens           int      `json:"max_input_tokens,omitempty"`
+	TimeoutMS                int      `json:"timeout_ms,omitempty"`
+	MinEnvelopeScore         float64  `json:"min_envelope_score,omitempty"`
 }
 
 // PlanMode is the execution shape of one router plan.
