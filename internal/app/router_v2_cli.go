@@ -69,7 +69,7 @@ func RunRouterCLI(args []string, in io.Reader, out, errOut io.Writer) int {
 		PolicyHash:   policy.Hash(),
 		Stage:        "cli",
 	}
-	if best, score, ok := bestCandidate(allowed, input.Scores); ok && score >= policy.MinConfidence {
+	if best, score, ok := bestCandidate(allowed, input.Scores, policy); ok && score >= policy.MinConfidence {
 		decision.Status = RouterSelected
 		decision.Selected = best.ID
 		decision.Confidence = score

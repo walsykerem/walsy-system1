@@ -42,7 +42,24 @@ type Candidate struct {
 	Permissions  []string      `json:"permissions,omitempty"`
 	Risk         string        `json:"risk,omitempty"`
 	Confirmation string        `json:"confirmation,omitempty"`
-	Cost         int           `json:"cost,omitempty"`
+
+	// Cost and latency are normalized router units, not prices or wall-clock
+	// promises. Weight and InFlight come from the combo registry and recent
+	// selections; zero means unknown.
+	Cost            int    `json:"cost,omitempty"`
+	LatencyMS       int64  `json:"latency_ms,omitempty"`
+	QualityTier     string `json:"quality_tier,omitempty"`
+	Weight          int    `json:"weight,omitempty"`
+	InFlight        int    `json:"in_flight,omitempty"`
+	RecentLatencyMS int64  `json:"recent_latency_ms,omitempty"`
+}
+
+// ComplexityThresholds bounds the local simple/complex classifier. Zero values
+// fall back to routerDefaultComplexity so an older policy file stays valid.
+type ComplexityThresholds struct {
+	SimpleMaxWords      int `json:"simple_max_words,omitempty"`
+	ComplexMinWords     int `json:"complex_min_words,omitempty"`
+	SimpleMaxCandidates int `json:"simple_max_candidates,omitempty"`
 }
 
 // CandidateSet is a snapshot. The hash covers the normalized, deduped items so
@@ -149,20 +166,26 @@ type RouterSLO struct {
 
 // RouterPolicy is the V2 policy file shape.
 type RouterPolicy struct {
-	Version                  int           `json:"version"`
-	MinConfidence            float64       `json:"min_confidence"`
-	TopK                     int           `json:"top_k"`
-	SingleStageMaxCandidates int           `json:"single_stage_max_candidates"`
-	RiskAllowlist            []string      `json:"risk_allowlist"`
-	RequiredPermissions      []string      `json:"required_permissions"`
-	ConfirmRisk              []string      `json:"confirm_risk"`
-	FallbackCandidate        string        `json:"fallback_candidate,omitempty"`
-	ConfirmationTTLSeconds   int           `json:"confirmation_ttl_seconds,omitempty"`
-	Rollout                  RouterRollout `json:"rollout,omitempty"`
-	SLO                      RouterSLO     `json:"slo,omitempty"`
-	CacheTTLSeconds          int           `json:"cache_ttl_seconds,omitempty"`
-	ModelCatalogVersion      string        `json:"model_catalog_version,omitempty"`
-	PromptVersion            string        `json:"prompt_version,omitempty"`
+	Version                  int                  `json:"version"`
+	MinConfidence            float64              `json:"min_confidence"`
+	TopK                     int                  `json:"top_k"`
+	SingleStageMaxCandidates int                  `json:"single_stage_max_candidates"`
+	RiskAllowlist            []string             `json:"risk_allowlist"`
+	RequiredPermissions      []string             `json:"required_permissions"`
+	ConfirmRisk              []string             `json:"confirm_risk"`
+	Objective                string               `json:"objective,omitempty"`
+	MaxCost                  int                  `json:"max_cost,omitempty"`
+	MaxLatencyMS             int64                `json:"max_latency_ms,omitempty"`
+	PreferredTier            string               `json:"preferred_tier,omitempty"`
+	LoadBalance              string               `json:"load_balance,omitempty"`
+	Complexity               ComplexityThresholds `json:"complexity,omitempty"`
+	FallbackCandidate        string               `json:"fallback_candidate,omitempty"`
+	ConfirmationTTLSeconds   int                  `json:"confirmation_ttl_seconds,omitempty"`
+	Rollout                  RouterRollout        `json:"rollout,omitempty"`
+	SLO                      RouterSLO            `json:"slo,omitempty"`
+	CacheTTLSeconds          int                  `json:"cache_ttl_seconds,omitempty"`
+	ModelCatalogVersion      string               `json:"model_catalog_version,omitempty"`
+	PromptVersion            string               `json:"prompt_version,omitempty"`
 }
 
 // PlanMode is the execution shape of one router plan.

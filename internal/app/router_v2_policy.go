@@ -16,14 +16,22 @@ import (
 // Reason codes emitted by Permits and FilterCandidates. They are fixed
 // tokens so a receipt never carries candidate prose.
 const (
-	routerReasonUnavailable  = "unavailable"
-	routerReasonUnverified   = "unverified"
-	routerReasonRisk         = "risk"
-	routerReasonPermission   = "permission"
+	routerReasonUnavailable   = "unavailable"
+	routerReasonUnverified    = "unverified"
+	routerReasonRisk          = "risk"
+	routerReasonPermission    = "permission"
 	routerReasonCandidatePerm = "candidate_permission"
-	routerReasonConfirmation = "confirmation"
-	routerReasonOverride     = "override"
+	routerReasonConfirmation  = "confirmation"
+	routerReasonOverride      = "override"
+	routerReasonCost          = "cost"
+	routerReasonLatency       = "latency"
 )
+
+var routerDefaultComplexity = ComplexityThresholds{
+	SimpleMaxWords:      12,
+	ComplexMinWords:     60,
+	SimpleMaxCandidates: 3,
+}
 
 func DefaultRouterPolicy() RouterPolicy {
 	return RouterPolicy{
@@ -33,6 +41,9 @@ func DefaultRouterPolicy() RouterPolicy {
 		SingleStageMaxCandidates: 8,
 		RiskAllowlist:            []string{"low", "medium"},
 		ConfirmRisk:              []string{"high"},
+		Objective:                "balanced",
+		LoadBalance:              "none",
+		Complexity:               routerDefaultComplexity,
 	}
 }
 
@@ -44,7 +55,27 @@ func routerV2CanonicalPolicy(p RouterPolicy) RouterPolicy {
 	sort.Strings(out.RiskAllowlist)
 	sort.Strings(out.RequiredPermissions)
 	sort.Strings(out.ConfirmRisk)
+	if out.Objective == "" {
+		out.Objective = "balanced"
+	}
+	if out.LoadBalance == "" {
+		out.LoadBalance = "none"
+	}
+	out.Complexity = normalizeComplexity(out.Complexity)
 	return out
+}
+
+func normalizeComplexity(c ComplexityThresholds) ComplexityThresholds {
+	if c.SimpleMaxWords <= 0 {
+		c.SimpleMaxWords = routerDefaultComplexity.SimpleMaxWords
+	}
+	if c.ComplexMinWords <= 0 {
+		c.ComplexMinWords = routerDefaultComplexity.ComplexMinWords
+	}
+	if c.SimpleMaxCandidates <= 0 {
+		c.SimpleMaxCandidates = routerDefaultComplexity.SimpleMaxCandidates
+	}
+	return c
 }
 
 // Hash is stable for a policy regardless of slice order, so a reordered
@@ -73,6 +104,37 @@ func ValidateRouterPolicy(p RouterPolicy) error {
 	}
 	if len(p.RiskAllowlist) == 0 {
 		return fmt.Errorf("policy risk_allowlist must not be empty")
+	}
+	switch p.Objective {
+	case "", "balanced", "cost", "latency", "quality":
+	default:
+		return fmt.Errorf("policy objective must be balanced, cost, latency or quality")
+	}
+	if p.MaxCost < 0 {
+		return fmt.Errorf("policy max_cost must not be negative")
+	}
+	if p.MaxLatencyMS < 0 {
+		return fmt.Errorf("policy max_latency_ms must not be negative")
+	}
+	switch p.PreferredTier {
+	case "", "cheap", "strong", "fallback":
+	default:
+		return fmt.Errorf("policy preferred_tier must be cheap, strong or fallback")
+	}
+	switch p.LoadBalance {
+	case "", "none", "weighted", "least_busy":
+	default:
+		return fmt.Errorf("policy load_balance must be none, weighted or least_busy")
+	}
+	c := p.Complexity
+	if c.SimpleMaxWords < 0 || c.ComplexMinWords < 0 || c.SimpleMaxCandidates < 0 {
+		return fmt.Errorf("policy complexity thresholds must not be negative")
+	}
+	if c.SimpleMaxCandidates > 64 {
+		return fmt.Errorf("policy simple_max_candidates must be at most 64")
+	}
+	if c.SimpleMaxWords > 0 && c.ComplexMinWords > 0 && c.SimpleMaxWords >= c.ComplexMinWords {
+		return fmt.Errorf("policy simple_max_words must be lower than complex_min_words")
 	}
 	for _, set := range [][]string{p.RiskAllowlist, p.ConfirmRisk, p.RequiredPermissions} {
 		for _, s := range set {
@@ -197,6 +259,42 @@ func (p RouterPolicy) Permits(c Candidate, actor []string) (bool, string) {
 	return true, ""
 }
 
+// CandidateAllowedByObjective rejects a candidate that cannot meet the
+// operator's cost or latency bound. PreferredTier is a ranking preference, not
+// a filter, so a tier mismatch never removes a candidate.
+func (p RouterPolicy) CandidateAllowedByObjective(c Candidate) (bool, string) {
+	if p.MaxCost > 0 && c.Cost > p.MaxCost {
+		return false, routerReasonCost
+	}
+	if p.MaxLatencyMS > 0 {
+		latency := c.RecentLatencyMS
+		if latency <= 0 {
+			latency = c.LatencyMS
+		}
+		if latency > p.MaxLatencyMS {
+			return false, routerReasonLatency
+		}
+	}
+	return true, ""
+}
+
+// FilterHealthy drops candidates whose provider circuit is open. setForEnvelope
+// already marks them unavailable, and this re-checks at decision time because
+// the breaker may have opened since discovery.
+func FilterHealthy(items []Candidate) ([]Candidate, []string) {
+	out := make([]Candidate, 0, len(items))
+	reasons := make([]string, 0)
+	for _, c := range items {
+		if c.Kind == CandidateModel && c.Provider != "" && routerBreakerOpenReadOnly(c.Provider) {
+			reasons = append(reasons, c.ID+":"+routerReasonUnavailable)
+			continue
+		}
+		out = append(out, c)
+	}
+	sort.Strings(reasons)
+	return out, reasons
+}
+
 // FilterCandidates returns the auto-selectable candidates plus "<id>:<code>"
 // reason tokens. Confirmation-required candidates are held back, not selected,
 // so the caller must ask through Permits.
@@ -206,6 +304,10 @@ func FilterCandidates(set CandidateSet, p RouterPolicy, actor []string) ([]Candi
 	for _, c := range set.Items {
 		ok, reason := p.Permits(c, actor)
 		if !ok {
+			reasons = append(reasons, c.ID+":"+reason)
+			continue
+		}
+		if ok, reason := p.CandidateAllowedByObjective(c); !ok {
 			reasons = append(reasons, c.ID+":"+reason)
 			continue
 		}
