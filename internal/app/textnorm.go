@@ -226,6 +226,13 @@ var diffSecretPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`\bxox[abposr]-[A-Za-z0-9-]{10,}`),
 	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`), // JWT bearer token
 	regexp.MustCompile(`\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{12,}`),                   // prefixed client secret / key
+	regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{20,}`),                                  // Anthropic API key
+	regexp.MustCompile(`\bsk-proj-[A-Za-z0-9_-]{20,}`),                                 // OpenAI project key
+	regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{20,}`),                                   // GitLab personal access token
+	regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`),                                    // Google API key
+	regexp.MustCompile(`\bnpm_[A-Za-z0-9]{36}\b`),                                      // npm access token
+	regexp.MustCompile(`\bxapp-[0-9]-[A-Za-z0-9-]{10,}`),                               // Slack app-level token
+	regexp.MustCompile(`\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}`),                 // SendGrid API key
 }
 
 // diffSecretAssign matches a credential key assigned a quoted or bare literal.

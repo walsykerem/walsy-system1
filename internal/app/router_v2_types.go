@@ -256,6 +256,15 @@ type RouterSLO struct {
 	MinSamples    int     `json:"min_samples,omitempty"`
 }
 
+// RouterGuardrails toggles the runtime checks. Moderation is the only check
+// that needs an SO answer, so a policy that leaves it off pays no extra POST.
+type RouterGuardrails struct {
+	PromptInjection  bool `json:"prompt_injection"`
+	Moderation       bool `json:"moderation"`
+	Redaction        bool `json:"redaction"`
+	StructuredOutput bool `json:"structured_output"`
+}
+
 // RouterPolicy is the V2 policy file shape.
 type RouterPolicy struct {
 	Version                    int                   `json:"version"`
@@ -265,6 +274,7 @@ type RouterPolicy struct {
 	RiskAllowlist              []string              `json:"risk_allowlist"`
 	RequiredPermissions        []string              `json:"required_permissions"`
 	ConfirmRisk                []string              `json:"confirm_risk"`
+	Guardrails                 RouterGuardrails      `json:"guardrails"`
 	Objective                  string                `json:"objective,omitempty"`
 	MaxCost                    int                   `json:"max_cost,omitempty"`
 	MaxLatencyMS               int64                 `json:"max_latency_ms,omitempty"`

@@ -1287,6 +1287,22 @@ func (d *decisionBridge) enforcingGateLocked(guardKey string, request []byte, id
 		routerAudit("gate", "reason", "cap-missing", "method", f.Method, "tool", tool)
 		return block("blocked: explicit decision capability required")
 	}
+	// Runtime input guardrail: instruction-override text is refused before any
+	// tool, write or SO call sees it. Credentials are already covered by the
+	// write-argument guard, and outbound credentials are redacted by
+	// PostResponseDecision. Local and deterministic unless the policy opts into
+	// moderation.
+	if soMode() == soModeEnforcing {
+		policy := DefaultRouterPolicy()
+		if v := policy.GuardrailInjection(guardrailText(request)); v.Refuse {
+			routerAudit("guardrail", "source", "bridge", "reason", v.Code, "tool", tool)
+			return block("blocked: " + v.Steer)
+		}
+		if v := policy.GuardrailModeration(string(request), askSOQ); v.Refuse {
+			routerAudit("guardrail", "source", "bridge", "reason", v.Code, "tool", tool)
+			return block("blocked: " + v.Steer)
+		}
+	}
 	// E1: enforcement needs the promotion preconditions (M1 owner + SO-go >= 0.8)
 	// before it can turn a decision into a refusal. gate.go:314-317 already
 	// checks promotionOK before the POST; see INT-DB.md for the sim conflict
@@ -1841,6 +1857,13 @@ serverLoop:
 			enforcing := soMode() == "enforcing"
 			out := d.inspectServer(frame)
 			d.guard.resolveRead(responseIDKey(out), out)
+			if enforcing {
+				var v GuardrailVerdict
+				out, v = PostResponseDecision(DefaultRouterPolicy(), out)
+				if v.Refuse {
+					routerAudit("guardrail", "source", "bridge-response", "reason", v.Code)
+				}
+			}
 			// Deliver before chaining the receipt, matching the HTTP path's
 			// post-flush receipt: a stalled ledger must not withhold a reply.
 			// For clients without SetWriteDeadline the writer goroutine cannot

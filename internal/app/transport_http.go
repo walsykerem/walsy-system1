@@ -381,6 +381,30 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 			writeHTTPJSONError(w, http.StatusBadRequest, "unsupported MCP protocol version")
 			return
 		}
+		// Same runtime guardrail boundary as the bridge, applied to the HTTP
+		// body before a session pin or an SO call is spent on it.
+		if enforcing {
+			policy := DefaultRouterPolicy()
+			v := policy.GuardrailInjection(guardrailText(body))
+			if !v.Refuse {
+				v = policy.GuardrailModeration(string(body), askSOQ)
+			}
+			if v.Refuse {
+				routerAudit("guardrail", "source", "http", "reason", v.Code, "method", f.Method)
+				recordDenial("guardrail-" + v.Code)
+				setMCPProtocolVersion(w, r)
+				mirrorSEP2243(w, r)
+				if f.ID == nil {
+					w.WriteHeader(http.StatusAccepted)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("X-Content-Type-Options", "nosniff")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(rpcError(f.ID, -32001, "blocked: "+v.Steer))
+				return
+			}
+		}
 
 		// Reserve the session pin only now: a request refused above (method,
 		// origin, body, frame, protocol version) must not consume one of the
@@ -446,6 +470,24 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 			d.guard.resolveRead(guardKey, out.body)
 		} else if enforcing {
 			d.guard.resolveRead(guardKey, nil)
+		}
+		if enforcing && !out.failed {
+			policy := DefaultRouterPolicy()
+			var v GuardrailVerdict
+			out.body, v = PostResponseDecision(policy, out.body)
+			if v.Refuse {
+				routerAudit("guardrail", "source", "http-response", "reason", v.Code, "tool", toolName(f.Params))
+			}
+			if schema, ok := guardrailSchemaForArgs(toolArgs(f.Params)); ok {
+				if rf, derr := decodeFrame(out.body); derr == nil && len(rf.Result) > 0 {
+					if sv := policy.GuardrailStructured(schema, guardrailResultText(rf.Result)); sv.Refuse {
+						routerAudit("guardrail", "source", "http-response", "reason", sv.Code, "tool", toolName(f.Params))
+						if len(f.ID) > 0 {
+							out.body = rpcError(f.ID, -32001, "blocked: "+sv.Steer)
+						}
+					}
+				}
+			}
 		}
 		// A notification has no id and expects no reply. Streamable HTTP answers
 		// 202 with no body; echoing the frame - or a fabricated {"id":null,...}
