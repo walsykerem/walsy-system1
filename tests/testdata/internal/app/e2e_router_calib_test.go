@@ -2566,6 +2566,44 @@ func TestYD2EngineGenerationGuard(t *testing.T) {
 	}
 }
 
+// A half-open probe is leased for one cooldown. If no result is recorded the
+// lease expires and the next call gets a fresh probe; a failed probe reopens
+// the breaker for a full cooldown.
+func TestRtrHalfOpenProbeLeaseExpiresAndRearms(t *testing.T) {
+	rtr_setup(t)
+	t.Setenv("WALSY_ROUTER_BREAKER_THRESHOLD", "1")
+	t.Setenv("WALSY_ROUTER_BREAKER_COOLDOWN", "1h")
+	t.Setenv("WALSY_ROUTER_LATENCY_THRESHOLD_MS", "10000")
+	routerReset()
+	t.Cleanup(routerReset)
+
+	routerRecord("lease", false)
+	if !routerBreakerOpen("lease") {
+		t.Fatal("breaker did not open at threshold 1")
+	}
+
+	// Cooldown elapsed: the first call leases the only probe, the second waits.
+	rtr_setLast(t, "lease", time.Now().Add(-2*time.Hour))
+	if routerBreakerOpen("lease") {
+		t.Fatal("no half-open probe after cooldown")
+	}
+	if !routerBreakerOpen("lease") {
+		t.Fatal("half-open probe was not leased to a single caller")
+	}
+
+	// No result recorded: the lease expires after one cooldown and rearms.
+	rtr_setLast(t, "lease", time.Now().Add(-2*time.Hour))
+	if routerBreakerOpen("lease") {
+		t.Fatal("expired probe lease did not grant a new probe")
+	}
+
+	// A failed probe reopens the breaker for a fresh cooldown.
+	routerRecord("lease", false)
+	if !routerBreakerOpen("lease") {
+		t.Fatal("failed half-open probe did not reopen the breaker")
+	}
+}
+
 func readRouterAudit(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(os.Getenv("HOME"), routerDir, routerAuditName)
