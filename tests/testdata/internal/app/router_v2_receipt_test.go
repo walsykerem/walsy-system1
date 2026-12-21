@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,6 +76,49 @@ func TestRouterReceiptAppendVerify(t *testing.T) {
 	}
 	if !strings.Contains(lines[0], `"seq":0`) || !strings.Contains(lines[0], `"prev":""`) {
 		t.Fatalf("genesis line malformed: %s", lines[0])
+	}
+}
+
+func TestVerifyRouterReceiptsReportsCountAndHead(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state", "router-decisions.jsonl")
+	for i := 0; i < 2; i++ {
+		if err := AppendRouterReceipt(path, RouterDecision{Status: RouterNoDecision, Reason: "none"}); err != nil {
+			t.Fatalf("append %d: %v", i, err)
+		}
+	}
+	count, head, err := verifyRouterReceipts(path)
+	if err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	if count != 2 || head == "" {
+		t.Fatalf("count, head = %d, %q; want 2 and a hash", count, head)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	var last routerReceiptEntry
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &last); err != nil {
+		t.Fatal(err)
+	}
+	if head != last.Hash {
+		t.Fatalf("head = %q, want last hash %q", head, last.Hash)
+	}
+
+	// Tampering the middle line breaks the chain: the count stops there and
+	// the error names the receipt, never its payload.
+	tampered := strings.Replace(lines[0], `"reason":"none"`, `"reason":"edit"`, 1)
+	if err := os.WriteFile(path, []byte(tampered+"\n"+lines[1]+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	count, head, err = verifyRouterReceipts(path)
+	if err == nil || !strings.Contains(err.Error(), "router receipt:") {
+		t.Fatalf("tampered verify err = %v, want a chain error", err)
+	}
+	if count != 0 || head != "" {
+		t.Fatalf("tampered count, head = %d, %q; want 0 and empty", count, head)
 	}
 }
 

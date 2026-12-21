@@ -710,6 +710,33 @@ func TestDashNotFoundAndHealthMethod(t *testing.T) {
 	}
 }
 
+func TestRouterReceiptsVerifyRoute(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	h := NewDashboardHandler()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, dashRequest(http.MethodGet, "/api/router/receipts/verify", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"verified":true`) || !strings.Contains(rec.Body.String(), `"receipts":0`) {
+		t.Fatalf("empty chain = %d %q", rec.Code, rec.Body.String())
+	}
+
+	if err := AppendRouterReceipt(RouterReceiptPath(), RouterDecision{Status: RouterNoDecision, Reason: "none"}); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, dashRequest(http.MethodGet, "/api/router/receipts/verify", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"verified":true`) || !strings.Contains(rec.Body.String(), `"receipts":1`) {
+		t.Fatalf("one receipt = %d %q", rec.Code, rec.Body.String())
+	}
+
+	// The route is read-only: a POST is refused before any verification.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, dashRequest(http.MethodPost, "/api/router/receipts/verify", nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("POST = %d, want 400", rec.Code)
+	}
+}
+
 // Malformed JSON on /api/release must answer 400, not 200 empty body.
 func TestDashboardReleaseMalformedJSON(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())

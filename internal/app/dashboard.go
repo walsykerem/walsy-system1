@@ -1005,6 +1005,12 @@ func NewDashboardHandler() http.Handler {
 				return
 			}
 			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		case "/api/router/receipts/verify":
+			if r.Method != http.MethodGet {
+				writeAPIError(w, "method not allowed")
+				return
+			}
+			handleRouterReceiptsVerify(w)
 		case "/api/keytest":
 			if r.Method != http.MethodPost || !sameOrigin(r) {
 				writeAPIError(w, "method or origin not allowed")
@@ -1447,6 +1453,30 @@ func NewDashboardHandler() http.Handler {
 			writeNotFound(w, r)
 		}
 	})
+}
+
+// handleRouterReceiptsVerify reports the V2 receipt chain's health from the
+// same verifier the gate trusts, plus the count and head hash a reviewer would
+// cite. The request never names a path: only the sidecar this process writes is
+// read, so the route cannot become a file oracle.
+func handleRouterReceiptsVerify(w http.ResponseWriter) {
+	path := RouterReceiptPath()
+	if path == "" {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "verified": false, "error": "receipt path unavailable"})
+		return
+	}
+	count, head, err := verifyRouterReceipts(path)
+	if err != nil {
+		// Chain errors are safe to show. OS errors embed the path, so they
+		// collapse to one category instead.
+		msg := err.Error()
+		if !strings.HasPrefix(msg, "router receipt:") {
+			msg = "receipt chain unreadable"
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "verified": false, "receipts": count, "head": head, "error": msg})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "verified": true, "receipts": count, "head": head})
 }
 
 // writeNotFound answers a browser with the styled page and anything else with

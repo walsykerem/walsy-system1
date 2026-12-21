@@ -181,27 +181,35 @@ func AppendRouterReceipt(path string, d RouterDecision) error {
 // VerifyRouterReceipts checks seq continuity, prev linkage and every hash. A
 // missing file is a valid empty chain; a torn trailing line is not.
 func VerifyRouterReceipts(path string) error {
+	_, _, err := verifyRouterReceipts(path)
+	return err
+}
+
+// verifyRouterReceipts is the one verifier. It also returns how many lines
+// verified and the head hash, so a caller can report chain health, not just a
+// boolean. On error the count and head cover only the lines verified before it.
+func verifyRouterReceipts(path string) (int, string, error) {
 	if path == "" {
-		return errors.New("router receipt: empty path")
+		return 0, "", errors.New("router receipt: empty path")
 	}
 	routerReceiptMu.Lock()
 	defer routerReceiptMu.Unlock()
 	st, err := os.Lstat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil
+			return 0, "", nil
 		}
-		return err
+		return 0, "", err
 	}
 	if st.Mode()&os.ModeSymlink != 0 {
-		return errors.New("router receipt: symlink rejected")
+		return 0, "", errors.New("router receipt: symlink rejected")
 	}
 	if !st.Mode().IsRegular() {
-		return errors.New("router receipt: not a regular file")
+		return 0, "", errors.New("router receipt: not a regular file")
 	}
 	f, err := openRouterReceiptFile(path, os.O_RDONLY)
 	if err != nil {
-		return err
+		return 0, "", err
 	}
 	defer f.Close()
 	br := bufio.NewReader(f)
@@ -213,43 +221,43 @@ func VerifyRouterReceipts(path string) error {
 				continue
 			}
 			if rerr == io.EOF {
-				return nil
+				return seq, prev, nil
 			}
-			return rerr
+			return seq, prev, rerr
 		}
 		if rerr != nil && rerr != io.EOF {
-			return rerr
+			return seq, prev, rerr
 		}
 		if line[len(line)-1] != '\n' {
-			return errors.New("router receipt: unterminated line")
+			return seq, prev, errors.New("router receipt: unterminated line")
 		}
 		body := line[:len(line)-1]
 		if len(body) == 0 {
-			return errors.New("router receipt: empty line")
+			return seq, prev, errors.New("router receipt: empty line")
 		}
 		var e routerReceiptEntry
 		if err := json.Unmarshal(body, &e); err != nil {
-			return fmt.Errorf("router receipt: malformed line: %w", err)
+			return seq, prev, fmt.Errorf("router receipt: malformed line: %w", err)
 		}
 		if e.Hash == "" {
-			return errors.New("router receipt: line has no hash")
+			return seq, prev, errors.New("router receipt: line has no hash")
 		}
 		want, err := routerReceiptHash(prev, e.routerReceipt)
 		if err != nil {
-			return err
+			return seq, prev, err
 		}
 		if want != e.Hash {
-			return fmt.Errorf("router receipt: hash mismatch at seq %d", e.Seq)
+			return seq, prev, fmt.Errorf("router receipt: hash mismatch at seq %d", e.Seq)
 		}
 		if e.Seq != seq {
-			return fmt.Errorf("router receipt: sequence gap at %d", e.Seq)
+			return seq, prev, fmt.Errorf("router receipt: sequence gap at %d", e.Seq)
 		}
 		if e.Prev != prev {
-			return fmt.Errorf("router receipt: prev mismatch at seq %d", e.Seq)
+			return seq, prev, fmt.Errorf("router receipt: prev mismatch at seq %d", e.Seq)
 		}
 		prev, seq = e.Hash, seq+1
 		if rerr == io.EOF {
-			return nil
+			return seq, prev, nil
 		}
 	}
 }
