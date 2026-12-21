@@ -33,7 +33,6 @@ const (
 	routerReasonEnvelope      = "envelope_score"
 	routerReasonQuota         = "quota"
 	routerReasonConfirmation  = "confirmation"
-	routerReasonOverride      = "override"
 	routerReasonContent       = "content"
 	routerReasonDataPolicy    = "data_policy"
 	routerReasonContext       = "context"
@@ -999,10 +998,41 @@ func applyRequestOverride(p RouterPolicy, ov *requestOverride) (RouterPolicy, bo
 }
 
 // schemaHashForTool is the deterministic schema identity of one tool. It is
-// the digest the gate and the discovered candidate both compare against.
+// the digest the gate and the discovered candidate both compare against. When
+// the tool advertises an inputSchema, the digest covers that schema, so two
+// tools with the same name but different arguments cannot share an identity.
 func schemaHashForTool(name string) string {
+	if schema, ok := mcpToolInputSchema(name); ok {
+		return schemaHash(name, schema)
+	}
+	// shortcut: only the MCP server's built-in tools carry an inputSchema in
+	// this binary. A registry item or an external tool still hashes by name;
+	// upgrade when their schemas reach the candidate snapshot.
+	return schemaHash(name, nil)
+}
+
+// schemaHash digests the schema body when there is one, and the tool name
+// otherwise. Two tools that share a name but not arguments get different hashes.
+func schemaHash(name string, schema any) string {
+	if schema != nil {
+		if b, err := canonicalJSON(schema); err == nil {
+			sum := sha256.Sum256(append([]byte("tool-schema\x00"), b...))
+			return hex.EncodeToString(sum[:])
+		}
+	}
 	sum := sha256.Sum256([]byte("tool-schema\x00" + name))
 	return hex.EncodeToString(sum[:])
+}
+
+// mcpToolInputSchema returns the schema the server actually advertises for a
+// built-in tool. The definitions are the same values tools/list returns.
+func mcpToolInputSchema(name string) (any, bool) {
+	for _, def := range []map[string]any{toolStatusDef, toolAuditDef, toolDecideDef} {
+		if n, _ := def["name"].(string); n == name {
+			return def["inputSchema"], true
+		}
+	}
+	return nil, false
 }
 
 // routerV2GatePolicy is swappable in tests. The bridge uses the default policy,
@@ -1324,51 +1354,6 @@ func ValidateRouterOverride(o RouterOverride) error {
 		}
 	}
 	return nil
-}
-
-// ApplyRouterOverride narrows a policy. Each rule can only tighten, so a request
-// can never widen what the operator allowed.
-func ApplyRouterOverride(p RouterPolicy, o RouterOverride) (RouterPolicy, error) {
-	if err := ValidateRouterOverride(o); err != nil {
-		return p, err
-	}
-	if o.MinConfidence > p.MinConfidence {
-		p.MinConfidence = o.MinConfidence
-	}
-	if o.TopK > 0 && o.TopK < p.TopK {
-		p.TopK = o.TopK
-	}
-	if o.Fallback != "" {
-		p.FallbackCandidate = o.Fallback
-	}
-	return p, nil
-}
-
-// RestrictCandidates drops candidates an override excludes. Rejected ids are
-// reported like filter reasons so the caller can see why the pool shrank.
-func RestrictCandidates(set CandidateSet, o RouterOverride) (CandidateSet, []string) {
-	reasons := make([]string, 0)
-	if len(o.Allowed) == 0 && o.MaxCost == 0 {
-		return set, reasons
-	}
-	allow := make(map[string]bool, len(o.Allowed))
-	for _, id := range o.Allowed {
-		allow[id] = true
-	}
-	out := CandidateSet{SnapshotHash: set.SnapshotHash, Items: make([]Candidate, 0, len(set.Items))}
-	for _, c := range set.Items {
-		if len(allow) > 0 && !allow[c.ID] {
-			reasons = append(reasons, c.ID+":"+routerReasonOverride)
-			continue
-		}
-		if o.MaxCost > 0 && c.Cost > o.MaxCost {
-			reasons = append(reasons, c.ID+":"+routerReasonOverride)
-			continue
-		}
-		out.Items = append(out.Items, c)
-	}
-	sort.Strings(reasons)
-	return out, reasons
 }
 
 // SelectRollout reports whether V2 runs for this request. "shadow" runs V2 for

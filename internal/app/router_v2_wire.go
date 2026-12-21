@@ -110,22 +110,46 @@ func mcpPolicyForItem(item string) (*MCPPolicy, string, bool) {
 
 var routerV2Cache = NewRouterCache(256)
 
+// routeV2 is the rollout and shadow boundary. It decides whether V2 acts at
+// all, stamps the decision with the policy version and the request trace, and
+// in shadow mode records the decision without applying it.
 func routeV2(state string, e stateEnvelope, set CandidateSet, policy RouterPolicy, ask func(string, soQuestion) soDecision) (routeResult, bool) {
 	if len(set.Items) == 0 {
 		return routeResult{}, false
 	}
+	rolloutKey := state
+	if e.SessionID != "" {
+		rolloutKey = e.SessionID
+	}
+	if !SelectRollout(policy.Rollout, rolloutKey) {
+		return routeResult{}, false
+	}
+	shadow := policy.Rollout.Mode == "shadow"
+	traceID, spanID := newRouterTraceIDs(state, set)
+	stamp := func(dec RouterDecision, p RouterPolicy) RouterDecision {
+		dec.TraceID, dec.SpanID = traceID, spanID
+		dec.PolicyVersion = p.Version
+		dec.ExperimentID = p.Rollout.ExperimentID
+		return dec
+	}
 	policy, ok := applyRequestOverride(policy, e.Override)
 	if !ok {
-		dec := RouterDecision{
+		dec := stamp(RouterDecision{
 			Status: RouterNoDecision, Reason: "override_conflict",
 			SnapshotHash: set.SnapshotHash, ManifestHash: set.ManifestHash,
 			PolicyHash: policy.Hash(), Candidates: set.IDs(),
+		}, policy)
+		if shadow {
+			recordShadowDecision(dec)
+			return routeResult{}, false
 		}
 		r := passResult("router-v2-override-conflict", true)
 		r.Router = &dec
 		return r, true
 	}
-	signals := e.Signals.Codes()
+	if e.Override != nil && (e.Override.Tenant != "" || e.Override.Region != "") {
+		auditOverride(*e.Override)
+	}
 	useCache := policy.SessionAffinity == "" || policy.SessionAffinity == "none"
 	sessionKey := ""
 	if !useCache {
@@ -139,16 +163,55 @@ func routeV2(state string, e stateEnvelope, set CandidateSet, policy RouterPolic
 		policy.PromptVersion, RouterCacheGeneration())
 	if useCache {
 		if cached, ok := routerV2Cache.Get(cacheKey); ok {
+			dec := stamp(cached, policy)
+			if shadow {
+				dec = observeShadow(state, e, set, policy, dec, ask, stamp)
+				recordShadowDecision(dec)
+				return routeResult{}, false
+			}
 			r := passResult("router-v2-cache", true)
-			r.Router = &cached
-			if cached.IsSelected() {
+			r.Router = &dec
+			if dec.IsSelected() {
 				r = routeResult{Decision: decPin, Reason: "router-v2-selected", Covered: true,
-					Label: cached.Selected, Router: &cached}
-				r.Steer = "use " + cached.Selected
+					Label: dec.Selected, Router: &dec}
+				r.Steer = "use " + dec.Selected
 			}
 			return r, true
 		}
 	}
+	dec := routeV2Select(state, e, set, policy, ask)
+	dec = stamp(dec, policy)
+	dec.RawJEVHash = routerRawHash(dec)
+	if useCache {
+		routerV2Cache.Put(cacheKey, dec)
+	}
+	if shadow {
+		dec = observeShadow(state, e, set, policy, dec, ask, stamp)
+		recordShadowDecision(dec)
+		return routeResult{}, false
+	}
+	if dec.IsSelected() && sessionKey != "" {
+		routerSessions.Put(sessionKey, SessionEntry{
+			Selected:  dec.Selected,
+			LastStep:  e.Method,
+			ExpiresAt: routerSessionExpiry(policy, time.Now()),
+		})
+	}
+	if dec.IsSelected() {
+		r := routeResult{Decision: decPin, Reason: "router-v2-selected", Covered: true,
+			Label: dec.Selected, Router: &dec}
+		r.Steer = "use " + dec.Selected
+		return r, true
+	}
+	r := passResult("router-v2-"+dec.Reason, true)
+	r.Router = &dec
+	return r, true
+}
+
+// routeV2Select is the pure part of V2: filter, narrow, ask and select. It has
+// no cache, session or rollout side effects, so a shadow policy can reuse it.
+func routeV2Select(state string, e stateEnvelope, set CandidateSet, policy RouterPolicy, ask func(string, soQuestion) soDecision) RouterDecision {
+	signals := e.Signals.Codes()
 	manifestHash := set.ManifestHash
 	allowed, reasons := FilterCandidatesWithSignals(set, policy, e.Permissions, signals)
 	healthy, healthReasons := FilterHealthy(allowed)
@@ -173,10 +236,7 @@ func routeV2(state string, e stateEnvelope, set CandidateSet, policy RouterPolic
 				dec.Candidates[i] = c.ID
 			}
 		}
-		routerV2Cache.Put(cacheKey, dec)
-		r := passResult("router-v2-filtered", true)
-		r.Router = &dec
-		return r, true
+		return dec
 	}
 	set = NewCandidateSet("filtered", allowed)
 	set.ManifestHash = manifestHash
@@ -193,26 +253,79 @@ func routeV2(state string, e stateEnvelope, set CandidateSet, policy RouterPolic
 			SnapshotHash: set.SnapshotHash, ManifestHash: manifestHash,
 			PolicyHash: policy.Hash(), Candidates: set.IDs()}
 	}
-	dec.RawJEVHash = routerRawHash(dec)
-	if useCache {
-		routerV2Cache.Put(cacheKey, dec)
+	return dec
+}
+
+// observeShadow keeps the real decision and adds what the shadow policy would
+// have picked. A missing or broken shadow policy never changes the real one.
+func observeShadow(state string, e stateEnvelope, set CandidateSet, policy RouterPolicy, dec RouterDecision, ask func(string, soQuestion) soDecision, stamp func(RouterDecision, RouterPolicy) RouterDecision) RouterDecision {
+	dec.ShadowSelect = dec.Selected
+	if dec.ShadowSelect == "" {
+		dec.ShadowSelect = dec.JEVChoice
 	}
-	if dec.IsSelected() && sessionKey != "" {
-		routerSessions.Put(sessionKey, SessionEntry{
-			Selected:  dec.Selected,
-			LastStep:  e.Method,
-			ExpiresAt: routerSessionExpiry(policy, time.Now()),
-		})
+	if policy.Rollout.ShadowPolicyPath == "" {
+		return dec
 	}
-	if dec.IsSelected() {
-		r := routeResult{Decision: decPin, Reason: "router-v2-selected", Covered: true,
-			Label: dec.Selected, Router: &dec}
-		r.Steer = "use " + dec.Selected
-		return r, true
+	shadowPolicy, err := LoadRouterPolicy(policy.Rollout.ShadowPolicyPath)
+	if err != nil {
+		return dec
 	}
-	r := passResult("router-v2-"+dec.Reason, true)
-	r.Router = &dec
-	return r, true
+	sdec := stamp(routeV2Select(state, e, set, shadowPolicy, ask), shadowPolicy)
+	if sdec.Selected != "" {
+		dec.ShadowSelect = sdec.Selected
+	} else if sdec.JEVChoice != "" {
+		dec.ShadowSelect = sdec.JEVChoice
+	}
+	return dec
+}
+
+// recordShadowDecision writes the sidecar receipt and one audit row. It never
+// steers or pins: the caller returns to the live path after this.
+func recordShadowDecision(dec RouterDecision) {
+	if path := RouterReceiptPath(); path != "" {
+		if err := AppendRouterReceipt(path, dec); err != nil {
+			routerAudit("router-receipt", "status", "dropped", "reason", "append-failed")
+		}
+	}
+	kv := []string{"mode", "shadow"}
+	if s := string(dec.Status); s != "" {
+		kv = append(kv, "status", s)
+	}
+	if dec.Reason != "" {
+		kv = append(kv, "reason", dec.Reason)
+	}
+	if dec.Stage != "" {
+		kv = append(kv, "stage", dec.Stage)
+	}
+	if dec.Selected != "" {
+		kv = append(kv, "selected", dec.Selected)
+	}
+	if dec.ShadowSelect != "" {
+		kv = append(kv, "shadow", dec.ShadowSelect)
+	}
+	if dec.ExperimentID != "" {
+		kv = append(kv, "experiment", dec.ExperimentID)
+	}
+	if dec.TraceID != "" {
+		kv = append(kv, "trace_id", dec.TraceID, "span_id", dec.SpanID)
+	}
+	if dec.PolicyVersion > 0 {
+		kv = append(kv, "policy_version", strconv.Itoa(dec.PolicyVersion))
+	}
+	routerAudit("router_v2", kv...)
+}
+
+// auditOverride records which request override narrowed the policy, and never
+// the value that was rejected.
+func auditOverride(ov requestOverride) {
+	kv := []string{"reason", "applied"}
+	if ov.Tenant != "" {
+		kv = append(kv, "tenant", ov.Tenant)
+	}
+	if ov.Region != "" {
+		kv = append(kv, "region", ov.Region)
+	}
+	routerAudit("override", kv...)
 }
 
 // routerSOScore asks one choice question over the group. It is the only place

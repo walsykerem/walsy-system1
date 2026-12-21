@@ -996,6 +996,22 @@ func routerResponseSignal(resp []byte) RouterPostCheckSignal {
 	return sig
 }
 
+// --- trace ------------------------------------------------------------------
+
+var routerTraceSeq atomic.Uint64
+
+// newRouterTraceIDs gives one routing request a trace and span pair. The values
+// are digests of a counter, the state and the snapshot, so no prompt text or
+// candidate id is exposed and two requests never share a trace.
+func newRouterTraceIDs(state string, set CandidateSet) (string, string) {
+	seq := routerTraceSeq.Add(1)
+	seed := fmt.Sprintf("trace\x00%d\x00%d\x00%s\x00%s", time.Now().UnixNano(), seq, state, set.SnapshotHash)
+	sum := sha256.Sum256([]byte(seed))
+	trace := hex.EncodeToString(sum[:])[:32]
+	spanSum := sha256.Sum256([]byte("span\x00" + trace))
+	return trace, hex.EncodeToString(spanSum[:])[:16]
+}
+
 // --- replay -----------------------------------------------------------------
 
 // ReplayRouterDecision re-runs the staged selection from recorded scores.
