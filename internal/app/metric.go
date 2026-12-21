@@ -29,6 +29,7 @@ type metric struct {
 	Source                   string `json:"source,omitempty"` // "preflight" on advisory shadow records only
 	Hash                     string `json:"hash,omitempty"`   // coarse digest of the allowlisted record
 	Label                    string `json:"label,omitempty"`  // coarse decision/reason label
+	PolicyVersion            string `json:"policy_version,omitempty"`
 	LatencyMS                int64  `json:"latency_ms,omitempty"`
 	LatencyBucket            string `json:"latency_bucket,omitempty"`
 	Outcome                  string `json:"outcome,omitempty"`
@@ -86,6 +87,9 @@ func confBucket(c float64) string {
 // hash/label are derived from allowlisted fields only, so every record carries
 // them without changing the production call sites.
 func emitMetric(m metric) {
+	if m.PolicyVersion == "" {
+		m.PolicyVersion = policyVersion()
+	}
 	if m.Hash == "" {
 		if core, err := json.Marshal(m); err == nil {
 			sum := sha256.Sum256(core)

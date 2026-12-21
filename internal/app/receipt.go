@@ -58,6 +58,11 @@ type receipt struct {
 	ItemsSHA256   string `json:"items_sha256"`
 	ReceiptSHA256 string `json:"receipt_sha256"`
 	BuildSHA      string `json:"build_sha"`
+	// Added after the original shape: omitempty keeps every stored line and
+	// signature canonical, while new lines carry the policy and trace labels.
+	PolicyVersion string `json:"policy_version,omitempty"`
+	TraceID       string `json:"trace_id,omitempty"`
+	SpanID        string `json:"span_id,omitempty"`
 }
 
 // legacyReceipt is the pre-evidence wire shape. An older build wrote receipts
@@ -1311,12 +1316,109 @@ func receiptFieldsWithinBudget(r receipt) bool {
 	for _, s := range []string{r.Nonce, r.Prev, r.Event, r.Decision, r.Reason,
 		r.Method, r.Tool, r.Bucket, r.ResponseID, r.Source, r.GateKey, r.Item,
 		r.Phase, r.Choice, r.AdmitDeny, r.Outcome, r.FrameID, r.TS, r.Signature,
-		r.ItemsSHA256, r.ReceiptSHA256, r.BuildSHA} {
+		r.ItemsSHA256, r.ReceiptSHA256, r.BuildSHA,
+		r.PolicyVersion, r.TraceID, r.SpanID} {
 		if len(s) > maxReceiptFieldBytes {
 			return false
 		}
 	}
 	return true
+}
+
+// RouterReplayInput is one verified router receipt projected onto the inputs
+// ReplayRouterDecision consumes. The receipt records the winner and the
+// candidate ids, not the raw score vector, so the projection is explicit about
+// what it can and cannot recover.
+type RouterReplayInput struct {
+	Seq           int
+	Hash          string
+	Status        string
+	Selected      string
+	NextCandidate string
+	Reason        string
+	Candidates    []string
+	Stage         string
+	Outcome       string
+	PolicyHash    string
+	Fallback      string
+}
+
+// CandidateSet rebuilds the recorded candidate set. Receipts keep only ids, so
+// policy gates that need permissions, capabilities or a data policy must be
+// replayed against the live manifest instead of this synthetic set.
+func (in RouterReplayInput) CandidateSet() CandidateSet {
+	items := make([]Candidate, 0, len(in.Candidates))
+	for _, id := range in.Candidates {
+		if id == "" {
+			continue
+		}
+		items = append(items, Candidate{
+			ID: id, Kind: CandidateTool, Name: id,
+			Available: true, Risk: "low",
+		})
+	}
+	return NewCandidateSet("receipt:"+strconv.Itoa(in.Seq), items)
+}
+
+// Scores is winner-preserving, not score-faithful: the recorded winner gets
+// 1.0 and every other candidate 0.0. Replaying it proves the winner survives
+// the policy and stage narrowing; it cannot recover the original margins.
+func (in RouterReplayInput) Scores() map[string]float64 {
+	scores := make(map[string]float64, len(in.Candidates))
+	for _, id := range in.Candidates {
+		if id != "" {
+			scores[id] = 0
+		}
+	}
+	if in.Selected != "" {
+		scores[in.Selected] = 1
+	}
+	return scores
+}
+
+// Replay runs the recorded exchange through the V2 replay path.
+func (in RouterReplayInput) Replay(policy RouterPolicy) (RouterDecision, error) {
+	return ReplayRouterDecision(in.CandidateSet(), policy, in.Scores())
+}
+
+// LoadRouterReplayInputs verifies the router receipt chain at path and parses
+// it into replay inputs. A missing file is an empty replay, matching
+// VerifyRouterReceipts; a broken chain or malformed line is an error.
+func LoadRouterReplayInputs(path string) ([]RouterReplayInput, error) {
+	if err := VerifyRouterReceipts(path); err != nil {
+		return nil, err
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var out []RouterReplayInput
+	scanner := bufio.NewScanner(bytes.NewReader(body))
+	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+	for line := 1; scanner.Scan(); line++ {
+		raw := bytes.TrimSpace(scanner.Bytes())
+		if len(raw) == 0 {
+			continue
+		}
+		var entry routerReceiptEntry
+		if err := json.Unmarshal(raw, &entry); err != nil {
+			return nil, fmt.Errorf("router receipt line %d: %w", line, err)
+		}
+		out = append(out, RouterReplayInput{
+			Seq: entry.Seq, Hash: entry.Hash, Status: entry.Status,
+			Selected: entry.Selected, NextCandidate: entry.NextCandidate,
+			Reason: entry.Reason, Candidates: append([]string(nil), entry.Candidates...),
+			Stage: entry.Stage, Outcome: entry.Outcome,
+			PolicyHash: entry.PolicyHash, Fallback: entry.Fallback,
+		})
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // canonicalJSON returns the byte-stable encoding that chainHash commits to: a
