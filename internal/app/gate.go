@@ -515,6 +515,12 @@ func askSOQ(state string, q soQuestion) soDecision {
 		routerAudit("gate", "reason", "so-budget", "status", guardStatus())
 		return soDecision{Reason: "so-budget"}
 	}
+	if cap := soTokenCap(); cap > 0 && soTokensUsed() >= cap {
+		// The optional token cap is the same local guard as the retry budget:
+		// refuse before any POST, and only when the operator configured it.
+		routerAudit("gate", "reason", "so-budget", "status", guardStatus(), "bucket", "token-cap")
+		return soDecision{Reason: "so-budget"}
+	}
 	if !questionApplicable(q, state) {
 		routerAudit("gate", "reason", "no-applicable-question", "status", "skipped")
 		return soDecision{Reason: "no-applicable-question"}
@@ -557,6 +563,77 @@ func soAttemptRecord() int {
 		soAttemptN++
 	}
 	return soAttemptN
+}
+
+// soTokenCap is the optional SO token budget. Zero (the default) means no cap,
+// so only an operator who configured router_token_budget can be blocked.
+func soTokenCap() int64 {
+	return int64(routerIntConfig("token_budget", 0, 0, 1<<30))
+}
+
+// soTokenCeiling keeps a hostile usage value inside an exact float64 range
+// before converting it to int64.
+const soTokenCeiling = int64(1) << 62
+
+var (
+	soTokenMu sync.Mutex
+	soTokenN  int64
+)
+
+// soTokenRecord adds one response's prompt+completion tokens, saturating so a
+// long session cannot overflow the counter.
+func soTokenRecord(n int64) {
+	if n <= 0 {
+		return
+	}
+	soTokenMu.Lock()
+	defer soTokenMu.Unlock()
+	if soTokenN > math.MaxInt64-n {
+		soTokenN = math.MaxInt64
+	} else {
+		soTokenN += n
+	}
+}
+
+// soTokensUsed is the read-only view of the SO token counter for this process.
+func soTokensUsed() int64 {
+	soTokenMu.Lock()
+	defer soTokenMu.Unlock()
+	return soTokenN
+}
+
+// usageTokens sums prompt_tokens and completion_tokens wherever the usage
+// object nests them. Other counters (credits, total_tokens) are not tokens
+// spent twice.
+func usageTokens(usage map[string]any) int64 {
+	var total int64
+	var walk func(map[string]any)
+	walk = func(m map[string]any) {
+		for key, v := range m {
+			switch x := v.(type) {
+			case float64:
+				if key != "prompt_tokens" && key != "completion_tokens" {
+					continue
+				}
+				if x <= 0 || math.IsNaN(x) || math.IsInf(x, 0) {
+					continue
+				}
+				if x > float64(soTokenCeiling) {
+					x = float64(soTokenCeiling)
+				}
+				n := int64(x)
+				if total > math.MaxInt64-n {
+					total = math.MaxInt64
+				} else {
+					total += n
+				}
+			case map[string]any:
+				walk(x)
+			}
+		}
+	}
+	walk(usage)
+	return total
 }
 
 // soSem is the concurrency cap on live SO calls; a full semaphore fails open.
@@ -808,6 +885,7 @@ func soAskCandidateWith(cfg soConfig, ctx context.Context, cand soCandidate, sta
 	defer func() {
 		latency := time.Since(start)
 		soRecordEndpoint(cand.Base, latency, usable)
+		soTokenRecord(usageTokens(usage))
 		logCall("systemone", outcome, latency, len(body), respB, usage)
 	}()
 
