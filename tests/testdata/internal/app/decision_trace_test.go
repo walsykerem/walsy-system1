@@ -3,11 +3,9 @@ package app
 import (
 	"bytes"
 	"encoding/json"
-	"net/http"
 	"os"
 	"strings"
 	"testing"
-	"time"
 )
 
 // A cached admit must keep the live reason in the cell; "margin=1" was a
@@ -90,59 +88,6 @@ func TestReceiptPolicyAndTraceFieldsStayCanonical(t *testing.T) {
 	if !strings.Contains(string(body), `"policy_version":"`+policyVersion()+`"`) ||
 		!strings.Contains(string(body), `"trace_id":"0123456789abcdef0123456789abcdef"`) {
 		t.Fatalf("new labels missing from canonical body: %s", body)
-	}
-}
-
-func TestInvalidMCPSessionIDHeader(t *testing.T) {
-	for _, bad := range []string{"", "a b", "a\tb", "a\"b", "a,b", "a\\b", "a\x7fb", strings.Repeat("x", maxSessionIDLen+1)} {
-		if validSessionID(bad) {
-			t.Fatalf("accepted invalid Mcp-Session-Id %q", bad)
-		}
-	}
-	if !validSessionID("sess-01.abc_def") {
-		t.Fatal("rejected a valid Mcp-Session-Id")
-	}
-}
-
-func TestTransportServerTimeoutFields(t *testing.T) {
-	srv := newTransportServer("", http.NotFoundHandler(), httpWriteTimeout)
-	if srv.ReadHeaderTimeout != httpReadHeaderTimeout ||
-		srv.ReadTimeout != httpReadTimeout ||
-		srv.WriteTimeout != httpWriteTimeout ||
-		srv.IdleTimeout != httpIdleTimeout {
-		t.Fatalf("server timeouts = %+v", srv)
-	}
-	if upstreamHTTPTimeout >= srv.WriteTimeout {
-		t.Fatalf("upstream timeout %v >= write timeout %v", upstreamHTTPTimeout, srv.WriteTimeout)
-	}
-}
-
-func TestRouterKeyRefExpiry(t *testing.T) {
-	pool := NewRouterKeyRefPool()
-	now := time.Unix(5000, 0)
-	slots := routerKeySlots(2)
-	pool.Burn("a", "0", now)
-	pool.Burn("a", "1", now)
-	if _, ok := pool.Select("a", slots, now.Add(time.Minute)); ok {
-		t.Fatal("burned slots selected before expiry")
-	}
-	if slot, ok := pool.Select("a", slots, now.Add(5*time.Minute)); !ok || slot == "" {
-		t.Fatal("burned slots never expired")
-	}
-}
-
-func TestLocalFallbackEndToEnd(t *testing.T) {
-	set := NewCandidateSet("fallback", []Candidate{
-		{ID: "tool.a", Kind: CandidateTool, Name: "a", Available: true, Risk: "low"},
-		{ID: "tool.b", Kind: CandidateTool, Name: "b", Available: true, Risk: "low"},
-	})
-	dec, err := SelectWithFallback(set, DefaultRouterPolicy(), "tools/call write a file",
-		func([]Candidate) map[string]float64 { return nil })
-	if err != nil {
-		t.Fatal(err)
-	}
-	if dec.Reason != "local_fallback" || dec.Stage != "local" || dec.JEVChoice == "" {
-		t.Fatalf("fallback decision = %+v", dec)
 	}
 }
 

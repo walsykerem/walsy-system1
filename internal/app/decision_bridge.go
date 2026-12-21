@@ -1746,7 +1746,10 @@ func scrubStrings(v any) any {
 // relay stays byte-for-byte; every mirrored, audited or replayed copy goes
 // through this one projection so a secret cannot leak through a path that
 // forgot cleanUser. Undecodable input projects to an empty object, never to the
-// original bytes.
+// original bytes. The functional relay in transport_http.go and
+// transport_stdio.go is deliberately not routed through here: masking request
+// bytes would rewrite credentials the upstream must receive, so the transport
+// lane owns whether an observation-only copy is sufficient at that boundary.
 func maskedRelayFrame(frame []byte) []byte {
 	var obj any
 	if json.Unmarshal(frame, &obj) != nil {
