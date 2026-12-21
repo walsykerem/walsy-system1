@@ -369,19 +369,29 @@ const maxRequestBytes = 1 << 16
 // decodeRequest accepts only a single JSON value with the expected content
 // type. A trailing value is rejected so a request cannot hide a second body.
 func decodeRequest(w http.ResponseWriter, r *http.Request, v any) bool {
+	raw, ok := decodeRequestRaw(w, r)
+	if !ok {
+		return false
+	}
+	return json.Unmarshal(raw, v) == nil
+}
+
+// decodeRequestRaw applies the same media type, size and strict-object checks,
+// and returns the body so a caller can scan it before unmarshalling.
+func decodeRequestRaw(w http.ResponseWriter, r *http.Request) (json.RawMessage, bool) {
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || !strings.EqualFold(mediaType, "application/json") {
-		return false
+		return nil, false
 	}
 	dec := json.NewDecoder(boundTransportBody(w, r, maxRequestBytes))
 	var raw json.RawMessage
 	if dec.Decode(&raw) != nil || dec.Decode(&struct{}{}) != io.EOF {
-		return false
+		return nil, false
 	}
 	if _, err := strictObject(raw, maxRequestBytes, nil); err != nil {
-		return false
+		return nil, false
 	}
-	return json.Unmarshal(raw, v) == nil
+	return raw, true
 }
 
 // stateMu serializes dashboard writes. Every mutating POST is a
@@ -433,12 +443,13 @@ func keyTestResult(status int) string {
 // /api/release writes no state either and makes an outbound SO call, so the
 // write lock must not be held across it.
 var unlockedPost = map[string]bool{
-	"/api/keytest":       true,
-	"/api/combo/run":     true,
-	"/ui/combo/run":      true,
-	"/ui/build":          true,
-	"/ui/providers/keys": true,
-	"/api/release":       true,
+	"/api/keytest":              true,
+	"/api/combo/run":            true,
+	"/ui/combo/run":             true,
+	"/ui/build":                 true,
+	"/ui/providers/keys":        true,
+	"/api/release":              true,
+	"/api/router/v2/route-test": true,
 }
 
 // unlockedGet lists the only routes readable from another origin; every other
@@ -1011,6 +1022,8 @@ func NewDashboardHandler() http.Handler {
 				return
 			}
 			handleRouterReceiptsVerify(w)
+		case "/api/router/v2/route-test":
+			handleRouterRouteTest(w, r)
 		case "/api/keytest":
 			if r.Method != http.MethodPost || !sameOrigin(r) {
 				writeAPIError(w, "method or origin not allowed")
@@ -1477,6 +1490,56 @@ func handleRouterReceiptsVerify(w http.ResponseWriter) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "verified": true, "receipts": count, "head": head})
+}
+
+// handleRouterRouteTest replays staged selection. It persists no policy, score
+// or request text, and makes an SO call only when the caller asks for one.
+func handleRouterRouteTest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost || !sameOrigin(r) {
+		writeAPIError(w, "forbidden")
+		return
+	}
+	raw, ok := decodeRequestRaw(w, r)
+	if !ok {
+		writeAPIError(w, "invalid request")
+		return
+	}
+	if guardrailSecretHit(string(raw)) {
+		writeAPIError(w, "secret in request")
+		return
+	}
+	var req routerCLIInput
+	if json.Unmarshal(raw, &req) != nil {
+		writeAPIError(w, "invalid request")
+		return
+	}
+	policy := DefaultRouterPolicy()
+	if req.Policy != nil {
+		if err := ValidateRouterPolicy(*req.Policy); err != nil {
+			writeAPIError(w, err.Error())
+			return
+		}
+		policy = *req.Policy
+	}
+	set := NewCandidateSet("route-test", req.Candidates)
+	if len(set.Items) == 0 {
+		writeAPIError(w, "no candidates")
+		return
+	}
+	var (
+		dec RouterDecision
+		err error
+	)
+	if req.CallSO {
+		dec, err = TwoStageSelect(set, policy, routerSOScore(req.State, "", askSOQ))
+	} else {
+		dec, err = ReplayRouterDecision(set, policy, req.Scores)
+	}
+	if err != nil {
+		writeAPIError(w, "route test failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, dec)
 }
 
 // writeNotFound answers a browser with the styled page and anything else with

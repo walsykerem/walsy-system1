@@ -169,6 +169,24 @@ func ValidateRouterPolicy(p RouterPolicy) error {
 	default:
 		return fmt.Errorf("policy load_balance must be none, weighted or least_busy")
 	}
+	switch p.SessionAffinity {
+	case "", "none", "sticky", "ttl":
+	default:
+		return fmt.Errorf("policy session_affinity must be none, sticky or ttl")
+	}
+	if p.SessionTTLSeconds < 0 {
+		return fmt.Errorf("policy session_ttl_seconds must not be negative")
+	}
+	switch p.PostCheck {
+	case "", "none", "score", "tool_verify":
+	default:
+		return fmt.Errorf("policy post_check must be none, score or tool_verify")
+	}
+	switch p.EscalateTier {
+	case "", "cheap", "strong", "fallback":
+	default:
+		return fmt.Errorf("policy escalate_tier must be cheap, strong or fallback")
+	}
 	c := p.Complexity
 	if c.SimpleMaxWords < 0 || c.ComplexMinWords < 0 || c.SimpleMaxCandidates < 0 {
 		return fmt.Errorf("policy complexity thresholds must not be negative")

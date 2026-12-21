@@ -1451,3 +1451,24 @@ func TestMCPPolicyRefusesEnforcingBridge(t *testing.T) {
 		t.Fatalf("gate = %s blocked=%v, want mcp_policy refusal", out, blocked)
 	}
 }
+
+func TestBrgPostCheckRecordsOutcomeOnce(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	captureMetricOut(t, io.Discard)
+	old := routerOutcomes
+	routerOutcomes = NewOutcomeTable(8)
+	defer func() { routerOutcomes = old }()
+
+	d := &decisionBridge{}
+	d.rememberPending(rpcIDKey(json.RawMessage(`7`)), RouterDecision{Status: RouterSelected, Selected: "tool.a"}, stateEnvelope{})
+	resp := []byte(`{"jsonrpc":"2.0","id":7,"result":{"isError":true,"content":[{"type":"text","text":"boom"}]}}`)
+	d.routerPostCheck(resp, 0)
+	if routerOutcomes.Len() != 1 {
+		t.Fatalf("outcomes = %d, want 1", routerOutcomes.Len())
+	}
+	// The pending entry is consumed: a duplicate response cannot double-count.
+	d.routerPostCheck(resp, 0)
+	if routerOutcomes.Len() != 1 {
+		t.Fatalf("outcomes = %d after duplicate, want 1", routerOutcomes.Len())
+	}
+}

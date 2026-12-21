@@ -218,21 +218,27 @@ func (s CandidateSet) ByID(id string) (Candidate, bool) {
 
 // RouterDecision is the typed V2 output. It can ride beside V1 routeResult.
 type RouterDecision struct {
-	Status       CandidateStatus `json:"status"`
-	Selected     string          `json:"selected,omitempty"`
-	Reason       string          `json:"reason,omitempty"`
-	JEVChoice    string          `json:"jev_choice,omitempty"`
-	Confidence   float64         `json:"confidence,omitempty"`
-	Candidates   []string        `json:"candidates,omitempty"`
-	Fallback     string          `json:"fallback,omitempty"`
-	SnapshotHash string          `json:"snapshot_hash,omitempty"`
-	ManifestHash string          `json:"manifest_hash,omitempty"`
-	PolicyHash   string          `json:"policy_hash,omitempty"`
-	RawJEVHash   string          `json:"raw_jev_sha256,omitempty"`
-	Stage        string          `json:"stage,omitempty"`
-	PlanID       string          `json:"plan_id,omitempty"`
-	ExperimentID string          `json:"experiment_id,omitempty"`
-	ShadowSelect string          `json:"shadow_selected,omitempty"`
+	Status        CandidateStatus `json:"status"`
+	Selected      string          `json:"selected,omitempty"`
+	Reason        string          `json:"reason,omitempty"`
+	JEVChoice     string          `json:"jev_choice,omitempty"`
+	Confidence    float64         `json:"confidence,omitempty"`
+	Candidates    []string        `json:"candidates,omitempty"`
+	Fallback      string          `json:"fallback,omitempty"`
+	SnapshotHash  string          `json:"snapshot_hash,omitempty"`
+	ManifestHash  string          `json:"manifest_hash,omitempty"`
+	PolicyHash    string          `json:"policy_hash,omitempty"`
+	RawJEVHash    string          `json:"raw_jev_sha256,omitempty"`
+	Stage         string          `json:"stage,omitempty"`
+	PlanID        string          `json:"plan_id,omitempty"`
+	ExperimentID  string          `json:"experiment_id,omitempty"`
+	ShadowSelect  string          `json:"shadow_selected,omitempty"`
+	Outcome       string          `json:"outcome,omitempty"`
+	LatencyMS     int64           `json:"latency_ms,omitempty"`
+	Cost          int             `json:"cost,omitempty"`
+	Feedback      string          `json:"feedback,omitempty"`
+	Escalated     bool            `json:"escalated,omitempty"`
+	NextCandidate string          `json:"next_candidate,omitempty"`
 }
 
 func (d RouterDecision) IsSelected() bool { return d.Status == RouterSelected }
@@ -315,6 +321,14 @@ type RouterPolicy struct {
 	RequiredDataPolicy         *DataPolicy           `json:"required_data_policy,omitempty"`
 	ProviderAllowlist          []string              `json:"provider_allowlist,omitempty"`
 	MCPServers                 map[string]MCPPolicy  `json:"mcp_servers,omitempty"`
+	AdaptiveOutcomes           bool                  `json:"adaptive_outcomes,omitempty"`
+	SessionAffinity            string                `json:"session_affinity,omitempty"`
+	SessionTTLSeconds          int                   `json:"session_ttl_seconds,omitempty"`
+	PostCheck                  string                `json:"post_check,omitempty"`
+	EscalateTier               string                `json:"escalate_tier,omitempty"`
+	// Sticky is injected per request from the session store; it is never
+	// serialized or hashed, so affinity cannot change the policy identity.
+	Sticky string `json:"-"`
 }
 
 // PlanMode is the execution shape of one router plan.
@@ -341,22 +355,28 @@ type RouterPlan struct {
 
 // routerReceipt is the V2 sidecar line. It never carries prompts or keys.
 type routerReceipt struct {
-	Seq          int      `json:"seq"`
-	Prev         string   `json:"prev"`
-	Status       string   `json:"status"`
-	Selected     string   `json:"selected,omitempty"`
-	Reason       string   `json:"reason,omitempty"`
-	JEVChoice    string   `json:"jev_choice,omitempty"`
-	Fallback     string   `json:"fallback,omitempty"`
-	SnapshotHash string   `json:"candidate_snapshot_hash,omitempty"`
-	ManifestHash string   `json:"manifest_hash,omitempty"`
-	PolicyHash   string   `json:"policy_hash,omitempty"`
-	RawJEVHash   string   `json:"raw_jev_sha256,omitempty"`
-	Candidates   []string `json:"candidates,omitempty"`
-	Stage        string   `json:"stage,omitempty"`
-	PlanID       string   `json:"plan_id,omitempty"`
-	ExperimentID string   `json:"experiment_id,omitempty"`
-	ShadowSelect string   `json:"shadow_selected,omitempty"`
+	Seq           int      `json:"seq"`
+	Prev          string   `json:"prev"`
+	Status        string   `json:"status"`
+	Selected      string   `json:"selected,omitempty"`
+	Reason        string   `json:"reason,omitempty"`
+	JEVChoice     string   `json:"jev_choice,omitempty"`
+	Fallback      string   `json:"fallback,omitempty"`
+	SnapshotHash  string   `json:"candidate_snapshot_hash,omitempty"`
+	ManifestHash  string   `json:"manifest_hash,omitempty"`
+	PolicyHash    string   `json:"policy_hash,omitempty"`
+	RawJEVHash    string   `json:"raw_jev_sha256,omitempty"`
+	Candidates    []string `json:"candidates,omitempty"`
+	Stage         string   `json:"stage,omitempty"`
+	PlanID        string   `json:"plan_id,omitempty"`
+	ExperimentID  string   `json:"experiment_id,omitempty"`
+	ShadowSelect  string   `json:"shadow_selected,omitempty"`
+	Outcome       string   `json:"outcome,omitempty"`
+	LatencyMS     int64    `json:"latency_ms,omitempty"`
+	Cost          int      `json:"cost,omitempty"`
+	Feedback      string   `json:"feedback,omitempty"`
+	Escalated     bool     `json:"escalated,omitempty"`
+	NextCandidate string   `json:"next_candidate,omitempty"`
 }
 
 // RawJEVRecord is the opt-in, short-retention raw decision trace. It is never

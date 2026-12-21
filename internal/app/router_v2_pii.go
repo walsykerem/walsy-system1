@@ -70,6 +70,9 @@ func redactRouterDecision(d RouterDecision) RouterDecision {
 	d.Fallback = minimizePII(d.Fallback)
 	d.Stage = minimizePII(d.Stage)
 	d.PlanID = minimizePII(d.PlanID)
+	d.Outcome = minimizePII(d.Outcome)
+	d.Feedback = minimizePII(d.Feedback)
+	d.NextCandidate = minimizePII(d.NextCandidate)
 	if len(d.Candidates) > 0 {
 		out := make([]string, len(d.Candidates))
 		for i, c := range d.Candidates {

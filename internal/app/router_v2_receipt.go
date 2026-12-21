@@ -3,6 +3,7 @@ package app
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 )
 
@@ -151,20 +153,26 @@ func AppendRouterReceipt(path string, d RouterDecision) error {
 		seq, prev = tail.Seq+1, tail.Hash
 	}
 	rec := routerReceipt{
-		Seq:          seq,
-		Prev:         prev,
-		Status:       string(d.Status),
-		Selected:     d.Selected,
-		Reason:       d.Reason,
-		JEVChoice:    d.JEVChoice,
-		Fallback:     d.Fallback,
-		SnapshotHash: d.SnapshotHash,
-		ManifestHash: d.ManifestHash,
-		PolicyHash:   d.PolicyHash,
-		RawJEVHash:   d.RawJEVHash,
-		Candidates:   d.Candidates,
-		Stage:        d.Stage,
-		PlanID:       d.PlanID,
+		Seq:           seq,
+		Prev:          prev,
+		Status:        string(d.Status),
+		Selected:      d.Selected,
+		Reason:        d.Reason,
+		JEVChoice:     d.JEVChoice,
+		Fallback:      d.Fallback,
+		SnapshotHash:  d.SnapshotHash,
+		ManifestHash:  d.ManifestHash,
+		PolicyHash:    d.PolicyHash,
+		RawJEVHash:    d.RawJEVHash,
+		Candidates:    d.Candidates,
+		Stage:         d.Stage,
+		PlanID:        d.PlanID,
+		Outcome:       d.Outcome,
+		LatencyMS:     d.LatencyMS,
+		Cost:          d.Cost,
+		Feedback:      d.Feedback,
+		Escalated:     d.Escalated,
+		NextCandidate: d.NextCandidate,
 	}
 	hash, err := routerReceiptHash(prev, rec)
 	if err != nil {
@@ -183,6 +191,37 @@ func AppendRouterReceipt(path string, d RouterDecision) error {
 func VerifyRouterReceipts(path string) error {
 	_, _, err := verifyRouterReceipts(path)
 	return err
+}
+
+var routerReceiptVerifyEvery = 5 * time.Minute
+
+// routerReceiptHealthCheck reports a broken chain without ever failing the
+// transport: a receipt is evidence, not a startup dependency.
+func routerReceiptHealthCheck() {
+	path := RouterReceiptPath()
+	if path == "" {
+		return
+	}
+	if _, _, err := verifyRouterReceipts(path); err != nil {
+		routerAudit("receipt", "status", "verify-failed", "reason", "chain")
+		fmt.Fprintln(os.Stderr, "router receipt: chain verify failed:", err)
+	}
+}
+
+// routerReceiptHealthLoop verifies at startup and then periodically until ctx
+// ends, so a chain broken by disk damage is noticed while the daemon runs.
+func routerReceiptHealthLoop(ctx context.Context) {
+	routerReceiptHealthCheck()
+	t := time.NewTicker(routerReceiptVerifyEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			routerReceiptHealthCheck()
+		}
+	}
 }
 
 // verifyRouterReceipts is the one verifier. It also returns how many lines

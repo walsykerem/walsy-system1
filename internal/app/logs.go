@@ -51,32 +51,37 @@ type LogTotals struct {
 // auditRow is one redacted line of the shared relay audit JSONL. Only
 // allowlisted metadata fields are decoded; keys and payloads never reach here.
 type auditRow struct {
-	TS         string `json:"ts"`
-	Event      string `json:"event"`
-	Method     string `json:"method"`
-	Mode       string `json:"mode"`
-	Status     string `json:"status"`
-	Count      string `json:"count"`
-	Phase      string `json:"phase"`
-	Tool       string `json:"tool"`
-	Reason     string `json:"reason,omitempty"`
-	Decision   string `json:"decision,omitempty"`
-	Bucket     string `json:"bucket,omitempty"`
-	Allow      string `json:"allow,omitempty"`
-	Source     string `json:"source,omitempty"`
-	Label      string `json:"label,omitempty"`
-	Latency    string `json:"latency_ms,omitempty"`
-	Credits    string `json:"credits,omitempty"`
-	Provider   string `json:"provider,omitempty"`
-	Outcome    string `json:"outcome,omitempty"`
-	Budget     string `json:"budget,omitempty"`
-	ID         string `json:"id,omitempty"`
-	Nonce      string `json:"nonce,omitempty"`
-	Prev       string `json:"prev,omitempty"`
-	Head       string `json:"head,omitempty"`
-	ResponseID string `json:"response_id,omitempty"`
-	Approver   string `json:"approver,omitempty"`
-	Hash       string `json:"hash,omitempty"`
+	TS                       string `json:"ts"`
+	Event                    string `json:"event"`
+	Method                   string `json:"method"`
+	Mode                     string `json:"mode"`
+	Status                   string `json:"status"`
+	Count                    string `json:"count"`
+	Phase                    string `json:"phase"`
+	Tool                     string `json:"tool"`
+	Reason                   string `json:"reason,omitempty"`
+	Decision                 string `json:"decision,omitempty"`
+	Bucket                   string `json:"bucket,omitempty"`
+	Allow                    string `json:"allow,omitempty"`
+	Source                   string `json:"source,omitempty"`
+	Label                    string `json:"label,omitempty"`
+	Latency                  string `json:"latency_ms,omitempty"`
+	Credits                  string `json:"credits,omitempty"`
+	Provider                 string `json:"provider,omitempty"`
+	Outcome                  string `json:"outcome,omitempty"`
+	Budget                   string `json:"budget,omitempty"`
+	ID                       string `json:"id,omitempty"`
+	Nonce                    string `json:"nonce,omitempty"`
+	Prev                     string `json:"prev,omitempty"`
+	Head                     string `json:"head,omitempty"`
+	ResponseID               string `json:"response_id,omitempty"`
+	Approver                 string `json:"approver,omitempty"`
+	Hash                     string `json:"hash,omitempty"`
+	RouterV2Status           string `json:"router_v2_status,omitempty"`
+	RouterV2Selected         string `json:"router_v2_selected,omitempty"`
+	RouterV2Reason           string `json:"router_v2_reason,omitempty"`
+	RouterV2Stage            string `json:"router_v2_stage,omitempty"`
+	RouterV2PolicyHashPrefix string `json:"router_v2_policy_hash_prefix,omitempty"`
 }
 
 var auditAllowedFields = map[string]bool{
@@ -86,6 +91,8 @@ var auditAllowedFields = map[string]bool{
 	"latency_ms": true, "credits": true, "provider": true, "outcome": true,
 	"budget": true, "id": true, "nonce": true, "prev": true, "head": true,
 	"response_id": true, "approver": true, "hash": true,
+	"router_v2_status": true, "router_v2_selected": true, "router_v2_reason": true,
+	"router_v2_stage": true, "router_v2_policy_hash_prefix": true,
 }
 
 func auditSafeFields(line []byte) (map[string]string, bool) {

@@ -126,18 +126,28 @@ func routeV2(state string, e stateEnvelope, set CandidateSet, policy RouterPolic
 		return r, true
 	}
 	signals := e.Signals.Codes()
+	useCache := policy.SessionAffinity == "" || policy.SessionAffinity == "none"
+	sessionKey := ""
+	if !useCache {
+		sessionKey = routerSessionKey(e, state)
+		if entry, ok := routerSessions.Get(sessionKey); ok {
+			policy.Sticky = entry.Selected
+		}
+	}
 	routerV2Cache.SetTTL(time.Duration(policy.CacheTTLSeconds) * time.Second)
 	cacheKey := RouterCacheKeyVersioned(state, set, policy, policy.ModelCatalogVersion,
 		policy.PromptVersion, RouterCacheGeneration())
-	if cached, ok := routerV2Cache.Get(cacheKey); ok {
-		r := passResult("router-v2-cache", true)
-		r.Router = &cached
-		if cached.IsSelected() {
-			r = routeResult{Decision: decPin, Reason: "router-v2-selected", Covered: true,
-				Label: cached.Selected, Router: &cached}
-			r.Steer = "use " + cached.Selected
+	if useCache {
+		if cached, ok := routerV2Cache.Get(cacheKey); ok {
+			r := passResult("router-v2-cache", true)
+			r.Router = &cached
+			if cached.IsSelected() {
+				r = routeResult{Decision: decPin, Reason: "router-v2-selected", Covered: true,
+					Label: cached.Selected, Router: &cached}
+				r.Steer = "use " + cached.Selected
+			}
+			return r, true
 		}
-		return r, true
 	}
 	manifestHash := set.ManifestHash
 	allowed, reasons := FilterCandidatesWithSignals(set, policy, e.Permissions, signals)
@@ -176,7 +186,39 @@ func routeV2(state string, e stateEnvelope, set CandidateSet, policy RouterPolic
 		set.ManifestHash = manifestHash
 	}
 	hint := routerSignalHint(e.Signals, policy.SessionSignalWindowSeconds)
-	score := func(group []Candidate) map[string]float64 {
+	score := routerSOScore(state, hint, ask)
+	dec, err := SelectWithFallback(set, policy, state, score)
+	if err != nil {
+		dec = RouterDecision{Status: RouterNoDecision, Reason: "router_error",
+			SnapshotHash: set.SnapshotHash, ManifestHash: manifestHash,
+			PolicyHash: policy.Hash(), Candidates: set.IDs()}
+	}
+	dec.RawJEVHash = routerRawHash(dec)
+	if useCache {
+		routerV2Cache.Put(cacheKey, dec)
+	}
+	if dec.IsSelected() && sessionKey != "" {
+		routerSessions.Put(sessionKey, SessionEntry{
+			Selected:  dec.Selected,
+			LastStep:  e.Method,
+			ExpiresAt: routerSessionExpiry(policy, time.Now()),
+		})
+	}
+	if dec.IsSelected() {
+		r := routeResult{Decision: decPin, Reason: "router-v2-selected", Covered: true,
+			Label: dec.Selected, Router: &dec}
+		r.Steer = "use " + dec.Selected
+		return r, true
+	}
+	r := passResult("router-v2-"+dec.Reason, true)
+	r.Router = &dec
+	return r, true
+}
+
+// routerSOScore asks one choice question over the group. It is the only place
+// candidate labels and the signal hint reach System One.
+func routerSOScore(state, hint string, ask func(string, soQuestion) soDecision) func([]Candidate) map[string]float64 {
+	return func(group []Candidate) map[string]float64 {
 		criteria := make(map[string]string, len(group))
 		for _, c := range group {
 			criteria[c.ID] = c.Kind.String() + " " + c.Name + hint
@@ -197,23 +239,6 @@ func routeV2(state string, e stateEnvelope, set CandidateSet, policy RouterPolic
 		}
 		return map[string]float64{d.Choice: d.Conf}
 	}
-	dec, err := SelectWithFallback(set, policy, state, score)
-	if err != nil {
-		dec = RouterDecision{Status: RouterNoDecision, Reason: "router_error",
-			SnapshotHash: set.SnapshotHash, ManifestHash: manifestHash,
-			PolicyHash: policy.Hash(), Candidates: set.IDs()}
-	}
-	dec.RawJEVHash = routerRawHash(dec)
-	routerV2Cache.Put(cacheKey, dec)
-	if dec.IsSelected() {
-		r := routeResult{Decision: decPin, Reason: "router-v2-selected", Covered: true,
-			Label: dec.Selected, Router: &dec}
-		r.Steer = "use " + dec.Selected
-		return r, true
-	}
-	r := passResult("router-v2-"+dec.Reason, true)
-	r.Router = &dec
-	return r, true
 }
 
 // routerSignalHint is the only place request signals reach the decision engine:

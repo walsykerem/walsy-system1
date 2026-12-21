@@ -899,3 +899,27 @@ func TestDashboardListenerLoopbackOnly(t *testing.T) {
 		})
 	}
 }
+
+func TestRouterRouteTestEndpoint(t *testing.T) {
+	s, _ := dashboardTestServer(t)
+	payload := map[string]any{
+		"candidates": []Candidate{
+			{ID: "tool.a", Kind: CandidateTool, Name: "A", Available: true, Verified: true, Risk: "low"},
+			{ID: "tool.b", Kind: CandidateTool, Name: "B", Available: true, Verified: true, Risk: "low"},
+		},
+		"scores": map[string]float64{"tool.a": 0.9, "tool.b": 0.1},
+	}
+	var dec RouterDecision
+	if code := postJSONTest(t, s.URL+"/api/router/v2/route-test", payload, &dec); code != http.StatusOK {
+		t.Fatalf("route-test status = %d", code)
+	}
+	if dec.Selected != "tool.a" {
+		t.Fatalf("route-test selected = %q, want tool.a", dec.Selected)
+	}
+
+	payload["state"] = "note AKIAIOSFODNN7EXAMPLE"
+	var errBody map[string]any
+	if code := postJSONTest(t, s.URL+"/api/router/v2/route-test", payload, &errBody); code != http.StatusBadRequest {
+		t.Fatalf("secret-bearing route-test status = %d, want 400", code)
+	}
+}

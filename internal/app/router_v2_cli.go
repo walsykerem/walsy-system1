@@ -17,6 +17,9 @@ type routerCLIInput struct {
 	ActorPermissions []string           `json:"actor_permissions"`
 	Signals          *ContentSignals    `json:"signals,omitempty"`
 	Scores           map[string]float64 `json:"scores"`
+	State            string             `json:"state,omitempty"`
+	// CallSO is read only by the dashboard route-test endpoint.
+	CallSO bool `json:"call_so,omitempty"`
 }
 
 // RunRouterCLI is the offline router entry point. It only emits a typed
@@ -28,6 +31,7 @@ func RunRouterCLI(args []string, in io.Reader, out, errOut io.Writer) int {
 	policyPath := fs.String("policy", "", "router policy JSON")
 	inputPath := fs.String("input", "", "decision input JSON, '-' for stdin")
 	check := fs.Bool("check", false, "validate manifest and policy")
+	replay := fs.Bool("replay", false, "re-run staged selection from recorded scores")
 	if err := fs.Parse(args); err != nil {
 		return 1
 	}
@@ -56,6 +60,14 @@ func RunRouterCLI(args []string, in io.Reader, out, errOut io.Writer) int {
 		}
 	}
 	allowed, _ := FilterCandidatesWithSignals(set, policy, input.ActorPermissions, input.Signals.Codes())
+	if *replay {
+		decision, err := ReplayRouterDecision(NewCandidateSet("cli-replay", allowed), policy, input.Scores)
+		if err != nil {
+			fmt.Fprintf(errOut, "walsy-router: %v\n", err)
+			return 1
+		}
+		return writeRouterCLIDecision(decision, out, errOut)
+	}
 	scored := make([]Candidate, 0, len(allowed))
 	for _, c := range allowed {
 		if _, ok := input.Scores[c.ID]; ok {
@@ -81,6 +93,12 @@ func RunRouterCLI(args []string, in io.Reader, out, errOut io.Writer) int {
 		decision.Reason = "confirmation_required"
 		decision.Candidates = candidateIDs(confirm)
 	}
+	return writeRouterCLIDecision(decision, out, errOut)
+}
+
+// writeRouterCLIDecision is the shared exit path: 0 for a selection, 2 when the
+// router abstained or needs confirmation.
+func writeRouterCLIDecision(decision RouterDecision, out, errOut io.Writer) int {
 	enc := json.NewEncoder(out)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(decision); err != nil {

@@ -76,6 +76,9 @@ type stateEnvelope struct {
 	Signals *ContentSignals `json:"signals,omitempty"`
 	// Override can only narrow tenant and region for V2 data policy.
 	Override *requestOverride `json:"override,omitempty"`
+	// SessionID is an already-hashed session key. The raw id never enters the
+	// envelope, and V2 hashes this value again before using it as a store key.
+	SessionID string `json:"session_id,omitempty"`
 }
 
 // requestOverride is the narrow-only request constraint. Unknown fields are
@@ -287,7 +290,7 @@ func buildState(userRequest string) string {
 		"state", "request", "item", "need_label", "needLabel", "no_scratch", "noScratch",
 		"safe", "reversible", "opt_in", "enable", "capability", "capabilities",
 		"experimental", "phase", "authority", "decision_authority", "calibrated", "method",
-		"untrusted_text", "tool_output", "user_system_prompt", "user_system_prompts", "override",
+		"untrusted_text", "tool_output", "user_system_prompt", "user_system_prompts", "override", "session_id",
 	} {
 		delete(clean, k)
 	}
@@ -320,6 +323,9 @@ func buildState(userRequest string) string {
 	}
 	e.Signals = deriveContentSignals(e.State + "\n" + e.Request)
 	e.Override = requestOverrideField(obj["override"])
+	if sid := stringField(obj, "session_id"); sid != "" {
+		e.SessionID = sha256Hex([]byte(sid))
+	}
 	b, _ := json.Marshal(e)
 	return string(b)
 }
@@ -534,17 +540,26 @@ func ledgerValueEmpty(raw json.RawMessage) bool {
 // A non-admit answer always carries the one concrete next step, so a
 // below-0.8 verdict steers instead of sending the caller back to rediscover it.
 func route(state string, p *pin) routeResult {
-	r := routeInner(state, p)
+	return routeWithSession(state, p, "")
+}
+
+// routeWithSession carries a pre-hashed transport session id so V2 affinity
+// can see it without putting it into the SO state string.
+func routeWithSession(state string, p *pin, sessionKey string) routeResult {
+	r := routeInner(state, p, sessionKey)
 	if r.Steer == "" && r.Decision != decPin {
 		r.Steer = SteerText(r.Reason, r.Label)
 	}
 	return r
 }
 
-func routeInner(state string, p *pin) routeResult {
+func routeInner(state string, p *pin, sessionKey string) routeResult {
 	var e stateEnvelope
 	if json.Unmarshal([]byte(state), &e) != nil {
 		return passResult("no-state", false)
+	}
+	if e.SessionID == "" {
+		e.SessionID = sessionKey
 	}
 
 	// Layer 0: deterministic, us - no SO call.

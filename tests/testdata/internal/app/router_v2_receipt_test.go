@@ -248,3 +248,38 @@ func TestRawJEVWriteEnabledWritesLine(t *testing.T) {
 		t.Fatalf("secret write reached disk: %q", raw)
 	}
 }
+
+func TestRouterReceiptCarriesOutcomeFields(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state", "router-decisions.jsonl")
+	first := RouterDecision{
+		Status: RouterSelected, Selected: "tool.a", Reason: "post_check:low_quality",
+		Outcome: "low_quality", LatencyMS: 42, Cost: 3, Feedback: "timeout",
+		Escalated: true, NextCandidate: "tool.b",
+	}
+	// A pre-outcome row has none of the new fields. Its canonical body must
+	// still hash the same, so an old chain keeps verifying after the upgrade.
+	second := RouterDecision{Status: RouterNoDecision, Reason: "none"}
+	if err := AppendRouterReceipt(path, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := AppendRouterReceipt(path, second); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyRouterReceipts(path); err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	for _, want := range []string{`"outcome":"low_quality"`, `"latency_ms":42`, `"cost":3`, `"feedback":"timeout"`, `"escalated":true`, `"next_candidate":"tool.b"`} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("receipt missing %s: %s", want, text)
+		}
+	}
+	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	if strings.Contains(lines[1], `"outcome"`) || strings.Contains(lines[1], `"next_candidate"`) {
+		t.Fatalf("zero fields must stay omitted: %s", lines[1])
+	}
+}

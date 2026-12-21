@@ -72,6 +72,10 @@ type decisionBridge struct {
 	holdGen    uint64
 	holdUntil  time.Time
 	holdStrong bool // only >0.8 arms hysteresis; a 0.80 boundary admit does not
+
+	pendingMu    sync.Mutex
+	pending      map[string]pendingRoute
+	pendingOrder []string
 }
 
 func newDecisionBridge() *decisionBridge {
@@ -89,7 +93,8 @@ func newDecisionBridge() *decisionBridge {
 	return &decisionBridge{cache: newShardedCache(), pin: newPin(list), keySet: keySet,
 		sessionPins: make(map[string]pinnedSession),
 		guard:       newWriteGuard(), preflight: newPreflightCalibration(), chain: loadReceiptChain(),
-		flight: newSOFlightGroup(), oraclePin: oraclePin, endpointSnapshot: endpointSnapshot}
+		flight: newSOFlightGroup(), oraclePin: oraclePin, endpointSnapshot: endpointSnapshot,
+		pending: make(map[string]pendingRoute)}
 }
 
 // maxSessionPins bounds the client-controlled session-id pin map. A new
@@ -616,7 +621,7 @@ func (d *decisionBridge) reaskLowConfidence(state string, first routeResult) rou
 	if err != nil {
 		return first
 	}
-	second := route(string(tightened), d.pin)
+	second := routeWithSession(string(tightened), d.pin, d.routerSessionKey())
 	if second.Decision == decPin && second.LastDecision.Choice == first.LastDecision.Choice &&
 		passesKeyConfRule(second.LastDecision) {
 		return second
@@ -742,7 +747,7 @@ func (d *decisionBridge) decideWithKey(request []byte, base *[32]byte, identitie
 		return r
 	}
 	r := d.flight.do(key, func() routeResult {
-		first := route(state, d.pin)
+		first := routeWithSession(state, d.pin, d.routerSessionKey())
 		result := d.reaskLowConfidence(state, first)
 		// Store before flight removal so a late caller cannot start a second POST,
 		// but never inherit an answer from a swapped-out engine generation.
@@ -977,6 +982,11 @@ func (d *decisionBridge) decideFrameDetailedInner(raw []byte, identities ...sess
 		det.Outcome = "steer-block"
 	}
 	d.emitReceiptDetailed(receiptR, f.Method, tool, det)
+	if r.Router != nil {
+		var env stateEnvelope
+		_ = json.Unmarshal(params, &env)
+		d.observeRouterDecision(f, *r.Router, env)
+	}
 	return r, r.LastDecision
 }
 
@@ -1052,6 +1062,126 @@ func responseIDKey(frame []byte) string {
 		return ""
 	}
 	return rpcIDKey(env.ID)
+}
+
+// --- V2 decision observation ------------------------------------------------
+
+// routerSessionKey hashes the transport session id before it reaches routing.
+// An empty id means no affinity; the state hash remains the fallback.
+func (d *decisionBridge) routerSessionKey() string {
+	if d.sessionID == "" {
+		return ""
+	}
+	return sha256Hex([]byte(d.sessionID))
+}
+
+const (
+	maxPendingRoutes = 256
+	routerPendingTTL = 10 * time.Minute
+)
+
+type pendingRoute struct {
+	decision RouterDecision
+	envelope stateEnvelope
+	at       time.Time
+}
+
+// observeRouterDecision emits the short V2 metric and remembers the request id
+// so the response can be post-checked. It never changes the decision.
+func (d *decisionBridge) observeRouterDecision(f frame, dec RouterDecision, env stateEnvelope) {
+	m := routerV2MetricFields(&dec)
+	m.Seq, m.PID, m.Route, m.Decision = 1, os.Getpid(), "router_v2", m.RouterV2Status
+	emitMetric(m)
+	routerAudit("router_v2", "status", m.RouterV2Status, "selected", m.RouterV2Selected,
+		"reason", m.RouterV2Reason, "stage", m.RouterV2Stage, "policy", m.RouterV2PolicyHashPrefix)
+	d.rememberPending(rpcIDKey(f.ID), dec, env)
+}
+
+func (d *decisionBridge) rememberPending(key string, dec RouterDecision, env stateEnvelope) {
+	if key == "" {
+		return
+	}
+	d.pendingMu.Lock()
+	defer d.pendingMu.Unlock()
+	if d.pending == nil {
+		d.pending = make(map[string]pendingRoute)
+	}
+	if _, ok := d.pending[key]; !ok {
+		for len(d.pendingOrder) >= maxPendingRoutes {
+			delete(d.pending, d.pendingOrder[0])
+			d.pendingOrder = d.pendingOrder[1:]
+		}
+		d.pendingOrder = append(d.pendingOrder, key)
+	}
+	d.pending[key] = pendingRoute{decision: dec, envelope: env, at: time.Now()}
+}
+
+func (d *decisionBridge) takePending(key string) (pendingRoute, bool) {
+	if key == "" {
+		return pendingRoute{}, false
+	}
+	d.pendingMu.Lock()
+	defer d.pendingMu.Unlock()
+	p, ok := d.pending[key]
+	if !ok {
+		return pendingRoute{}, false
+	}
+	delete(d.pending, key)
+	for i, k := range d.pendingOrder {
+		if k == key {
+			d.pendingOrder = append(d.pendingOrder[:i], d.pendingOrder[i+1:]...)
+			break
+		}
+	}
+	if time.Since(p.at) > routerPendingTTL {
+		return pendingRoute{}, false
+	}
+	return p, true
+}
+
+// routerPostCheck observes a response for the request it answers. It records
+// an outcome, runs the post-check policy and chains only the V2 sidecar: the
+// response itself is never rewritten.
+func (d *decisionBridge) routerPostCheck(response []byte, elapsed time.Duration) {
+	p, ok := d.takePending(responseIDKey(response))
+	if !ok {
+		return
+	}
+	if elapsed <= 0 {
+		elapsed = time.Since(p.at)
+	}
+	sig := routerResponseSignal(response)
+	policy := LiveRouterPolicy()
+	set := CandidateSet{}
+	if sig.code(policy) != "" {
+		set = setForEnvelope(p.envelope)
+	}
+	checked := PostCheckDecision(policy, set, p.decision, sig)
+
+	feedback := "success"
+	success := !sig.ToolError
+	if sig.ToolError {
+		feedback = "tool_error"
+	} else if sig.LowQuality {
+		feedback = "low_quality"
+	}
+	RecordOutcome(RouterOutcome{
+		CandidateID: p.decision.Selected,
+		Success:     success,
+		LatencyMS:   elapsed.Milliseconds(),
+		Feedback:    feedback,
+	})
+	emitMetric(metric{
+		Seq: 1, PID: os.Getpid(), Route: "router_v2", Reason: "post_check",
+		Outcome: routerOutcomeCode(feedback), LatencyMS: elapsed.Milliseconds(),
+		LatencyBucket:    latencyBucket(elapsed.Milliseconds()),
+		RouterV2Reason:   routerV2Field(checked.Reason),
+		RouterV2Stage:    routerV2Field(checked.Stage),
+		RouterV2Selected: routerV2Field(checked.NextCandidate),
+	})
+	if checked.Escalated {
+		_ = AppendRouterReceipt(RouterReceiptPath(), checked)
+	}
 }
 
 func isJSONNumberText(s string) bool {
@@ -1944,6 +2074,7 @@ func (d *decisionBridge) inspectServerResponse(frame []byte, enforcing bool) {
 		FrameID: safeReceiptField(receiptFrameID(f)),
 		TS:      time.Now().UTC().Format(time.RFC3339)}
 	d.emitReceiptDetailed(r, "response", "", det)
+	d.routerPostCheck(frame, 0)
 }
 
 func (d *decisionBridge) inspectServer(frame []byte) []byte {

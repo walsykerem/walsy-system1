@@ -591,6 +591,9 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 				cancel()
 			}
 		}
+		// Response already delivered: post-check and outcome recording are
+		// metadata only and can never rewrite the body.
+		d.routerPostCheck(out.body, time.Since(started))
 	})
 }
 

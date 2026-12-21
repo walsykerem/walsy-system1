@@ -125,3 +125,20 @@ func TestRouterCLICheck(t *testing.T) {
 		t.Fatalf("empty manifest check exit = %d, want 1", code)
 	}
 }
+
+func TestRouterCLIReplay(t *testing.T) {
+	var out, errOut bytes.Buffer
+	code := RunRouterCLI([]string{"--replay", "--input", "-"},
+		strings.NewReader(routerCLIInputJSON(routerCLITestPolicy, `{"tool.a":0.91,"tool.b":0.4}`)),
+		&out, &errOut)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr %q)", code, errOut.String())
+	}
+	var d RouterDecision
+	if err := json.Unmarshal(out.Bytes(), &d); err != nil {
+		t.Fatalf("decision JSON: %v in %q", err, out.String())
+	}
+	if d.Status != RouterSelected || d.Selected != "tool.a" {
+		t.Fatalf("replay decision = %+v", d)
+	}
+}

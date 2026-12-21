@@ -402,6 +402,16 @@ func candidatePreferenceLess(a Candidate, as float64, b Candidate, bs float64, p
 			return a.InFlight < b.InFlight
 		}
 	}
+	// Session affinity is the last tie-break: it can only order candidates the
+	// policy and the SO score already rated equally.
+	if policy.Sticky != "" && a.ID != b.ID {
+		if a.ID == policy.Sticky {
+			return true
+		}
+		if b.ID == policy.Sticky {
+			return false
+		}
+	}
 	return a.ID < b.ID
 }
 
@@ -426,7 +436,7 @@ func TwoStageSelect(set CandidateSet, policy RouterPolicy, score func([]Candidat
 	stage := "single"
 	evaluated := set.Items
 	if len(set.Items) > policy.SingleStageMaxCandidates {
-		coarseScores := score(set.Items)
+		coarseScores := adjustRouterScores(score(set.Items), policy)
 		if len(coarseScores) == 0 {
 			decision.Reason = "empty_scores"
 			return decision, nil
@@ -442,7 +452,7 @@ func TwoStageSelect(set CandidateSet, policy RouterPolicy, score func([]Candidat
 	decision.Stage = stage
 	decision.Candidates = candidateIDs(evaluated)
 
-	scores := score(evaluated)
+	scores := adjustRouterScores(score(evaluated), policy)
 	if len(scores) == 0 {
 		decision.Reason = "empty_scores"
 		return decision, nil
@@ -612,4 +622,392 @@ func candidateIDs(items []Candidate) []string {
 		out[i] = c.ID
 	}
 	return out
+}
+
+// --- outcome window ---------------------------------------------------------
+
+const routerOutcomeCapacity = 256
+
+var routerOutcomeCodes = []string{"success", "tool_error", "low_quality", "timeout", "host_flag"}
+
+// RouterOutcome is one host-reported result for a selected candidate.
+type RouterOutcome struct {
+	CandidateID string
+	Success     bool
+	LatencyMS   int64
+	Cost        int
+	Feedback    string
+	At          time.Time
+}
+
+type routerOutcomeStat struct {
+	attempts  int
+	successes int
+	latencyMS int64
+}
+
+// OutcomeTable keeps a bounded FIFO of recent outcomes and their per-candidate
+// totals. Old samples fall out, so the correction follows recent behaviour.
+type OutcomeTable struct {
+	mu       sync.Mutex
+	capacity int
+	entries  []RouterOutcome
+	stats    map[string]routerOutcomeStat
+}
+
+func NewOutcomeTable(capacity int) *OutcomeTable {
+	if capacity <= 0 {
+		capacity = routerOutcomeCapacity
+	}
+	return &OutcomeTable{capacity: capacity, stats: make(map[string]routerOutcomeStat)}
+}
+
+func (t *OutcomeTable) Record(o RouterOutcome) {
+	if t == nil || o.CandidateID == "" {
+		return
+	}
+	if o.At.IsZero() {
+		o.At = time.Now()
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.stats == nil {
+		t.stats = make(map[string]routerOutcomeStat)
+	}
+	for len(t.entries) >= t.capacity {
+		old := t.entries[0]
+		t.entries = t.entries[1:]
+		st := t.stats[old.CandidateID]
+		st.attempts--
+		if old.Success {
+			st.successes--
+		}
+		st.latencyMS -= old.LatencyMS
+		if st.attempts <= 0 {
+			delete(t.stats, old.CandidateID)
+		} else {
+			t.stats[old.CandidateID] = st
+		}
+	}
+	t.entries = append(t.entries, o)
+	st := t.stats[o.CandidateID]
+	st.attempts++
+	if o.Success {
+		st.successes++
+	}
+	st.latencyMS += o.LatencyMS
+	t.stats[o.CandidateID] = st
+}
+
+// Adjustment is a small deterministic quality correction. Fewer than four
+// samples, or an even success rate, leaves the SO score untouched.
+func (t *OutcomeTable) Adjustment(id string) float64 {
+	if t == nil {
+		return 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	st := t.stats[id]
+	if st.attempts < 4 {
+		return 0
+	}
+	adj := (float64(st.successes)/float64(st.attempts) - 0.5) * 0.1
+	if adj > 0.05 {
+		adj = 0.05
+	}
+	if adj < -0.05 {
+		adj = -0.05
+	}
+	return adj
+}
+
+func (t *OutcomeTable) Len() int {
+	if t == nil {
+		return 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.entries)
+}
+
+var routerOutcomes = NewOutcomeTable(routerOutcomeCapacity)
+
+func RecordOutcome(o RouterOutcome) { routerOutcomes.Record(o) }
+
+func routerOutcomeCode(s string) string {
+	for _, code := range routerOutcomeCodes {
+		if s == code {
+			return s
+		}
+	}
+	return ""
+}
+
+func latencyBucket(ms int64) string {
+	switch {
+	case ms <= 0:
+		return ""
+	case ms < 100:
+		return "lt_100ms"
+	case ms < 1000:
+		return "lt_1s"
+	case ms < 10000:
+		return "lt_10s"
+	default:
+		return "gte_10s"
+	}
+}
+
+func adjustRouterScores(scores map[string]float64, policy RouterPolicy) map[string]float64 {
+	if !policy.AdaptiveOutcomes || len(scores) == 0 {
+		return scores
+	}
+	out := make(map[string]float64, len(scores))
+	for id, s := range scores {
+		s += routerOutcomes.Adjustment(id)
+		if s < 0 {
+			s = 0
+		}
+		if s > 1 {
+			s = 1
+		}
+		out[id] = s
+	}
+	return out
+}
+
+// --- session affinity -------------------------------------------------------
+
+const (
+	routerSessionCapacity   = 1024
+	routerDefaultSessionTTL = 5 * time.Minute
+)
+
+// SessionEntry is the last selection for one sessions key.
+type SessionEntry struct {
+	Selected  string
+	LastStep  string
+	ExpiresAt time.Time
+}
+
+// SessionStore is a bounded, expiring map. FIFO eviction keeps memory flat.
+type SessionStore struct {
+	mu       sync.Mutex
+	capacity int
+	entries  map[string]SessionEntry
+	order    []string
+}
+
+func NewSessionStore(capacity int) *SessionStore {
+	if capacity <= 0 {
+		capacity = routerSessionCapacity
+	}
+	return &SessionStore{capacity: capacity, entries: make(map[string]SessionEntry)}
+}
+
+func (s *SessionStore) Get(key string) (SessionEntry, bool) {
+	if s == nil || key == "" {
+		return SessionEntry{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, ok := s.entries[key]
+	if !ok {
+		return SessionEntry{}, false
+	}
+	if !e.ExpiresAt.IsZero() && time.Now().After(e.ExpiresAt) {
+		delete(s.entries, key)
+		return SessionEntry{}, false
+	}
+	return e, true
+}
+
+func (s *SessionStore) Put(key string, e SessionEntry) {
+	if s == nil || key == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.entries[key]; !ok {
+		for len(s.order) >= s.capacity {
+			delete(s.entries, s.order[0])
+			s.order = s.order[1:]
+		}
+		s.order = append(s.order, key)
+	}
+	s.entries[key] = e
+}
+
+func (s *SessionStore) Len() int {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.entries)
+}
+
+var routerSessions = NewSessionStore(routerSessionCapacity)
+
+// routerSessionKey hashes the explicit session id, or the state when the
+// caller supplied none. A raw id or prompt never becomes a store key.
+func routerSessionKey(e stateEnvelope, state string) string {
+	key := e.SessionID
+	if key == "" {
+		key = state
+	}
+	if key == "" {
+		return ""
+	}
+	return sha256Hex([]byte(key))
+}
+
+func routerSessionExpiry(policy RouterPolicy, now time.Time) time.Time {
+	switch policy.SessionAffinity {
+	case "ttl":
+		ttl := policy.SessionTTLSeconds
+		if ttl <= 0 {
+			ttl = int(routerDefaultSessionTTL / time.Second)
+		}
+		return now.Add(time.Duration(ttl) * time.Second)
+	case "sticky":
+		return time.Time{}
+	}
+	return time.Time{}
+}
+
+// --- post-check escalation --------------------------------------------------
+
+// RouterPostCheckSignal is what a response tells the router after delivery.
+// It carries codes only; the response body is never stored.
+type RouterPostCheckSignal struct {
+	ToolError  bool
+	LowQuality bool
+	HostFlag   string
+}
+
+func (s RouterPostCheckSignal) code(policy RouterPolicy) string {
+	switch {
+	case s.HostFlag != "":
+		return "host_flag"
+	case s.ToolError && (policy.PostCheck == "score" || policy.PostCheck == "tool_verify"):
+		return "tool_error"
+	case s.LowQuality && policy.PostCheck == "score":
+		return "low_quality"
+	}
+	return ""
+}
+
+// PostCheckDecision turns a post-delivery signal into a candidate hint. It
+// never rewrites the response; the host decides whether to act on it.
+func PostCheckDecision(policy RouterPolicy, set CandidateSet, d RouterDecision, sig RouterPostCheckSignal) RouterDecision {
+	if policy.PostCheck == "" || policy.PostCheck == "none" {
+		return d
+	}
+	code := sig.code(policy)
+	if code == "" {
+		return d
+	}
+	d.Outcome = code
+	d.Reason = "post_check:" + code
+	if next := postCheckNextCandidate(policy, set, d); next != "" && next != d.Selected {
+		d.Escalated = true
+		d.NextCandidate = next
+	}
+	return d
+}
+
+func postCheckNextCandidate(policy RouterPolicy, set CandidateSet, d RouterDecision) string {
+	if len(set.Items) == 0 {
+		// No snapshot available: an explicit fallback is still a safe hint.
+		if d.Fallback != "" {
+			return d.Fallback
+		}
+		return policy.FallbackCandidate
+	}
+	available := make(map[string]Candidate, len(set.Items))
+	for _, c := range set.Items {
+		if c.Available {
+			available[c.ID] = c
+		}
+	}
+	if _, ok := available[d.Fallback]; ok && d.Fallback != "" {
+		return d.Fallback
+	}
+	if _, ok := available[policy.FallbackCandidate]; ok && policy.FallbackCandidate != "" {
+		return policy.FallbackCandidate
+	}
+	current, _ := set.ByID(d.Selected)
+	curRank := routerTierRank(candidateQualityTier(current))
+	best := ""
+	bestRank, bestCost := -1, 0
+	for _, c := range set.Items {
+		if !c.Available || c.ID == d.Selected {
+			continue
+		}
+		rank := routerTierRank(candidateQualityTier(c))
+		if policy.EscalateTier != "" && candidateQualityTier(c) == policy.EscalateTier {
+			rank += 10
+		}
+		if rank <= curRank {
+			continue
+		}
+		if best == "" || rank > bestRank || (rank == bestRank && c.Cost < bestCost) ||
+			(rank == bestRank && c.Cost == bestCost && c.ID < best) {
+			best, bestRank, bestCost = c.ID, rank, c.Cost
+		}
+	}
+	return best
+}
+
+// routerResponseSignal reduces a JSON-RPC response to post-check codes.
+func routerResponseSignal(resp []byte) RouterPostCheckSignal {
+	var env struct {
+		Error  json.RawMessage `json:"error"`
+		Result json.RawMessage `json:"result"`
+	}
+	if json.Unmarshal(resp, &env) != nil {
+		return RouterPostCheckSignal{}
+	}
+	sig := RouterPostCheckSignal{}
+	if len(env.Error) > 0 && string(env.Error) != "null" {
+		sig.ToolError = true
+	}
+	if len(env.Result) > 0 && string(env.Result) != "null" {
+		var res struct {
+			IsError bool `json:"isError"`
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		}
+		if json.Unmarshal(env.Result, &res) == nil {
+			if res.IsError {
+				sig.ToolError = true
+			}
+			text := ""
+			for _, c := range res.Content {
+				text += c.Text
+			}
+			if strings.TrimSpace(text) == "" {
+				sig.LowQuality = true
+			}
+		}
+	}
+	return sig
+}
+
+// --- replay -----------------------------------------------------------------
+
+// ReplayRouterDecision re-runs the staged selection from recorded scores.
+// It makes no SO call, so the same set, policy and scores give the same answer.
+func ReplayRouterDecision(set CandidateSet, policy RouterPolicy, scores map[string]float64) (RouterDecision, error) {
+	return TwoStageSelect(set, policy, func(group []Candidate) map[string]float64 {
+		out := make(map[string]float64, len(group))
+		for _, c := range group {
+			if s, ok := scores[c.ID]; ok {
+				out[c.ID] = s
+			}
+		}
+		return out
+	})
 }

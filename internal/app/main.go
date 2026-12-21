@@ -70,6 +70,7 @@ func Main() {
 	// The dashboard rides along with the MCP server instead of a boot agent:
 	// it comes up when the client starts the transport and goes down with it.
 	ctx, cancel := context.WithCancel(context.Background())
+	go routerReceiptHealthLoop(ctx)
 	var cleanupDashboard func()
 	defer func() {
 		cancel()

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func runtimeTestPolicy() RouterPolicy {
@@ -336,5 +337,111 @@ func TestTwoStageSelectBelowCut(t *testing.T) {
 	}
 	if empty.Status != RouterNoDecision || empty.Reason != "empty_scores" {
 		t.Fatalf("empty scores must be no_decision/empty_scores: %+v", empty)
+	}
+}
+
+func TestOutcomeTableBoundedAndAdjusts(t *testing.T) {
+	tbl := NewOutcomeTable(4)
+	for i := 0; i < 6; i++ {
+		tbl.Record(RouterOutcome{CandidateID: "a", Success: i < 5})
+	}
+	if tbl.Len() != 4 {
+		t.Fatalf("len = %d, want the window to stay at 4", tbl.Len())
+	}
+	// The window now holds three successes and one failure.
+	adj := tbl.Adjustment("a")
+	if adj <= 0 || adj > 0.05 {
+		t.Fatalf("adjustment = %v, want a small positive correction", adj)
+	}
+	if got := tbl.Adjustment("unknown"); got != 0 {
+		t.Fatalf("unknown adjustment = %v, want 0", got)
+	}
+}
+
+func TestTwoStageSelectUsesAdaptiveOutcomes(t *testing.T) {
+	old := routerOutcomes
+	routerOutcomes = NewOutcomeTable(16)
+	defer func() { routerOutcomes = old }()
+
+	set := runtimeTestSet(2)
+	policy := runtimeTestPolicy()
+	policy.MinConfidence = 0.1
+	policy.LoadBalance = "none"
+	score := func(group []Candidate) map[string]float64 {
+		return map[string]float64{"a": 0.6, "b": 0.6}
+	}
+	dec, err := TwoStageSelect(set, policy, score)
+	if err != nil || dec.Selected != "a" {
+		t.Fatalf("tie must fall to the lowest id: %+v err=%v", dec, err)
+	}
+	policy.AdaptiveOutcomes = true
+	for i := 0; i < 4; i++ {
+		RecordOutcome(RouterOutcome{CandidateID: "b", Success: true})
+	}
+	dec, err = TwoStageSelect(set, policy, score)
+	if err != nil || dec.Selected != "b" {
+		t.Fatalf("outcome correction must break the tie to b: %+v err=%v", dec, err)
+	}
+}
+
+func TestSessionStoreBoundedAndExpires(t *testing.T) {
+	s := NewSessionStore(2)
+	s.Put("a", SessionEntry{Selected: "x"})
+	s.Put("b", SessionEntry{Selected: "y"})
+	s.Put("c", SessionEntry{Selected: "z"})
+	if _, ok := s.Get("a"); ok {
+		t.Fatal("a must be evicted by the bounded store")
+	}
+	if s.Len() != 2 {
+		t.Fatalf("len = %d, want 2", s.Len())
+	}
+	s.Put("d", SessionEntry{Selected: "q", ExpiresAt: time.Now().Add(-time.Second)})
+	if _, ok := s.Get("d"); ok {
+		t.Fatal("expired entry must not be returned")
+	}
+}
+
+func TestPostCheckDecisionEscalates(t *testing.T) {
+	set := NewCandidateSet("set", []Candidate{
+		{ID: "cheap", Kind: CandidateModel, Name: "cheap", Tier: "cheap", Available: true, Cost: 1},
+		{ID: "strong", Kind: CandidateModel, Name: "strong", Tier: "strong", Available: true, Cost: 5},
+	})
+	policy := runtimeTestPolicy()
+	policy.PostCheck = "score"
+	policy.EscalateTier = "strong"
+	d := RouterDecision{Status: RouterSelected, Selected: "cheap",
+		Candidates: []string{"cheap", "strong"}, Reason: "selected"}
+
+	got := PostCheckDecision(policy, set, d, RouterPostCheckSignal{LowQuality: true})
+	if !got.Escalated || got.NextCandidate != "strong" || got.Outcome != "low_quality" {
+		t.Fatalf("low quality must escalate to strong: %+v", got)
+	}
+	if clean := PostCheckDecision(policy, set, d, RouterPostCheckSignal{}); clean.Escalated {
+		t.Fatalf("a clean response must not escalate: %+v", clean)
+	}
+	policy.PostCheck = "tool_verify"
+	if got := PostCheckDecision(policy, set, d, RouterPostCheckSignal{LowQuality: true}); got.Escalated {
+		t.Fatalf("tool_verify must ignore low quality: %+v", got)
+	}
+	if got := PostCheckDecision(policy, set, d, RouterPostCheckSignal{ToolError: true}); !got.Escalated {
+		t.Fatalf("tool_verify must escalate a tool error: %+v", got)
+	}
+	policy.PostCheck = "none"
+	if got := PostCheckDecision(policy, set, d, RouterPostCheckSignal{ToolError: true}); got.Escalated || got.Outcome != "" {
+		t.Fatalf("post_check none must leave the decision alone: %+v", got)
+	}
+}
+
+func TestReplayRouterDecisionDeterministic(t *testing.T) {
+	set := runtimeTestSet(3)
+	policy := runtimeTestPolicy()
+	scores := map[string]float64{"a": 0.2, "b": 0.9, "c": 0.4}
+	first, err := ReplayRouterDecision(set, policy, scores)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, _ := ReplayRouterDecision(set, policy, scores)
+	if first.Selected != "b" || first.Selected != second.Selected {
+		t.Fatalf("replay = %+v then %+v, want b both times", first, second)
 	}
 }

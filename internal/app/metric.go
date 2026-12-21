@@ -15,21 +15,56 @@ var metricOut io.Writer = os.Stderr
 // metric is the one-line stderr record. Raw conf/tokens/cost are NOT fields -
 // only confBucket (0.8/0.9/1.0) crosses the boundary.
 type metric struct {
-	Seq          int    `json:"seq"`
-	PID          int    `json:"pid"`
-	Route        string `json:"route,omitempty"`
-	Decision     string `json:"decision,omitempty"`
-	UpstreamExit string `json:"upstream_exit,omitempty"` // "error" only; never a secret
-	ListenAddr   string `json:"listen_addr,omitempty"`
-	Reason       string `json:"reason_code,omitempty"`
-	Covered      bool   `json:"covered,omitempty"`
-	Abstained    bool   `json:"abstained,omitempty"`
-	Passthrough  bool   `json:"passthrough,omitempty"`
-	ConfBucket   string `json:"conf_bucket,omitempty"`
-	Source       string `json:"source,omitempty"` // "preflight" on advisory shadow records only
-	Hash         string `json:"hash,omitempty"`   // coarse digest of the allowlisted record
-	Label        string `json:"label,omitempty"`  // coarse decision/reason label
-	LatencyMS    int64  `json:"latency_ms,omitempty"`
+	Seq                      int    `json:"seq"`
+	PID                      int    `json:"pid"`
+	Route                    string `json:"route,omitempty"`
+	Decision                 string `json:"decision,omitempty"`
+	UpstreamExit             string `json:"upstream_exit,omitempty"` // "error" only; never a secret
+	ListenAddr               string `json:"listen_addr,omitempty"`
+	Reason                   string `json:"reason_code,omitempty"`
+	Covered                  bool   `json:"covered,omitempty"`
+	Abstained                bool   `json:"abstained,omitempty"`
+	Passthrough              bool   `json:"passthrough,omitempty"`
+	ConfBucket               string `json:"conf_bucket,omitempty"`
+	Source                   string `json:"source,omitempty"` // "preflight" on advisory shadow records only
+	Hash                     string `json:"hash,omitempty"`   // coarse digest of the allowlisted record
+	Label                    string `json:"label,omitempty"`  // coarse decision/reason label
+	LatencyMS                int64  `json:"latency_ms,omitempty"`
+	LatencyBucket            string `json:"latency_bucket,omitempty"`
+	Outcome                  string `json:"outcome,omitempty"`
+	RouterV2Status           string `json:"router_v2_status,omitempty"`
+	RouterV2Selected         string `json:"router_v2_selected,omitempty"`
+	RouterV2Reason           string `json:"router_v2_reason,omitempty"`
+	RouterV2Stage            string `json:"router_v2_stage,omitempty"`
+	RouterV2PolicyHashPrefix string `json:"router_v2_policy_hash_prefix,omitempty"`
+}
+
+// routerV2MetricFields projects a decision onto the short V2 allowlist. Values
+// that fail the field check are dropped rather than truncated.
+func routerV2MetricFields(d *RouterDecision) metric {
+	if d == nil {
+		return metric{}
+	}
+	m := metric{
+		RouterV2Reason: routerV2Field(d.Reason),
+		RouterV2Stage:  routerV2Field(d.Stage),
+	}
+	switch d.Status {
+	case RouterSelected, RouterNoDecision, RouterNeedsConfirmation:
+		m.RouterV2Status = string(d.Status)
+	}
+	m.RouterV2Selected = routerV2Field(d.Selected)
+	if len(d.PolicyHash) >= 12 {
+		m.RouterV2PolicyHashPrefix = d.PolicyHash[:12]
+	}
+	return m
+}
+
+func routerV2Field(s string) string {
+	if v, ok := routerSafeField(s); ok {
+		return v
+	}
+	return ""
 }
 
 // confBucket coarsens a confidence to the allowlisted bucket. <0.8 is invalid
