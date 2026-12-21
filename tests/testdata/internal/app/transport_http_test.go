@@ -260,3 +260,124 @@ func TestProxyHTTPMCPAuthorizationOnlyForAllowedHost(t *testing.T) {
 		t.Fatalf("authorization = %q, want forwarded to matching server", gotAuth)
 	}
 }
+
+func TestProxyHTTPMCPPolicyRequiresAuthorization(t *testing.T) {
+	var hits int
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer up.Close()
+	u, _ := neturl.Parse(up.URL)
+	writeMCPPolicy(t, RouterPolicy{MCPServers: map[string]MCPPolicy{
+		"local": {AllowedTools: []string{"read_file"}, AllowedHosts: []string{u.Hostname()}, RequireAuth: true},
+	}})
+	body := []byte(`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"local/read_file"}}`)
+	res := proxyHTTP(context.Background(), up.URL, body, httptest.NewRequest(http.MethodPost, "/", nil))
+	if !res.failed {
+		t.Fatalf("missing authorization was not refused: %+v", res)
+	}
+	var out struct {
+		Error struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+			Data    struct {
+				Reason string `json:"reason"`
+			} `json:"data"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(res.body, &out); err != nil {
+		t.Fatalf("refusal is not JSON: %q", res.body)
+	}
+	if out.Error.Code != -32001 || out.Error.Data.Reason != "mcp_policy" || !strings.Contains(out.Error.Message, "auth_required") {
+		t.Fatalf("want -32001 mcp_policy auth_required, got %s", res.body)
+	}
+	if hits != 0 {
+		t.Fatalf("upstream contacted %d times despite missing authorization", hits)
+	}
+}
+
+func TestHTTPMCPPolicyAuthCheckedBeforeSessionPin(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("WALSY_SO_MODE", "")
+	t.Setenv("EVREN_API_KEY", "")
+	routerReset()
+	defer routerReset()
+	var hits int
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer up.Close()
+	u, _ := neturl.Parse(up.URL)
+	writeMCPPolicy(t, RouterPolicy{MCPServers: map[string]MCPPolicy{
+		"local": {AllowedTools: []string{"read_file"}, AllowedHosts: []string{u.Hostname()}, RequireAuth: true},
+	}})
+	h := mcpHTTPHandlerUpstream(up.URL)
+	frame := []byte(`{"jsonrpc":"2.0","id":10,"method":"tools/list"}`)
+	const sid = "auth-before-pin"
+	post := func(auth string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(frame))
+		r.Header.Set(mcpSessionHeader, sid)
+		if auth != "" {
+			r.Header.Set("Authorization", auth)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec
+	}
+	if rec := post(""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "auth_required") {
+		t.Fatalf("missing authorization: code %d body %q", rec.Code, rec.Body.String())
+	}
+	if hits != 0 {
+		t.Fatalf("upstream contacted %d times despite missing authorization", hits)
+	}
+	del := httptest.NewRequest(http.MethodDelete, "/", nil)
+	del.Header.Set(mcpSessionHeader, sid)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, del)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("refused request reserved a session pin: DELETE code = %d", rec.Code)
+	}
+	if rec := post("Bearer secret"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
+		t.Fatalf("authorized request: code %d body %q", rec.Code, rec.Body.String())
+	}
+	if hits != 1 {
+		t.Fatalf("upstream hits = %d, want 1", hits)
+	}
+}
+
+func TestHTTPDeleteEndsSession(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("WALSY_SO_MODE", "")
+	t.Setenv("EVREN_API_KEY", "")
+	routerReset()
+	defer routerReset()
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer up.Close()
+	h := mcpHTTPHandlerUpstream(up.URL)
+	const sid = "delete-me"
+	frame := []byte(`{"jsonrpc":"2.0","id":12,"method":"tools/list"}`)
+	post := func() *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(frame))
+		r.Header.Set(mcpSessionHeader, sid)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec
+	}
+	if rec := post(); rec.Code != http.StatusOK {
+		t.Fatalf("initial request: code %d body %q", rec.Code, rec.Body.String())
+	}
+	del := httptest.NewRequest(http.MethodDelete, "/", nil)
+	del.Header.Set(mcpSessionHeader, sid)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, del)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE: code %d body %q", rec.Code, rec.Body.String())
+	}
+	if rec := post(); rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "unknown session") {
+		t.Fatalf("request after DELETE: code %d body %q", rec.Code, rec.Body.String())
+	}
+}
