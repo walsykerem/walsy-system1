@@ -650,6 +650,12 @@ func routeInner(state string, p *pin, sessionKey string) routeResult {
 }
 
 func routeDecision(d soDecision, item *decisionItem, thr float64, p *pin) routeResult {
+	// A real answer means System One is healthy again. The degraded flag is
+	// latched by recordDecisionReason, so it is cleared here instead of staying
+	// on forever after the first outage.
+	if d.Reason == "" && !d.TimedOut && d.Choice != "" {
+		clearDegradedHealth()
+	}
 	admits := func(choice string) bool { return choice == "yes" }
 	if item != nil {
 		admits = item.admits
@@ -735,4 +741,13 @@ func routeDecision(d soDecision, item *decisionItem, thr float64, p *pin) routeR
 		}
 		return withRaw(r)
 	}
+}
+
+// clearDegradedHealth drops the latched outage note once System One answers
+// again. It touches only coarse health state, never prompt or label text.
+func clearDegradedHealth() {
+	healthSink.mu.Lock()
+	healthSink.degraded = false
+	healthSink.decisionNote = ""
+	healthSink.mu.Unlock()
 }

@@ -37,6 +37,9 @@ type metric struct {
 	RouterV2Reason           string `json:"router_v2_reason,omitempty"`
 	RouterV2Stage            string `json:"router_v2_stage,omitempty"`
 	RouterV2PolicyHashPrefix string `json:"router_v2_policy_hash_prefix,omitempty"`
+	RouterV2PolicyVersion    string `json:"router_v2_policy_version,omitempty"`
+	RouterV2TraceID          string `json:"router_v2_trace_id,omitempty"`
+	RouterV2SpanID           string `json:"router_v2_span_id,omitempty"`
 }
 
 // routerV2MetricFields projects a decision onto the short V2 allowlist. Values
@@ -57,6 +60,11 @@ func routerV2MetricFields(d *RouterDecision) metric {
 	if len(d.PolicyHash) >= 12 {
 		m.RouterV2PolicyHashPrefix = d.PolicyHash[:12]
 	}
+	if d.PolicyVersion > 0 {
+		m.RouterV2PolicyVersion = fmt.Sprintf("%d", d.PolicyVersion)
+	}
+	m.RouterV2TraceID = routerV2Field(d.TraceID)
+	m.RouterV2SpanID = routerV2Field(d.SpanID)
 	return m
 }
 

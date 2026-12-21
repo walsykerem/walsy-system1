@@ -80,6 +80,8 @@ var routerAuditKeys = map[string]bool{
 	"approver": true, "hash": true, "label": true,
 	"router_v2_status": true, "router_v2_selected": true, "router_v2_reason": true,
 	"router_v2_stage": true, "router_v2_policy_hash_prefix": true,
+	"policy": true, "policy_version": true, "trace_id": true, "span_id": true,
+	"shadow": true, "experiment": true, "tenant": true, "region": true,
 }
 
 // routerReset clears per-process counters. Tests call it between cases.

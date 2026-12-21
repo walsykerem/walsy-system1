@@ -228,6 +228,9 @@ type RouterDecision struct {
 	SnapshotHash  string          `json:"snapshot_hash,omitempty"`
 	ManifestHash  string          `json:"manifest_hash,omitempty"`
 	PolicyHash    string          `json:"policy_hash,omitempty"`
+	PolicyVersion int             `json:"policy_version,omitempty"`
+	TraceID       string          `json:"trace_id,omitempty"`
+	SpanID        string          `json:"span_id,omitempty"`
 	RawJEVHash    string          `json:"raw_jev_sha256,omitempty"`
 	Stage         string          `json:"stage,omitempty"`
 	PlanID        string          `json:"plan_id,omitempty"`
@@ -365,6 +368,9 @@ type routerReceipt struct {
 	SnapshotHash  string   `json:"candidate_snapshot_hash,omitempty"`
 	ManifestHash  string   `json:"manifest_hash,omitempty"`
 	PolicyHash    string   `json:"policy_hash,omitempty"`
+	PolicyVersion int      `json:"policy_version,omitempty"`
+	TraceID       string   `json:"trace_id,omitempty"`
+	SpanID        string   `json:"span_id,omitempty"`
 	RawJEVHash    string   `json:"raw_jev_sha256,omitempty"`
 	Candidates    []string `json:"candidates,omitempty"`
 	Stage         string   `json:"stage,omitempty"`

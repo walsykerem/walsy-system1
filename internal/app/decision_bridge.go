@@ -534,7 +534,7 @@ func cacheResult(r routeResult) cachedDecision {
 	}
 	// Label is stored verbatim, never synthesized: a hit must expose exactly
 	// the label the live admit exposed. The typed choice stays in Choice.
-	return cachedDecision{Choice: "yes", ConfBucket: r.ConfBucket, Reason: "margin=1", Label: r.Label, Steer: r.Steer,
+	return cachedDecision{Choice: "yes", ConfBucket: r.ConfBucket, Reason: r.Reason, Label: r.Label, Steer: r.Steer,
 		StrictPass: r.StrictPass}
 }
 
@@ -1092,8 +1092,21 @@ func (d *decisionBridge) observeRouterDecision(f frame, dec RouterDecision, env 
 	m := routerV2MetricFields(&dec)
 	m.Seq, m.PID, m.Route, m.Decision = 1, os.Getpid(), "router_v2", m.RouterV2Status
 	emitMetric(m)
-	routerAudit("router_v2", "status", m.RouterV2Status, "selected", m.RouterV2Selected,
-		"reason", m.RouterV2Reason, "stage", m.RouterV2Stage, "policy", m.RouterV2PolicyHashPrefix)
+	kv := []string{"status", m.RouterV2Status, "selected", m.RouterV2Selected,
+		"reason", m.RouterV2Reason, "stage", m.RouterV2Stage, "policy", m.RouterV2PolicyHashPrefix}
+	if m.RouterV2PolicyVersion != "" {
+		kv = append(kv, "policy_version", m.RouterV2PolicyVersion)
+	}
+	if m.RouterV2TraceID != "" {
+		kv = append(kv, "trace_id", m.RouterV2TraceID, "span_id", m.RouterV2SpanID)
+	}
+	if dec.ShadowSelect != "" {
+		kv = append(kv, "shadow", dec.ShadowSelect)
+	}
+	if dec.ExperimentID != "" {
+		kv = append(kv, "experiment", dec.ExperimentID)
+	}
+	routerAudit("router_v2", kv...)
 	d.rememberPending(rpcIDKey(f.ID), dec, env)
 }
 

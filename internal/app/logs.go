@@ -82,6 +82,14 @@ type auditRow struct {
 	RouterV2Reason           string `json:"router_v2_reason,omitempty"`
 	RouterV2Stage            string `json:"router_v2_stage,omitempty"`
 	RouterV2PolicyHashPrefix string `json:"router_v2_policy_hash_prefix,omitempty"`
+	Policy                   string `json:"policy,omitempty"`
+	PolicyVersion            string `json:"policy_version,omitempty"`
+	TraceID                  string `json:"trace_id,omitempty"`
+	SpanID                   string `json:"span_id,omitempty"`
+	Shadow                   string `json:"shadow,omitempty"`
+	Experiment               string `json:"experiment,omitempty"`
+	Tenant                   string `json:"tenant,omitempty"`
+	Region                   string `json:"region,omitempty"`
 }
 
 var auditAllowedFields = map[string]bool{
@@ -93,6 +101,8 @@ var auditAllowedFields = map[string]bool{
 	"response_id": true, "approver": true, "hash": true,
 	"router_v2_status": true, "router_v2_selected": true, "router_v2_reason": true,
 	"router_v2_stage": true, "router_v2_policy_hash_prefix": true,
+	"policy": true, "policy_version": true, "trace_id": true, "span_id": true,
+	"shadow": true, "experiment": true, "tenant": true, "region": true,
 }
 
 func auditSafeFields(line []byte) (map[string]string, bool) {
