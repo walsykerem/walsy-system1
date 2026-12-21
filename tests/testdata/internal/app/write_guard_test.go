@@ -67,6 +67,7 @@ func audCEnv(t *testing.T) string {
 		srv.Close()
 	})
 	routerReset()
+	writeRouterConfig(t, home, "")
 	return home
 }
 

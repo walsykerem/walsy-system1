@@ -433,7 +433,8 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 			}
 			// E1: case-insensitive method, matching enforcingGate's lowercased
 			// decision path so an uppercase tools/call cannot skip promotion.
-			if strings.EqualFold(f.Method, "tools/call") && !promotionPreconditionsMet() {
+			// promotionOK runs the same bounded SO probe as the bridge guard.
+			if strings.EqualFold(f.Method, "tools/call") && !promotionOK() {
 				routerAudit("gate", "reason", "promotion-missing", "status", "denied")
 				recordDenial("promotion-missing")
 				setMCPProtocolVersion(w, r)

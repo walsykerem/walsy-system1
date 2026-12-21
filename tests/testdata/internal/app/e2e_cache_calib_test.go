@@ -918,7 +918,9 @@ func (s *d1Stub) bodies() string {
 // d1Hermetic pins HOME and every SO/budget knob before any router state is read.
 func d1Hermetic(t *testing.T, mode, budget string) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	writeRouterConfig(t, home, "")
 	t.Setenv("WALSY_SO_MODE", mode)
 	t.Setenv("EVREN_API_KEY", "d1-proof-key")
 	t.Setenv("WALSY_SO_ENDPOINT", "")

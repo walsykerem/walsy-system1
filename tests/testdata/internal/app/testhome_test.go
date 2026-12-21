@@ -2,6 +2,7 @@ package app
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -20,6 +21,17 @@ func TestMain(m *testing.M) {
 	}
 	old, had := os.LookupEnv("HOME")
 	_ = os.Setenv("HOME", dir)
+	// E1 promotion preconditions are granted for the suite's default HOME so
+	// gate tests reach their own guard. Tests that pin the refusal use their
+	// own HOME or clear the grant explicitly.
+	stateDir := filepath.Join(dir, routerDir)
+	if err := os.MkdirAll(stateDir, 0700); err != nil {
+		panic(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "config.txt"),
+		[]byte("m1_approval_owner=sim-suite\nso_go_confidence=0.9\n"), 0600); err != nil {
+		panic(err)
+	}
 	code := m.Run()
 	_ = os.RemoveAll(dir)
 	if had {

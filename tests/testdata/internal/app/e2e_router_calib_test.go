@@ -517,6 +517,7 @@ func w01_env(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	writeRouterConfig(t, home, "")
 	t.Setenv("WALSY_SO_MODE", "")
 	t.Setenv("EVREN_API_KEY", "")
 	t.Setenv("WALSY_SO_ENDPOINT", "")
@@ -1076,7 +1077,9 @@ func (s *w28_stub) all() []string {
 
 func w28_env(t *testing.T, answer string, blockOn int) (*decisionBridge, *w28_stub) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	writeRouterConfig(t, home, "")
 	t.Setenv("WALSY_SO_MODE", "")
 	t.Setenv("WALSY_SO_ENDPOINT", "")
 	t.Setenv("WALSY_ROUTER_DENY", "")
@@ -2080,9 +2083,10 @@ func TestSimM3w19RollbackSimulation(t *testing.T) {
 	w19SwapEndpoint(t, url)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	writeRouterConfig(t, home, "")
 	t.Setenv("EVREN_API_KEY", "test-key")
 	t.Setenv("WALSY_SO_MODE", "enforcing")
-	w19WriteSOConfig(t, "so_mode=enforcing\n")
+	w19WriteSOConfig(t, "so_mode=enforcing\nm1_approval_owner=sim-suite\nso_go_confidence=0.9\n")
 	routerReset()
 	t.Cleanup(routerReset)
 
@@ -2117,7 +2121,7 @@ func TestSimM3w19RollbackSimulation(t *testing.T) {
 	// Rollback: env cleared and config now advisory. The same no-cap frame is
 	// forwarded; one capped frame keeps emitting receipts after rollback.
 	t.Setenv("WALSY_SO_MODE", "")
-	w19WriteSOConfig(t, "so_mode=advisory\n")
+	w19WriteSOConfig(t, "so_mode=advisory\nm1_approval_owner=sim-suite\nso_go_confidence=0.9\n")
 	if got := soMode(); got != soModeAdvisory {
 		t.Fatalf("soMode after rollback = %q, want advisory", got)
 	}

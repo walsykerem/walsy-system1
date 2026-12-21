@@ -40,6 +40,7 @@ func TestR2DeferredLicenseNotCommittedOnBudgetDeny(t *testing.T) {
 	resetRouterForTest(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	writeRouterConfig(t, home, "")
 	t.Setenv("EVREN_API_KEY", "")
 	t.Setenv("WALSY_SO_MODE", soModeEnforcing)
 	t.Setenv("WALSY_ROUTER_RETRY_BUDGET", "1")

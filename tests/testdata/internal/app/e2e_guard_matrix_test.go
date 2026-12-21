@@ -910,6 +910,7 @@ func TestGrdRefusedWriteDoesNotPrimeGuard(t *testing.T) {
 func TestGrdRefusedDecisionDoesNotPrimeGuard(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	writeRouterConfig(t, home, "")
 	t.Setenv("WALSY_SO_MODE", "enforcing")
 	t.Setenv("WALSY_SO_APPROVER", "sim-r10-owner")
 	t.Setenv("EVREN_API_KEY", "sim-r10-test-key")

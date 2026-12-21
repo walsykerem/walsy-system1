@@ -306,6 +306,17 @@ func spawn(ep string) *client {
 	if err != nil {
 		die(err)
 	}
+	// Grant the E1 promotion preconditions so enforcing mode reaches the
+	// guards this transcript exercises. This is a test fixture, not a release
+	// approval: docs/TODO.md keeps M1 blocked.
+	stateDir := filepath.Join(home, ".walsy-system1")
+	if err := os.MkdirAll(stateDir, 0700); err != nil {
+		die(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "config.txt"),
+		[]byte("m1_approval_owner=relay56-suite\nso_go_confidence=0.9\n"), 0600); err != nil {
+		die(err)
+	}
 	cmd := exec.Command(resolveBin(), "cat")
 	env := make([]string, 0, len(os.Environ())+7)
 	for _, kv := range os.Environ() {

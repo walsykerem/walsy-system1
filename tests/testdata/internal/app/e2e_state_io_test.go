@@ -390,6 +390,7 @@ func gapE2ESetup(t *testing.T, mode string, status int, body string) (string, *g
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	writeRouterConfig(t, home, "")
 	t.Setenv("WALSY_SO_MODE", mode)
 	if mode == soModeEnforcing {
 		t.Setenv("WALSY_SO_APPROVER", "gap-e2e-owner")

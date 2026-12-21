@@ -833,7 +833,9 @@ var w29_question = soQuestion{Type: "choice", Criteria: map[string]string{"yes":
 
 func w29_base(t *testing.T) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	writeRouterConfig(t, home, "")
 	t.Setenv("WALSY_SO_MODE", "")
 	t.Setenv("EVREN_API_KEY", "sim-fa-test-key")
 	for _, k := range []string{
@@ -872,7 +874,9 @@ func w29_env(t *testing.T, extra ...string) []string {
 		}
 		env = append(env, kv)
 	}
-	env = append(env, "HOME="+t.TempDir(), "WALSY_SO_MODE=advisory")
+	home := t.TempDir()
+	writeRouterConfig(t, home, "")
+	env = append(env, "HOME="+home, "WALSY_SO_MODE=advisory")
 	return append(env, extra...)
 }
 
@@ -1326,6 +1330,7 @@ func w33_Home(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	writeRouterConfig(t, home, "")
 	t.Setenv("WALSY_SO_MODE", "")
 	return home
 }

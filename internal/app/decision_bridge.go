@@ -1400,6 +1400,14 @@ func (d *decisionBridge) enforcingGateLocked(guardKey string, request []byte, id
 		}
 		return rpcError(f.ID, -32001, msg), true
 	}
+	// E1: enforcement needs the promotion preconditions (M1 owner + SO-go >= 0.8)
+	// before it can turn a decision into a refusal. The one bounded SO probe
+	// carries the missing preconditions as questions, so the refusal has an
+	// auditable payload.
+	if m == "tools/call" && !promotionOK() {
+		routerAudit("gate", "reason", "promotion-missing", "status", "denied")
+		return block("blocked: promotion preconditions missing")
+	}
 	requestKey := guardKey
 	if len(f.ID) == 0 || bytes.Equal(bytes.TrimSpace(f.ID), []byte("null")) {
 		requestKey = ""
@@ -1441,10 +1449,6 @@ func (d *decisionBridge) enforcingGateLocked(guardKey string, request []byte, id
 			}
 		}
 	}
-	// E1: enforcement needs the promotion preconditions (M1 owner + SO-go >= 0.8)
-	// before it can turn a decision into a refusal. gate.go:314-317 already
-	// checks promotionOK before the POST; see INT-DB.md for the sim conflict
-	// that prevents a second, earlier guard here.
 	// Endpoint/key identity pinned at session start; drift fails closed only
 	// in enforcing mode. Advisory mode never consults the pin.
 	ident := d.decisionCall(request, identities).ident

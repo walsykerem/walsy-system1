@@ -11,7 +11,11 @@ import (
 
 func resetRouterForTest(t *testing.T) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	// E1 promotion preconditions are granted by default so gate tests reach
+	// their own guard. A test that pins the refusal overrides HOME again.
+	writeRouterConfig(t, home, "m1_approval_owner=sim-suite\nso_go_confidence=0.9\n")
 	// routerReset drains advisory SO work (transport_http.go) before it clears
 	// policy state, so a late routerRecord cannot land in the next test.
 	t.Cleanup(routerReset)
@@ -35,6 +39,11 @@ func clearRouterEnv(t *testing.T, key string) {
 
 func writeRouterConfig(t *testing.T, home, body string) {
 	t.Helper()
+	// E1 promotion preconditions are granted by default so gate tests reach
+	// their own guard. A test that pins the refusal passes its own HOME.
+	if !strings.Contains(body, "m1_approval_owner") {
+		body += "m1_approval_owner=sim-suite\nso_go_confidence=0.9\n"
+	}
 	dir := filepath.Join(home, routerDir)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)

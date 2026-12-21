@@ -171,7 +171,9 @@ func enforcingSO(t *testing.T, body string, calls *int32) {
 	orig := soEndpoint
 	soEndpoint = srv.URL
 	t.Cleanup(func() { soEndpoint = orig })
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	writeRouterConfig(t, home, "")
 	t.Setenv("WALSY_SO_MODE", "enforcing")
 	t.Setenv("EVREN_API_KEY", "test-key")
 	routerReset()

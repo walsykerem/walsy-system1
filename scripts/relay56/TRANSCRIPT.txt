@@ -1,6 +1,6 @@
 # relay56 live transcript
 timestamp: 2026-12-20T13:37:10Z
-harness: scripts/relay56/main.go sha256=787c7bb20d3f2390d85bca49baa93387c87c8fab0a9bea501524717ffa350c34
+harness: scripts/relay56/main.go sha256=f3e04c8ba7b17470bca72c9695988b75bf726a2cb9c4d42a834b9ba1c0be7903
 harness test: scripts/relay56/main_test.go sha256=cef563e20c8a038ad089cab504f61ba8ebaadce30bc456b34f98b9816d09a4e1
 harness unix shim: scripts/relay56/harness_unix.go sha256=5af521705fb4641b8edd8c34a27635764439fab4314caf0cb2099671b878e162
 harness windows shim: scripts/relay56/harness_windows.go sha256=33198cd379f6c4df0a389b8b6eb5bc152064d5f8412546c5e730e2a75d05e6c6
