@@ -2885,3 +2885,94 @@ func Test_w21_Q2_NoVerbatimDigest(t *testing.T) {
 		t.Errorf("Q2: sibling digest metadata unexpected: contract_version=%d hash_scope=%q", dj.ContractVersion, dj.Target.HashScope)
 	}
 }
+
+// An invalid Mcp-Session-Id must be refused before it can claim a pin. In
+// enforcing mode the handler answers a typed session error instead of creating
+// a session for a malformed id.
+func TestHtpInvalidSessionIDRejected(t *testing.T) {
+	htp_env(t)
+	t.Setenv("WALSY_SO_MODE", soModeEnforcing)
+	srv := httptest.NewServer(mcpHTTPHandlerUpstream(""))
+	t.Cleanup(srv.Close)
+
+	body := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)
+	for name, sid := range map[string]string{
+		"embedded space":  "bad id",
+		"over max length": strings.Repeat("s", maxSessionIDLen+1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp, out := htp_do(t, htp_client(), srv.URL, http.MethodPost, body, map[string]string{
+				mcpProtocolVersionHeader: "2025-06-18",
+				mcpSessionHeader:         sid,
+			})
+			htp_wantJSONError(t, resp, out, http.StatusServiceUnavailable, "decision unavailable (session pin)")
+		})
+	}
+}
+
+// htp_localFallback proves the wire path: SO answers empty or errors, the local
+// scorer still selects a candidate with reason local_fallback, and the frame is
+// served. The decision is read back from the router receipt sidecar.
+func htp_localFallback(t *testing.T, state string, soHandler http.HandlerFunc) {
+	t.Helper()
+	htp_env(t)
+	t.Setenv("WALSY_ROUTER_V2", "on")
+	t.Setenv("WALSY_SO_MODE", "")
+	t.Setenv("EVREN_API_KEY", "htp-local-fallback")
+	so := httptest.NewServer(soHandler)
+	t.Cleanup(so.Close)
+	oldEndpoint, oldTimeout := soEndpoint, soTimeout
+	soEndpoint, soTimeout = so.URL, 1500*time.Millisecond
+	t.Cleanup(func() { soEndpoint, soTimeout = oldEndpoint, oldTimeout })
+	routerReset()
+
+	srv := httptest.NewServer(mcpHTTPHandlerUpstream(""))
+	t.Cleanup(srv.Close)
+	body := []byte(fmt.Sprintf(`{"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"tools.pick","item":"tools.pick","state":%q,"need_label":true,"no_scratch":true,"safe":true,"reversible":true,"authority":true,"calibrated":true,"opt_in":true,"phase":"before-model"}}`, state))
+	resp, out := htp_do(t, htp_client(), srv.URL, http.MethodPost, body, map[string]string{
+		mcpProtocolVersionHeader: "2025-06-18",
+	})
+	if resp.StatusCode != http.StatusOK || !bytes.Equal(out, body) {
+		t.Fatalf("reply = %d %q, want 200 echo", resp.StatusCode, out)
+	}
+
+	path := filepath.Join(os.Getenv("HOME"), routerDir, routerReceiptName)
+	deadline := time.Now().Add(3 * time.Second)
+	var last string
+	for time.Now().Before(deadline) {
+		data, err := os.ReadFile(path)
+		if err == nil {
+			last = string(data)
+			for _, line := range strings.Split(strings.TrimSpace(last), "\n") {
+				var rec routerReceipt
+				if json.Unmarshal([]byte(line), &rec) != nil {
+					continue
+				}
+				if rec.Reason != "local_fallback" {
+					continue
+				}
+				if rec.Selected == "" || rec.Stage != "local" {
+					t.Fatalf("local_fallback receipt is incomplete: %+v", rec)
+				}
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("no local_fallback router receipt in %s; last contents %q", path, last)
+}
+
+func TestHtpLocalFallbackOnEmptySO(t *testing.T) {
+	htp_localFallback(t, "pick the tool for the empty answer", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"model":"clef","answers":{},"usage":{}}`)
+	})
+}
+
+func TestHtpLocalFallbackOnSOError(t *testing.T) {
+	htp_localFallback(t, "pick the tool for the error answer", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		http.Error(w, "so exploded", http.StatusInternalServerError)
+	})
+}
