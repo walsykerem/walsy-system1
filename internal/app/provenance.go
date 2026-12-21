@@ -33,6 +33,11 @@ var healthSink = struct {
 	degraded     bool
 }{denials: map[string]int{}}
 
+// soBreakerWasOpen latches that the SO breaker has been observed open, so a
+// degraded note clears on its close instead of on any closed read. Guarded by
+// healthSink.mu.
+var soBreakerWasOpen bool
+
 func recordDenial(reason string) {
 	healthSink.mu.Lock()
 	defer healthSink.mu.Unlock()
@@ -91,15 +96,20 @@ func healthFingerprintWithEndpoint(endpoint string) map[string]any {
 		denials[reason] = n
 		totalDenials += n
 	}
-	if !soBreakerOpen {
-		// The decision note is history; its degraded flag must not outlive the
-		// breaker that justified it.
+	// A degraded note is history; it clears once the breaker that justified it
+	// has actually been open and then closed. A note recorded without a trip
+	// (single SO failure below threshold) stays until the breaker cycles.
+	if soBreakerOpen {
+		soBreakerWasOpen = true
+	} else if soBreakerWasOpen {
 		healthSink.degraded = false
+		soBreakerWasOpen = false
 	}
 	decisionNote := healthSink.decisionNote
+	degraded := healthSink.degraded
 	healthSink.mu.Unlock()
 	healthState := "ok"
-	if soBreakerOpen {
+	if soBreakerOpen || degraded {
 		healthState = "degraded"
 	} else if totalDenials > 0 {
 		healthState = "denying"
