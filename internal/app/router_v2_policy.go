@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -38,6 +39,7 @@ const (
 	routerReasonContext       = "context"
 	routerReasonCapability    = "capability"
 	routerReasonSchema        = "schema"
+	routerReasonMCPPolicy     = "mcp_policy"
 )
 
 var routerDefaultComplexity = ComplexityThresholds{
@@ -77,6 +79,17 @@ func routerV2CanonicalPolicy(p RouterPolicy) RouterPolicy {
 	if p.RequiredDataPolicy != nil {
 		dp := *p.RequiredDataPolicy
 		out.RequiredDataPolicy = &dp
+	}
+	if p.MCPServers != nil {
+		servers := make(map[string]MCPPolicy, len(p.MCPServers))
+		for name, pol := range p.MCPServers {
+			pol.AllowedTools = append([]string{}, pol.AllowedTools...)
+			pol.AllowedHosts = append([]string{}, pol.AllowedHosts...)
+			sort.Strings(pol.AllowedTools)
+			sort.Strings(pol.AllowedHosts)
+			servers[name] = pol
+		}
+		out.MCPServers = servers
 	}
 	sort.Strings(out.RiskAllowlist)
 	sort.Strings(out.RequiredPermissions)
@@ -232,6 +245,21 @@ func ValidateRouterPolicy(p RouterPolicy) error {
 		if p.RequiredDataPolicy.ZDR == false && p.RequiredDataPolicy.Retention == "" &&
 			p.RequiredDataPolicy.Region == "" && p.RequiredDataPolicy.Tenant == "" {
 			return fmt.Errorf("policy required_data_policy is empty")
+		}
+	}
+	for name, pol := range p.MCPServers {
+		if strings.TrimSpace(name) == "" {
+			return fmt.Errorf("policy mcp server name must not be empty")
+		}
+		if pol.Server != "" && pol.Server != name {
+			return fmt.Errorf("policy mcp server %q must match its map key", pol.Server)
+		}
+		for _, set := range [][]string{pol.AllowedTools, pol.AllowedHosts} {
+			for _, s := range set {
+				if strings.TrimSpace(s) == "" {
+					return fmt.Errorf("policy mcp %q allowlist values must not be empty", name)
+				}
+			}
 		}
 	}
 	return nil
@@ -607,6 +635,144 @@ func redactGuardrailValue(v any) (any, bool) {
 	}
 }
 
+func (pol MCPPolicy) permitsTool(tool string) bool {
+	if tool == "" {
+		return false
+	}
+	return routerV2Contains(pol.AllowedTools, "*") || routerV2Contains(pol.AllowedTools, tool)
+}
+
+func (pol MCPPolicy) permitsHost(host string) bool {
+	if host == "" {
+		return false
+	}
+	host = strings.ToLower(host)
+	for _, h := range pol.AllowedHosts {
+		h = strings.ToLower(h)
+		if h == host || h == "*" {
+			return true
+		}
+	}
+	return false
+}
+
+// MCPAllowed is the server/tool allowlist check. An empty MCPServers map means
+// the operator configured no MCP policy, so V1 behaviour is unchanged. An
+// unknown server, a server with no matching tool, or a tool not listed is
+// refused with the fixed mcp_policy token.
+func (p RouterPolicy) MCPAllowed(server, tool string) (bool, string) {
+	if len(p.MCPServers) == 0 {
+		return true, ""
+	}
+	if server == "" {
+		for _, pol := range p.MCPServers {
+			if pol.permitsTool(tool) {
+				return true, ""
+			}
+		}
+		return false, routerReasonMCPPolicy
+	}
+	pol, ok := p.MCPServers[server]
+	if !ok || !pol.permitsTool(tool) {
+		return false, routerReasonMCPPolicy
+	}
+	return true, ""
+}
+
+// MCPCandidateAllowed applies the same rule to a candidate. The candidate's
+// own policy snapshot wins when the server is not in the live map, so a
+// manifest-enriched candidate is still judged by its declared allowlist.
+func (p RouterPolicy) MCPCandidateAllowed(c Candidate) (bool, string) {
+	if c.Kind != CandidateMCP && c.MCPPolicy == nil {
+		return true, ""
+	}
+	server, tool := "", c.Name
+	if c.MCPPolicy != nil {
+		server = c.MCPPolicy.Server
+	}
+	if server == "" {
+		server = c.Name
+	}
+	if _, ok := p.MCPServers[server]; ok || len(p.MCPServers) == 0 {
+		if len(p.MCPServers) == 0 && c.MCPPolicy == nil {
+			return true, ""
+		}
+		if len(p.MCPServers) == 0 {
+			if c.MCPPolicy.permitsTool(tool) {
+				return true, ""
+			}
+			return false, routerReasonMCPPolicy
+		}
+		return p.MCPAllowed(server, tool)
+	}
+	if c.MCPPolicy != nil && c.MCPPolicy.permitsTool(tool) {
+		return true, ""
+	}
+	return false, routerReasonMCPPolicy
+}
+
+// MCPUpstreamAllowed matches an upstream URL against the configured MCP
+// server host allowlists. With no MCPServers map it returns the zero policy
+// and true so V1 proxying is unchanged.
+func (p RouterPolicy) MCPUpstreamAllowed(upstream string) (MCPPolicy, bool) {
+	if len(p.MCPServers) == 0 {
+		return MCPPolicy{}, true
+	}
+	u, err := url.Parse(upstream)
+	if err != nil || u.Hostname() == "" {
+		return MCPPolicy{}, false
+	}
+	host, hostport := strings.ToLower(u.Hostname()), strings.ToLower(u.Host)
+	for name, pol := range p.MCPServers {
+		for _, allowed := range pol.AllowedHosts {
+			if mcpHostMatches(allowed, host, hostport) {
+				if pol.Server == "" {
+					pol.Server = name
+				}
+				return pol, true
+			}
+		}
+	}
+	return MCPPolicy{}, false
+}
+
+func mcpHostMatches(allowed, host, hostport string) bool {
+	a := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(allowed)), "/")
+	if a == "*" {
+		return true
+	}
+	if u, err := url.Parse(a); err == nil && u.Hostname() != "" {
+		a = strings.ToLower(u.Host)
+	}
+	return a == host || a == hostport
+}
+
+// mcpCallTarget extracts an MCP server and tool from a tools/call params
+// object. Common relay shapes are server/tool names and a server field next to
+// the tool name. A plain tool with no server stays outside MCP policy.
+func mcpCallTarget(params json.RawMessage) (server, tool string, ok bool) {
+	var call struct {
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
+	}
+	if json.Unmarshal(params, &call) != nil || call.Name == "" {
+		return "", "", false
+	}
+	name := strings.TrimSpace(call.Name)
+	if i := strings.IndexAny(name, "/:"); i > 0 && i < len(name)-1 {
+		return name[:i], name[i+1:], true
+	}
+	var args map[string]json.RawMessage
+	_ = json.Unmarshal(call.Arguments, &args)
+	for _, key := range []string{"mcp_server", "server"} {
+		var s string
+		if v, exists := args[key]; exists && json.Unmarshal(v, &s) == nil && s != "" {
+			return s, name, true
+		}
+	}
+	return "", "", false
+}
+
 // Permits runs the hard filters in contract order. A risk listed in ConfirmRisk
 // is confirm-gated rather than rejected, so the reason is reported by
 // FilterCandidates and a high-risk candidate is still permitted here.
@@ -622,6 +788,9 @@ func (p RouterPolicy) PermitsWithSignals(c Candidate, actor, signals []string) (
 	}
 	if !c.Verified {
 		return false, routerReasonUnverified
+	}
+	if ok, reason := p.MCPCandidateAllowed(c); !ok {
+		return false, reason
 	}
 	if !p.riskAllowed(c.Risk) && !routerV2Contains(p.ConfirmRisk, c.Risk) {
 		return false, routerReasonRisk
@@ -1040,6 +1209,11 @@ const routerV2PolicyFile = "router-v2-policy.json"
 // RouterPolicyPath is the live policy location. Empty when state is unavailable,
 // which callers treat as "defaults only".
 func RouterPolicyPath() string {
+	for _, key := range []string{"WALSY_ROUTER_POLICY", "WALSY_ROUTER_POLICY_PATH"} {
+		if p := strings.TrimSpace(os.Getenv(key)); p != "" {
+			return p
+		}
+	}
 	dir, err := stateDir()
 	if err != nil {
 		return ""
@@ -1065,6 +1239,8 @@ func LiveRouterPolicy() RouterPolicy {
 	}
 	st, err := os.Stat(path)
 	if err != nil || !st.Mode().IsRegular() {
+		livePolicyStamp = nil
+		livePolicyValue = DefaultRouterPolicy()
 		return livePolicyValue
 	}
 	if livePolicyStamp != nil && os.SameFile(livePolicyStamp, st) && livePolicyStamp.Size() == st.Size() && livePolicyStamp.ModTime().Equal(st.ModTime()) {

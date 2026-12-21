@@ -1303,6 +1303,14 @@ func (d *decisionBridge) enforcingGateLocked(guardKey string, request []byte, id
 			return block("blocked: " + v.Steer)
 		}
 	}
+	if m == "tools/call" {
+		if server, name, ok := mcpCallTarget(f.Params); ok {
+			if allowed, reason := LiveRouterPolicy().MCPAllowed(server, name); !allowed {
+				routerAudit("gate", "reason", reason, "mcp_server", server, "tool", name)
+				return block("blocked: " + reason)
+			}
+		}
+	}
 	// E1: enforcement needs the promotion preconditions (M1 owner + SO-go >= 0.8)
 	// before it can turn a decision into a refusal. gate.go:314-317 already
 	// checks promotionOK before the POST; see INT-DB.md for the sim conflict

@@ -18,11 +18,15 @@ func setForEnvelope(e stateEnvelope) CandidateSet {
 		// Only a locally known item is verified. An unknown item is still an
 		// observed candidate, but it is not certified by this registry.
 		_, known := decisionItemFor(e.Item)
-		items = append(items, Candidate{
+		c := Candidate{
 			ID: "tool:" + e.Item, Kind: CandidateTool, Name: e.Item,
 			Available: true, Verified: known, Risk: "low",
 			ToolSchemaHash: schemaHashForTool(e.Item),
-		})
+		}
+		if pol, tool, ok := mcpPolicyForItem(e.Item); ok {
+			c.Kind, c.Name, c.MCPPolicy = CandidateMCP, tool, pol
+		}
+		items = append(items, c)
 	}
 	steps, err := loadCombo()
 	if err == nil {
@@ -71,6 +75,37 @@ func setForEnvelope(e stateEnvelope) CandidateSet {
 		}
 	}
 	return NewCandidateSet("envelope", items)
+}
+
+// mcpPolicyForItem enriches an "server/tool" or "server:tool" item from the
+// live policy. A plain item that names a configured server is left to that
+// server's own tool check; an unknown item is not guessed into MCP.
+func mcpPolicyForItem(item string) (*MCPPolicy, string, bool) {
+	servers := LiveRouterPolicy().MCPServers
+	if len(servers) == 0 {
+		return nil, "", false
+	}
+	server, tool := "", ""
+	if i := strings.IndexAny(item, "/:"); i > 0 && i < len(item)-1 {
+		server, tool = item[:i], item[i+1:]
+	} else if _, ok := servers[item]; ok {
+		server, tool = item, "*"
+	} else {
+		for name, candidate := range servers {
+			if candidate.permitsTool(item) {
+				server, tool = name, item
+				break
+			}
+		}
+	}
+	pol, ok := servers[server]
+	if !ok {
+		return nil, "", false
+	}
+	pol.Server = server
+	pol.AllowedTools = append([]string(nil), pol.AllowedTools...)
+	pol.AllowedHosts = append([]string(nil), pol.AllowedHosts...)
+	return &pol, tool, true
 }
 
 var routerV2Cache = NewRouterCache(256)

@@ -230,3 +230,20 @@ func TestToolsDecideTable(t *testing.T) {
 		})
 	}
 }
+
+// A tools/call naming an MCP tool outside the policy fails closed with a
+// JSON-RPC error before the tool runs.
+func TestToolsServerMCPPolicyRefusesCall(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	writeMCPPolicy(t, RouterPolicy{MCPServers: map[string]MCPPolicy{
+		"github": {AllowedTools: []string{"read_file"}, AllowedHosts: []string{"api.github.com"}},
+	}})
+	replies := toolsSession(t, `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"github/delete_repo"}}`)
+	if len(replies) != 1 {
+		t.Fatalf("replies = %d", len(replies))
+	}
+	e, ok := replies[0]["error"].(map[string]any)
+	if !ok || !strings.Contains(fmt.Sprint(e["message"]), "mcp_policy") {
+		t.Fatalf("reply = %+v, want mcp_policy error", replies[0])
+	}
+}

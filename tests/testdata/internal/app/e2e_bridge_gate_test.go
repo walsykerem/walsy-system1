@@ -1433,3 +1433,21 @@ func TestBrgGuardrailRedactsResponse(t *testing.T) {
 		t.Fatalf("redacted reply is not valid JSON: %q", toClient.Bytes())
 	}
 }
+
+// An MCP server or tool outside the router policy is refused inside the
+// enforcing bridge before any upstream or SO work.
+func TestMCPPolicyRefusesEnforcingBridge(t *testing.T) {
+	resetRouterForTest(t)
+	t.Setenv("EVREN_API_KEY", "")
+	t.Setenv("WALSY_SO_MODE", soModeEnforcing)
+	writeMCPPolicy(t, RouterPolicy{MCPServers: map[string]MCPPolicy{
+		"github": {AllowedTools: []string{"read_file"}, AllowedHosts: []string{"api.github.com"}},
+	}})
+	d := newDecisionBridge()
+	frame := []byte(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"state":"clean up repo",` +
+		w28_caps + `,"name":"github/delete_repo"}}`)
+	out, blocked := d.enforcingGate(frame)
+	if !blocked || !strings.Contains(string(out), "mcp_policy") {
+		t.Fatalf("gate = %s blocked=%v, want mcp_policy refusal", out, blocked)
+	}
+}

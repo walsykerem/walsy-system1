@@ -103,6 +103,17 @@ func (s *ContentSignals) Codes() []string {
 	return out
 }
 
+// MCPPolicy is the router-side identity and network policy for one MCP
+// server. The sandbox profile name is enforced by the host; the router only
+// chooses and permits.
+type MCPPolicy struct {
+	Server         string   `json:"server,omitempty"`
+	AllowedTools   []string `json:"allowed_tools,omitempty"`
+	AllowedHosts   []string `json:"allowed_hosts,omitempty"`
+	RequireAuth    bool     `json:"require_auth,omitempty"`
+	SandboxProfile string   `json:"sandbox_profile,omitempty"`
+}
+
 // Candidate is one routable thing. ID is stable and is the SO criteria key.
 type Candidate struct {
 	ID           string        `json:"id"`
@@ -140,6 +151,7 @@ type Candidate struct {
 	ContentSignals           []string              `json:"content_signals,omitempty"`
 	Digest                   string                `json:"sha256,omitempty"`
 	SignedBy                 string                `json:"signed_by,omitempty"`
+	MCPPolicy                *MCPPolicy            `json:"mcp_policy,omitempty"`
 }
 
 // ComplexityThresholds bounds the local simple/complex classifier. Zero values
@@ -302,6 +314,7 @@ type RouterPolicy struct {
 	RequiredSchemaHash         string                `json:"required_schema_hash,omitempty"`
 	RequiredDataPolicy         *DataPolicy           `json:"required_data_policy,omitempty"`
 	ProviderAllowlist          []string              `json:"provider_allowlist,omitempty"`
+	MCPServers                 map[string]MCPPolicy  `json:"mcp_servers,omitempty"`
 }
 
 // PlanMode is the execution shape of one router plan.
