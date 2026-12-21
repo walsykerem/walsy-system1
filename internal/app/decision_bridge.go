@@ -1337,6 +1337,14 @@ func (d *decisionBridge) enforcingGateLocked(guardKey string, request []byte, id
 	if soMode() == "enforcing" && !allowed {
 		return block("blocked: tool denied by router policy")
 	}
+	// The V2 policy sees the same tool before the decision call. It stays a
+	// no-op under the default policy, so V1 behavior is unchanged.
+	if soMode() == "enforcing" && routerV2Enabled() {
+		if ok, reason := routerV2ToolGate(tool); !ok {
+			routerAudit("gate", "method", f.Method, "tool", tool, "reason", reason)
+			return block("blocked: " + reason)
+		}
+	}
 	// No SO latency charge: askSOQ keeps its own attempt counter, and charging
 	// the tool-call retry budget for oracle slowness refused the next call.
 	r, _, _ := safeDecideFrameDetailedChecked(d, request, ident)

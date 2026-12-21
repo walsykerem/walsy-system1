@@ -29,6 +29,80 @@ const (
 	RouterNeedsConfirmation CandidateStatus = "needs_confirmation"
 )
 
+// CandidateCapabilities is what a candidate can accept. Zero values mean
+// unknown, so a policy requirement is checked only when it is set.
+type CandidateCapabilities struct {
+	ContextTokens     int      `json:"context_tokens,omitempty"`
+	Modalities        []string `json:"modalities,omitempty"`
+	SupportsReasoning bool     `json:"supports_reasoning,omitempty"`
+	SupportsTools     bool     `json:"supports_tools,omitempty"`
+	StructuredOutput  bool     `json:"structured_output,omitempty"`
+}
+
+// CandidateRequirements is a policy minimum. A zero field is not required.
+type CandidateRequirements struct {
+	MinContextTokens int      `json:"min_context_tokens,omitempty"`
+	Modalities       []string `json:"modalities,omitempty"`
+	Reasoning        bool     `json:"reasoning,omitempty"`
+	Tools            bool     `json:"tools,omitempty"`
+	StructuredOutput bool     `json:"structured_output,omitempty"`
+}
+
+// DataPolicy is the retention, jurisdiction, ZDR and tenant posture of a
+// candidate. An empty field is unknown, and unknown never satisfies a
+// requirement.
+type DataPolicy struct {
+	Retention string `json:"retention,omitempty"`
+	Region    string `json:"region,omitempty"`
+	ZDR       bool   `json:"zdr,omitempty"`
+	Tenant    string `json:"tenant,omitempty"`
+}
+
+// ContentSignals is the deterministic code set derived from the request. It
+// carries no raw text: booleans plus one enum only.
+type ContentSignals struct {
+	PII        bool   `json:"pii,omitempty"`
+	Safety     bool   `json:"safety,omitempty"`
+	Jailbreak  bool   `json:"jailbreak,omitempty"`
+	Complexity string `json:"complexity,omitempty"`
+	Feedback   bool   `json:"feedback,omitempty"`
+}
+
+var routerV2SignalCodes = []string{"pii", "safety", "jailbreak", "complexity", "feedback"}
+
+// Codes returns the active signal codes in a fixed order.
+func (s *ContentSignals) Codes() []string {
+	if s == nil {
+		return nil
+	}
+	out := make([]string, 0, len(routerV2SignalCodes))
+	for _, code := range routerV2SignalCodes {
+		switch code {
+		case "pii":
+			if s.PII {
+				out = append(out, code)
+			}
+		case "safety":
+			if s.Safety {
+				out = append(out, code)
+			}
+		case "jailbreak":
+			if s.Jailbreak {
+				out = append(out, code)
+			}
+		case "complexity":
+			if s.Complexity != "" {
+				out = append(out, code)
+			}
+		case "feedback":
+			if s.Feedback {
+				out = append(out, code)
+			}
+		}
+	}
+	return out
+}
+
 // Candidate is one routable thing. ID is stable and is the SO criteria key.
 type Candidate struct {
 	ID           string        `json:"id"`
@@ -56,6 +130,16 @@ type Candidate struct {
 	EffectScope string `json:"effect_scope,omitempty"`
 	CostMicros  int64  `json:"cost_micros,omitempty"`
 	DeadlineMS  int    `json:"deadline_ms,omitempty"`
+
+	// Capabilities, schema and data policy narrow a candidate before scoring.
+	Capabilities             CandidateCapabilities `json:"capabilities,omitempty"`
+	ToolSchemaHash           string                `json:"tool_schema_hash,omitempty"`
+	ResponseFormat           string                `json:"response_format,omitempty"`
+	SupportsStructuredOutput bool                  `json:"supports_structured_output,omitempty"`
+	DataPolicy               *DataPolicy           `json:"data_policy,omitempty"`
+	ContentSignals           []string              `json:"content_signals,omitempty"`
+	Digest                   string                `json:"sha256,omitempty"`
+	SignedBy                 string                `json:"signed_by,omitempty"`
 }
 
 // ComplexityThresholds bounds the local simple/complex classifier. Zero values
@@ -72,6 +156,9 @@ type CandidateSet struct {
 	ID           string      `json:"id,omitempty"`
 	Items        []Candidate `json:"items"`
 	SnapshotHash string      `json:"snapshot_hash"`
+	// ManifestHash is the digest of the manifest file the set was discovered
+	// from. Empty for a locally built set.
+	ManifestHash string `json:"manifest_hash,omitempty"`
 }
 
 func NewCandidateSet(id string, items []Candidate) CandidateSet {
@@ -127,6 +214,7 @@ type RouterDecision struct {
 	Candidates   []string        `json:"candidates,omitempty"`
 	Fallback     string          `json:"fallback,omitempty"`
 	SnapshotHash string          `json:"snapshot_hash,omitempty"`
+	ManifestHash string          `json:"manifest_hash,omitempty"`
 	PolicyHash   string          `json:"policy_hash,omitempty"`
 	RawJEVHash   string          `json:"raw_jev_sha256,omitempty"`
 	Stage        string          `json:"stage,omitempty"`
@@ -170,33 +258,40 @@ type RouterSLO struct {
 
 // RouterPolicy is the V2 policy file shape.
 type RouterPolicy struct {
-	Version                  int                  `json:"version"`
-	MinConfidence            float64              `json:"min_confidence"`
-	TopK                     int                  `json:"top_k"`
-	SingleStageMaxCandidates int                  `json:"single_stage_max_candidates"`
-	RiskAllowlist            []string             `json:"risk_allowlist"`
-	RequiredPermissions      []string             `json:"required_permissions"`
-	ConfirmRisk              []string             `json:"confirm_risk"`
-	Objective                string               `json:"objective,omitempty"`
-	MaxCost                  int                  `json:"max_cost,omitempty"`
-	MaxLatencyMS             int64                `json:"max_latency_ms,omitempty"`
-	PreferredTier            string               `json:"preferred_tier,omitempty"`
-	LoadBalance              string               `json:"load_balance,omitempty"`
-	Complexity               ComplexityThresholds `json:"complexity,omitempty"`
-	AllowedEffectScopes      []string             `json:"allowed_effect_scopes,omitempty"`
-	MaxCostMicros            int64                `json:"max_cost_micros,omitempty"`
-	MaxDeadlineMS            int                  `json:"max_deadline_ms,omitempty"`
-	MaxInputBytes            int                  `json:"max_input_bytes,omitempty"`
-	MaxInputTokens           int                  `json:"max_input_tokens,omitempty"`
-	TimeoutMS                int                  `json:"timeout_ms,omitempty"`
-	MinEnvelopeScore         float64              `json:"min_envelope_score,omitempty"`
-	FallbackCandidate        string               `json:"fallback_candidate,omitempty"`
-	ConfirmationTTLSeconds   int                  `json:"confirmation_ttl_seconds,omitempty"`
-	Rollout                  RouterRollout        `json:"rollout,omitempty"`
-	SLO                      RouterSLO            `json:"slo,omitempty"`
-	CacheTTLSeconds          int                  `json:"cache_ttl_seconds,omitempty"`
-	ModelCatalogVersion      string               `json:"model_catalog_version,omitempty"`
-	PromptVersion            string               `json:"prompt_version,omitempty"`
+	Version                    int                   `json:"version"`
+	MinConfidence              float64               `json:"min_confidence"`
+	TopK                       int                   `json:"top_k"`
+	SingleStageMaxCandidates   int                   `json:"single_stage_max_candidates"`
+	RiskAllowlist              []string              `json:"risk_allowlist"`
+	RequiredPermissions        []string              `json:"required_permissions"`
+	ConfirmRisk                []string              `json:"confirm_risk"`
+	Objective                  string                `json:"objective,omitempty"`
+	MaxCost                    int                   `json:"max_cost,omitempty"`
+	MaxLatencyMS               int64                 `json:"max_latency_ms,omitempty"`
+	PreferredTier              string                `json:"preferred_tier,omitempty"`
+	LoadBalance                string                `json:"load_balance,omitempty"`
+	Complexity                 ComplexityThresholds  `json:"complexity,omitempty"`
+	AllowedEffectScopes        []string              `json:"allowed_effect_scopes,omitempty"`
+	MaxCostMicros              int64                 `json:"max_cost_micros,omitempty"`
+	MaxDeadlineMS              int                   `json:"max_deadline_ms,omitempty"`
+	MaxInputBytes              int                   `json:"max_input_bytes,omitempty"`
+	MaxInputTokens             int                   `json:"max_input_tokens,omitempty"`
+	TimeoutMS                  int                   `json:"timeout_ms,omitempty"`
+	MinEnvelopeScore           float64               `json:"min_envelope_score,omitempty"`
+	FallbackCandidate          string                `json:"fallback_candidate,omitempty"`
+	ConfirmationTTLSeconds     int                   `json:"confirmation_ttl_seconds,omitempty"`
+	Rollout                    RouterRollout         `json:"rollout,omitempty"`
+	SLO                        RouterSLO             `json:"slo,omitempty"`
+	CacheTTLSeconds            int                   `json:"cache_ttl_seconds,omitempty"`
+	ModelCatalogVersion        string                `json:"model_catalog_version,omitempty"`
+	PromptVersion              string                `json:"prompt_version,omitempty"`
+	ContentSignals             []string              `json:"content_signals,omitempty"`
+	SessionSignalWindowSeconds int                   `json:"session_signal_window_seconds,omitempty"`
+	RequiredCapabilities       CandidateRequirements `json:"required_capabilities,omitempty"`
+	RequireSchemaMatch         bool                  `json:"require_schema_match,omitempty"`
+	RequiredSchemaHash         string                `json:"required_schema_hash,omitempty"`
+	RequiredDataPolicy         *DataPolicy           `json:"required_data_policy,omitempty"`
+	ProviderAllowlist          []string              `json:"provider_allowlist,omitempty"`
 }
 
 // PlanMode is the execution shape of one router plan.
@@ -231,6 +326,7 @@ type routerReceipt struct {
 	JEVChoice    string   `json:"jev_choice,omitempty"`
 	Fallback     string   `json:"fallback,omitempty"`
 	SnapshotHash string   `json:"candidate_snapshot_hash,omitempty"`
+	ManifestHash string   `json:"manifest_hash,omitempty"`
 	PolicyHash   string   `json:"policy_hash,omitempty"`
 	RawJEVHash   string   `json:"raw_jev_sha256,omitempty"`
 	Candidates   []string `json:"candidates,omitempty"`
@@ -248,4 +344,5 @@ type RawJEVRecord struct {
 	Confidence    float64            `json:"confidence,omitempty"`
 	Probabilities map[string]float64 `json:"probabilities,omitempty"`
 	Reason        string             `json:"reason,omitempty"`
+	ManifestHash  string             `json:"manifest_hash,omitempty"`
 }
