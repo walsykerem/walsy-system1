@@ -241,6 +241,9 @@ func proxyHTTP(ctx context.Context, upstream string, body []byte, r *http.Reques
 		return proxyResult{status: http.StatusOK,
 			body: rpcError(requestID(body), -32001, "blocked: mcp_policy"), failed: true}
 	}
+	if denied := mcpAuthDenied(server, body, r); denied != nil {
+		return proxyResult{status: http.StatusOK, body: denied, failed: true}
+	}
 	authAllowed := server.Server != "" || len(policy.MCPServers) == 0
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, upstream, bytes.NewReader(body))
 	if err != nil {
@@ -329,6 +332,67 @@ func (d *decisionBridge) advisoryHTTPAtWithIdentity(home string, ctx context.Con
 // decisions run after response flush, never blocking or logging payloads.
 func mcpHTTPHandler() http.Handler { return mcpHTTPHandlerUpstream("") }
 
+// rpcErrorData is rpcError with the data object the MCP policy refusal carries.
+func rpcErrorData(id json.RawMessage, code int, msg, reason string) []byte {
+	if len(id) == 0 {
+		id = json.RawMessage("null")
+	}
+	p := struct {
+		JSONRPC string          `json:"jsonrpc"`
+		ID      json.RawMessage `json:"id"`
+		Error   struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+			Data    struct {
+				Reason string `json:"reason"`
+			} `json:"data"`
+		} `json:"error"`
+	}{JSONRPC: "2.0", ID: id}
+	p.Error.Code, p.Error.Message = code, msg
+	p.Error.Data.Reason = reason
+	b, _ := json.Marshal(p)
+	return append(b, '\n')
+}
+
+// mcpAuthDenied refuses a policy-matched server that requires Authorization
+// when the client sent none. The upstream never sees the request.
+func mcpAuthDenied(server MCPPolicy, body []byte, r *http.Request) []byte {
+	if !server.RequireAuth || r.Header.Get("Authorization") != "" {
+		return nil
+	}
+	return rpcErrorData(requestID(body), -32001, "blocked: mcp_policy auth_required", "mcp_policy")
+}
+
+// endHTTPSession retires a Streamable HTTP session. The pin slot keeps an
+// invalid identity until the idle TTL prunes it, so a later request with the
+// same Mcp-Session-Id is refused as unknown instead of pinning a new identity.
+func (d *decisionBridge) endHTTPSession(sid string) bool {
+	if !validSessionID(sid) {
+		return false
+	}
+	now := time.Now()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.pruneSessionPins(now)
+	if _, ok := d.sessionPins[sid]; !ok {
+		return false
+	}
+	d.sessionPins[sid] = pinnedSession{identity: sessionIdentity{valid: false}, lastSeen: now}
+	return true
+}
+
+func (d *decisionBridge) sessionEnded(sid string) bool {
+	if sid == "" {
+		return false
+	}
+	now := time.Now()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.pruneSessionPins(now)
+	p, ok := d.sessionPins[sid]
+	return ok && !p.identity.valid
+}
+
 // writeHTTPJSONError keeps the JSON-RPC endpoint's content type and no-store
 // policy consistent on rejection paths too.
 func writeHTTPJSONError(w http.ResponseWriter, status int, msg string) {
@@ -355,8 +419,31 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 		// MCP requires the negotiated version on every response, not only the
 		// ones that carry a frame: mirror it on the rejections below too.
 		setMCPProtocolVersion(w, r)
+		// The legacy echo endpoint is POST only; a proxied MCP endpoint owns
+		// the Streamable HTTP session a DELETE terminates.
+		if r.Method == http.MethodDelete && upstream != "" {
+			if !originAllowed(r) {
+				writeHTTPJSONError(w, http.StatusForbidden, "origin forbidden")
+				return
+			}
+			sid := r.Header.Get(mcpSessionHeader)
+			if !validSessionID(sid) {
+				writeHTTPJSONError(w, http.StatusBadRequest, "invalid session")
+				return
+			}
+			if !d.endHTTPSession(sid) {
+				writeHTTPJSONError(w, http.StatusNotFound, "unknown session")
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", http.MethodPost)
+			allow := http.MethodPost
+			if upstream != "" {
+				allow += ", " + http.MethodDelete
+			}
+			w.Header().Set("Allow", allow)
 			writeHTTPJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
@@ -391,6 +478,27 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 			writeHTTPJSONError(w, http.StatusBadRequest, "unsupported MCP protocol version")
 			return
 		}
+		// A terminated session must not pin a fresh identity or reach an
+		// upstream after its DELETE.
+		sid := r.Header.Get(mcpSessionHeader)
+		if d.sessionEnded(sid) {
+			writeHTTPJSONError(w, http.StatusNotFound, "unknown session")
+			return
+		}
+		// Auth policy is checked before the session pin and upstream spend.
+		if upstream != "" {
+			if server, allowed := LiveRouterPolicy().MCPUpstreamAllowed(upstream); allowed {
+				if denied := mcpAuthDenied(server, body, r); denied != nil {
+					routerAudit("gate", "reason", "mcp-auth-required", "method", f.Method)
+					mirrorSEP2243(w, r)
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("X-Content-Type-Options", "nosniff")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write(denied)
+					return
+				}
+			}
+		}
 		// Same runtime guardrail boundary as the bridge, applied to the HTTP
 		// body before a session pin or an SO call is spent on it.
 		if enforcing {
@@ -417,10 +525,13 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 		}
 
 		// Reserve the session pin only now: a request refused above (method,
-		// origin, body, frame, protocol version) must not consume one of the
-		// maxSessionPins slots that legitimate sessions need.
-		sid := r.Header.Get(mcpSessionHeader)
+		// origin, body, frame, protocol version, auth) must not consume one of
+		// the maxSessionPins slots that legitimate sessions need.
 		identity, pinned, fresh := d.sessionIdentityForRequest(sid)
+		if pinned && !identity.valid {
+			writeHTTPJSONError(w, http.StatusNotFound, "unknown session")
+			return
+		}
 		guardKey := ""
 		if enforcing {
 			guardKey = "http:" + strconv.FormatUint(httpGuardSeq.Add(1), 10)
