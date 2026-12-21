@@ -1,0 +1,25 @@
+# Karar Hattı Kontrol Listesi
+
+- [ ] 1. İstek doğrulama
+- [ ] 2. MCP araç/sunucu şema ve yetki kontrolü
+- [ ] 3. Oturum ve bağlam kimliği doğrulama
+- [ ] 4. Politika ve mod kontrolü (shadow/enforcing)
+- [ ] 5. Güvenlik ve guardrail kapısı
+- [ ] 6. Prompt injection ve gizli veri maskeleme
+- [ ] 7. Aday araç/hedef skorlama ve sıralama
+- [ ] 8. Güven/belirsizlik eşiği kontrolü
+- [ ] 9. Çakışma/tie-break çözümü
+- [ ] 10. Deterministik karar çıktısı
+- [ ] 11. Gerekçe ve sebep kodu üretimi
+- [ ] 12. Zaman aşımı yönetimi
+- [ ] 13. Tekrar deneme (retry) ve circuit breaker
+- [ ] 14. Güvenli fallback ve reddetme (deny/defer) yolu
+- [ ] 15. Maliyet/token/gecikme bütçesi
+- [ ] 16. Sürüm ve politika etiketi
+- [ ] 17. İzlenebilirlik (trace/span ID) ve denetim logu
+- [ ] 18. Yapılandırılmış metrik toplama
+- [ ] 19. Replay ve deterministik kayıt desteği
+- [ ] 20. Önbellekleme ve idempotency anahtarı
+- [ ] 21. Manuel/politika override denetimi
+- [ ] 22. Kısmi hata ve bağımlılık sağlığı kontrolü
+- [ ] 23. İhtiyaca göre çağrılma: 22 maddenin her biri ne zaman/hangi koşulda devreye giriyor, eksik tetikleyiciler
