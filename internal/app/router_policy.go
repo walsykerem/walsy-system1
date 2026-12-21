@@ -1,6 +1,8 @@
 package app
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -77,7 +79,7 @@ var routerAuditKeys = map[string]bool{
 	"method": true, "allow": true, "credits": true,
 	"source": true, "id": true, "nonce": true,
 	"prev": true, "head": true, "response_id": true,
-	"approver": true, "hash": true, "label": true,
+	"approver": true, "hash": true, "label": true, "trace_id": true,
 	"router_v2_status": true, "router_v2_selected": true, "router_v2_reason": true,
 	"router_v2_stage": true, "router_v2_policy_hash_prefix": true,
 }
@@ -344,6 +346,20 @@ func routerBreakerOpen(tool string) bool {
 	return false
 }
 
+// routerBreakerOpenState is the read-only view of one breaker: a tripped
+// failure or latency circuit stays open through its cooldown, and an
+// outstanding half-open lease reads as open without being renewed.
+func routerBreakerOpenState(b routerBreaker, now time.Time) bool {
+	if b.failures < routerState.threshold {
+		if b.latencyCount < 2 || b.latencyMedian() <= routerState.latencyThreshold {
+			return false
+		}
+	}
+	if now.Sub(b.last) < routerState.cooldown {
+		return true
+	}
+	return b.halfOpen
+}
 // routerBreakerOpenReadOnly reports breaker state without leasing a half-open
 // probe, for health reads that must not consume the next real call's lease.
 func routerBreakerOpenReadOnly(tool string) bool {
@@ -354,16 +370,7 @@ func routerBreakerOpenReadOnly(tool string) bool {
 	if !ok {
 		return false
 	}
-	b := routerState.breakers[name]
-	if b.failures < routerState.threshold {
-		if b.latencyCount < 2 || b.latencyMedian() <= routerState.latencyThreshold {
-			return false
-		}
-	}
-	if time.Since(b.last) < routerState.cooldown {
-		return true
-	}
-	return b.halfOpen
+	return routerBreakerOpenState(routerState.breakers[name], time.Now())
 }
 
 // routerRecentLatencyReadOnly returns the breaker's median latency in whole
@@ -382,6 +389,21 @@ func routerRecentLatencyReadOnly(tool string) int64 {
 		return 0
 	}
 	return b.latencyMedian().Milliseconds()
+}
+
+// breakerSnapshotReadOnly copies every breaker name and its open state without
+// leasing a probe, so one health read covers SO, provider, combo and MCP
+// upstream breakers without changing any of them.
+func breakerSnapshotReadOnly() map[string]bool {
+	routerMu.Lock()
+	defer routerMu.Unlock()
+	routerInitLocked()
+	now := time.Now()
+	out := make(map[string]bool, len(routerState.breakers))
+	for name, b := range routerState.breakers {
+		out[name] = routerBreakerOpenState(b, now)
+	}
+	return out
 }
 
 // routerRouteOrder ranks candidate names without probing or consuming a
@@ -444,6 +466,30 @@ func warnAuditUnavailable(err error) {
 	})
 }
 
+// routerTraceID derives trace_id from what routerAudit already receives: the
+// request frame is not in scope here and callers are outside this file, so the
+// strongest correlation field the caller passed wins, and a row with none gets
+// a stable digest of its own allowlisted fields.
+func routerTraceID(fields map[string]string) string {
+	for _, k := range []string{"id", "response_id", "nonce", "hash", "prev", "head"} {
+		if v := fields[k]; v != "" {
+			return v
+		}
+	}
+	keys := make([]string, 0, len(fields))
+	for k := range fields {
+		if k != "ts" && k != "trace_id" {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	h := sha256.New()
+	for _, k := range keys {
+		_, _ = fmt.Fprintf(h, "%d:%s%d:%s", len(k), k, len(fields[k]), fields[k])
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
 // routerAudit appends a redacted JSONL record to ~/.walsy-system1/audit.jsonl.
 // Only allowlisted keys and sanitized name/bucket values reach disk.
 func routerAudit(event string, kv ...string) {
@@ -469,6 +515,9 @@ func routerAudit(event string, kv ...string) {
 	}
 	if len(kv)%2 != 0 {
 		fields["bucket"] = "odd_kv"
+	}
+	if _, ok := fields["trace_id"]; !ok {
+		fields["trace_id"] = routerTraceID(fields)
 	}
 	line, err := json.Marshal(fields)
 	if err != nil {
