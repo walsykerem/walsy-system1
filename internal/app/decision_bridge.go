@@ -534,7 +534,13 @@ func cacheResult(r routeResult) cachedDecision {
 	}
 	// Label is stored verbatim, never synthesized: a hit must expose exactly
 	// the label the live admit exposed. The typed choice stays in Choice.
-	return cachedDecision{Choice: "yes", ConfBucket: r.ConfBucket, Reason: "margin=1", Label: r.Label, Steer: r.Steer,
+	// Reason keeps the live admit reason; cachedResult still serves "cache-hit"
+	// as the hit's route reason, but the cell no longer invents a margin.
+	reason := r.Reason
+	if reason == "" {
+		reason = "so-admit"
+	}
+	return cachedDecision{Choice: "yes", ConfBucket: r.ConfBucket, Reason: reason, Label: r.Label, Steer: r.Steer,
 		StrictPass: r.StrictPass}
 }
 
@@ -960,6 +966,7 @@ func (d *decisionBridge) decideFrameDetailedInner(raw []byte, identities ...sess
 	keyHash := gateKeyBytes(params, soCapability())
 	r := d.decideWithKey(params, &keyHash, ident)
 	tool := toolName(f.Params)
+	trace, span := traceSpanFor(f, "decision")
 	det := receiptDetails{
 		Force:     true, // every in-scope frame is chained, including local passes
 		GateKey:   hex.EncodeToString(keyHash[:]),
@@ -968,6 +975,8 @@ func (d *decisionBridge) decideFrameDetailedInner(raw []byte, identities ...sess
 		Choice:    safeReceiptField(r.LastDecision.Choice),
 		LatencyMS: r.LastDecision.LatencyMS,
 		FrameID:   safeReceiptField(receiptFrameID(f)),
+		TraceID:   trace,
+		SpanID:    span,
 		TS:        time.Now().UTC().Format(time.RFC3339),
 		Identity:  &ident,
 	}
@@ -992,6 +1001,7 @@ func (d *decisionBridge) decideFrameDetailedInner(raw []byte, identities ...sess
 
 type receiptDetails struct {
 	Event, GateKey, Item, Phase, Choice, Outcome, FrameID, TS string
+	TraceID, SpanID                                           string
 	LatencyMS                                                 int64
 	Force                                                     bool // outbound receipts are recorded even for local passes
 	Identity                                                  *sessionIdentity
@@ -1033,6 +1043,32 @@ func receiptFrameID(f frame) string {
 	}
 	h := sha256.Sum256(f.Raw)
 	return hex.EncodeToString(h[:])[:16]
+}
+
+// policyVersion labels the gate-key policy a receipt or metric was produced
+// under. It is the same version keyPolicyBytes folds into every gate key, so a
+// stored decision and its key can be matched without the key itself.
+func policyVersion() string { return keyPolicyVersion }
+
+// traceIDFor correlates every record of one JSON-RPC exchange. The frame id is
+// the only identifier the relay preserves on both the request and its response
+// (no inbound traceparent reaches a stdio MCP frame), so it is hashed instead
+// of minting a random id that the response could not inherit.
+func traceIDFor(f frame) string {
+	h := sha256.Sum256([]byte("trace\x00" + receiptFrameID(f)))
+	return hex.EncodeToString(h[:])[:32]
+}
+
+// spanIDFor names one operation inside a trace. Raw frame bytes are part of the
+// digest so a retransmitted id still gets a distinct span.
+func spanIDFor(trace string, f frame, event string) string {
+	h := sha256.Sum256([]byte("span\x00" + trace + "\x00" + event + "\x00" + string(f.Raw)))
+	return hex.EncodeToString(h[:])[:16]
+}
+
+func traceSpanFor(f frame, event string) (string, string) {
+	trace := traceIDFor(f)
+	return trace, spanIDFor(trace, f, event)
 }
 
 func rpcIDKey(raw json.RawMessage) string {
@@ -1233,6 +1269,7 @@ func (d *decisionBridge) emitReceiptDetailed(r routeResult, method, tool string,
 		Source: "so", GateKey: det.GateKey, Item: det.Item, Phase: det.Phase,
 		Choice: det.Choice, AdmitDeny: admit, Outcome: outcome,
 		LatencyMS: det.LatencyMS, FrameID: det.FrameID, TS: det.TS,
+		TraceID: det.TraceID, SpanID: det.SpanID, PolicyVersion: policyVersion(),
 	}
 	pin, endpoint := d.pinIdentity()
 	if det.Identity != nil {
@@ -1276,6 +1313,15 @@ func receiptSignatureWithPin(rec receipt, pin []byte) string {
 	for _, part := range []string{rec.Event, rec.Decision, rec.Reason, rec.Method, rec.Tool,
 		rec.Bucket, rec.FrameID, rec.TS, rec.AdmitDeny, rec.Outcome, rec.Item, rec.GateKey,
 		strconv.FormatInt(rec.LatencyMS, 10), strconv.FormatInt(rec.ExpiresAt, 10)} {
+		_, _ = m.Write([]byte(part))
+		_, _ = m.Write([]byte{0})
+	}
+	// Appended only when present so a receipt signed before these fields
+	// existed still verifies against the same HMAC.
+	for _, part := range []string{rec.PolicyVersion, rec.TraceID, rec.SpanID} {
+		if part == "" {
+			continue
+		}
 		_, _ = m.Write([]byte(part))
 		_, _ = m.Write([]byte{0})
 	}
@@ -1490,8 +1536,11 @@ func (d *decisionBridge) enforcingGateLocked(guardKey string, request []byte, id
 		}
 	}
 	allowed := routerAllow(tool)
+	// The audit schema has no first-class trace columns yet; id/response_id are
+	// its existing correlation slots, so a row can be joined to its receipt.
+	trace, span := traceSpanFor(f, "gate")
 	routerAudit("gate", "method", f.Method, "tool", tool,
-		"allow", strconv.FormatBool(allowed))
+		"allow", strconv.FormatBool(allowed), "id", trace, "response_id", span)
 	if soMode() == "enforcing" && !allowed {
 		return block("blocked: tool denied by router policy")
 	}
@@ -1506,7 +1555,9 @@ func (d *decisionBridge) enforcingGateLocked(guardKey string, request []byte, id
 	// No SO latency charge: askSOQ keeps its own attempt counter, and charging
 	// the tool-call retry budget for oracle slowness refused the next call.
 	r, _, _ := safeDecideFrameDetailedChecked(d, request, ident)
-	routerAudit("decision", "method", f.Method, "decision", r.Decision, "reason", r.Reason)
+	trace, span = traceSpanFor(f, "decision")
+	routerAudit("decision", "method", f.Method, "decision", r.Decision, "reason", r.Reason,
+		"id", trace, "response_id", span)
 	// GOV-1: enforcing mode relays nothing the gate refused. Any deny - an SO
 	// outage, a local guard (open breaker / full POST cap) or a decision panic -
 	// is a refusal, and guessing at it from the log ring let guard denials slip
@@ -1691,14 +1742,24 @@ func scrubStrings(v any) any {
 	}
 }
 
-func scrubbedMirror(request []byte) []byte {
+// maskedRelayFrame is the observation copy of a relayed frame. The functional
+// relay stays byte-for-byte; every mirrored, audited or replayed copy goes
+// through this one projection so a secret cannot leak through a path that
+// forgot cleanUser. Undecodable input projects to an empty object, never to the
+// original bytes.
+func maskedRelayFrame(frame []byte) []byte {
 	var obj any
-	if json.Unmarshal(request, &obj) != nil {
+	if json.Unmarshal(frame, &obj) != nil {
 		return []byte(`{}`)
 	}
-	b, _ := json.Marshal(scrubStrings(cleanUser(obj)))
+	b, err := json.Marshal(scrubStrings(cleanUser(obj)))
+	if err != nil {
+		return []byte(`{}`)
+	}
 	return b
 }
+
+func scrubbedMirror(request []byte) []byte { return maskedRelayFrame(request) }
 
 const mirrorCanaryMaxInFlight = 8
 
@@ -2074,8 +2135,11 @@ func (d *decisionBridge) inspectServerResponse(frame []byte, enforcing bool) {
 		r, _ = d.decideFrameDetailed(frame)
 	}
 	f, _ := decodeFrame(frame)
+	trace, span := traceSpanFor(f, "outbound_response")
 	det := receiptDetails{Event: "outbound_response", Force: true,
 		FrameID: safeReceiptField(receiptFrameID(f)),
+		TraceID: trace,
+		SpanID:  span,
 		TS:      time.Now().UTC().Format(time.RFC3339)}
 	d.emitReceiptDetailed(r, "response", "", det)
 	d.routerPostCheck(frame, 0)
