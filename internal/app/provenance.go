@@ -78,6 +78,8 @@ func healthFingerprintWithEndpoint(endpoint string) map[string]any {
 		host = u.Host
 	}
 	admit := admitStats.snapshot()
+	soBreakerOpen := routerBreakerOpenReadOnly("systemone")
+	breakers := breakerSnapshotReadOnly()
 	healthSink.mu.Lock()
 	denials := make(map[string]int, len(healthSink.denials))
 	totalDenials := 0
@@ -85,17 +87,23 @@ func healthFingerprintWithEndpoint(endpoint string) map[string]any {
 		denials[reason] = n
 		totalDenials += n
 	}
-	decisionNote, degraded := healthSink.decisionNote, healthSink.degraded
+	if !soBreakerOpen {
+		// The decision note is history; its degraded flag must not outlive the
+		// breaker that justified it.
+		healthSink.degraded = false
+	}
+	decisionNote := healthSink.decisionNote
 	healthSink.mu.Unlock()
 	healthState := "ok"
-	if degraded {
+	if soBreakerOpen {
 		healthState = "degraded"
 	} else if totalDenials > 0 {
 		healthState = "denying"
 	}
+	providers, combo, mcpUpstream := breakerSlots(breakers)
 
 	return map[string]any{
-		"ok":               true,
+		"ok":               healthState != "degraded",
 		"build_sha":        healthBuildSHA,
 		"vcs_modified":     buildInfoValue("vcs.modified") == "true",
 		"items_sha256":     hex.EncodeToString(items[:]),
@@ -113,8 +121,12 @@ func healthFingerprintWithEndpoint(endpoint string) map[string]any {
 			"total": totalDenials, "reasons": denials,
 		},
 		"so_health": map[string]any{
-			"breaker_open": routerBreakerOpen("systemone"),
+			"breaker_open": soBreakerOpen,
 			"state":        healthState,
+			"breakers":     breakers,
+			"providers":    providers,
+			"combo":        combo,
+			"mcp_upstream": mcpUpstream,
 		},
 		"degraded": healthState == "degraded",
 		"release_aliases": []string{
@@ -129,4 +141,40 @@ func healthFingerprintWithEndpoint(endpoint string) map[string]any {
 			},
 		},
 	}
+}
+
+// breakerSlots groups the breaker snapshot into the upstream classes the health
+// surface reports. Configured providers and combo steps appear even before
+// their first call (closed); leftover keys are MCP upstream tool breakers.
+func breakerSlots(open map[string]bool) (providers, combo, mcpUpstream map[string]bool) {
+	providers = make(map[string]bool)
+	if reg, err := loadRegistry(); err == nil {
+		for _, p := range reg {
+			providers[p.Name] = open[p.Name]
+		}
+	}
+	combo = make(map[string]bool)
+	if steps, err := loadCombo(); err == nil {
+		for _, s := range steps {
+			name := s.Provider
+			if s.Model != "" {
+				name += "/" + s.Model
+			}
+			combo[name] = open[name]
+		}
+	}
+	mcpUpstream = make(map[string]bool)
+	for name, isOpen := range open {
+		if name == "systemone" {
+			continue
+		}
+		if _, ok := providers[name]; ok {
+			continue
+		}
+		if _, ok := combo[name]; ok {
+			continue
+		}
+		mcpUpstream[name] = isOpen
+	}
+	return providers, combo, mcpUpstream
 }
