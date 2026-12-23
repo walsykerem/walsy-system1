@@ -198,7 +198,9 @@ func saveCustomProvider(name, base, keyEnv string) error {
 		if err != nil {
 			return err
 		}
-		lines, err := parseRegistryLines(data)
+		// A poisoned line must not block overwriting its own provider: the
+		// rewrite below writes only the lines that still parse.
+		lines, _, err := parseRegistryLinesForEdit(data)
 		if err != nil {
 			return err
 		}
@@ -211,10 +213,12 @@ func saveCustomProvider(name, base, keyEnv string) error {
 		prevBase := bakedBase(name)
 		for _, p := range lines {
 			if p.Name == name {
-				// The form has no cost field; replacing a line must not silently
-				// drop an explicit loopback slot marker. Later duplicate lines win
-				// on load, so the last cost is the effective one.
+				// The form has no cost or meta field; replacing a line must not
+				// silently drop an explicit loopback slot marker or the data
+				// policy V2 routing reads. Later duplicate lines win on load, so
+				// the last values are the effective ones.
 				next.Cost = p.Cost
+				next.Meta = p.Meta
 				prevBase = p.Base
 			}
 		}
@@ -356,12 +360,36 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	// a stale provider list after a write.
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
 }
 
 func writeAPIError(w http.ResponseWriter, msg string) {
 	writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": msg})
+}
+
+// promptStateProblem reports why prompts.json cannot be read. loadPrompts
+// swallows every read error and returns no prompts, so without this check the
+// API would answer 200 with the built-in default while the operator's file is
+// corrupt or unreadable.
+func promptStateProblem() string {
+	path, err := promptsPath()
+	if err != nil {
+		return "unavailable"
+	}
+	data, err := readStateFile(path)
+	if err != nil {
+		return "unreadable"
+	}
+	if len(data) == 0 {
+		return ""
+	}
+	var ps []Prompt
+	if json.Unmarshal(data, &ps) != nil {
+		return "corrupt"
+	}
+	return ""
 }
 
 const maxRequestBytes = 1 << 16
@@ -505,6 +533,21 @@ var (
 
 // applyProviderSheet is the single trust boundary for both JSON and form saves.
 // preserveModels=true keeps the stored model list (form posts only edit the key).
+// rollbackSnapshots restores in reverse order and names every file it could not
+// restore. It never echoes the restored values, only their base names.
+func rollbackSnapshots(applied []stateFileSnapshot) error {
+	failed := make([]string, 0)
+	for i := len(applied) - 1; i >= 0; i-- {
+		if err := applied[i].restore(); err != nil {
+			failed = append(failed, filepath.Base(applied[i].path))
+		}
+	}
+	if len(failed) == 0 {
+		return nil
+	}
+	return fmt.Errorf("rollback failed for %s", strings.Join(failed, ", "))
+}
+
 func applyProviderSheet(req sheetProviderRequest, preserveModels bool) error {
 	if req.Name == "" || isDemoName(req.Name) {
 		return errInvalidProvider
@@ -605,10 +648,11 @@ func applyProviderSheet(req sheetProviderRequest, preserveModels bool) error {
 			}
 		}
 		applied := make([]stateFileSnapshot, 0, 3)
-		rollback := func() {
-			for i := len(applied) - 1; i >= 0; i-- {
-				_ = applied[i].restore()
+		rollback := func(base error) error {
+			if rbErr := rollbackSnapshots(applied); rbErr != nil {
+				return fmt.Errorf("%w (%v)", base, rbErr)
 			}
+			return base
 		}
 		apply := func(path string, write func() error) error {
 			snap, err := snapshotStateFile(path)
@@ -623,13 +667,11 @@ func applyProviderSheet(req sheetProviderRequest, preserveModels bool) error {
 		if needModels {
 			if comboChanged {
 				if err := apply(comboPath, func() error { return writeComboLocked(nextCombo) }); err != nil {
-					rollback()
-					return errStateWriteFailed
+					return rollback(errStateWriteFailed)
 				}
 			}
 			if err := apply(modelsPath, func() error { return writeModelsLocked(nextModels) }); err != nil {
-				rollback()
-				return errStateWriteFailed
+				return rollback(errStateWriteFailed)
 			}
 		}
 		// The key is committed last: duplicate and limit checks happen before
@@ -637,14 +679,12 @@ func applyProviderSheet(req sheetProviderRequest, preserveModels bool) error {
 		if keyAction {
 			if req.ClearKey {
 				if err := apply(keyPath, func() error { return removeStateFile(keyPath) }); err != nil {
-					rollback()
-					return errStateWriteFailed
+					return rollback(errStateWriteFailed)
 				}
 			} else {
 				nextKeys := append(keys, req.Key)
 				if err := apply(keyPath, func() error { return writeKeyList(req.Name, nextKeys) }); err != nil {
-					rollback()
-					return err
+					return rollback(err)
 				}
 			}
 		}
@@ -821,10 +861,7 @@ func toComboSteps(view providersResponse, steps []stateStep) ([]ComboStep, error
 func toComboStepsWithKeys(view providersResponse, steps []stateStep, keys map[string][]string) []ComboStep {
 	runSteps := make([]ComboStep, 0, len(steps))
 	for _, s := range steps {
-		name := s.Provider
-		if s.Model != "" {
-			name += "/" + s.Model
-		}
+		name := providerBreakerKey(s.Provider, s.Model)
 		step := ComboStep{Name: name, Base: providerBase(view, s.Provider), Weight: s.Weight, Cost: providerCost(view, s.Provider), Model: s.Model}
 		// First stored key of the provider; a rejected key then fails over to the
 		// next step instead of being reported as a reachable winner.
@@ -1154,6 +1191,10 @@ func NewDashboardHandler() http.Handler {
 		case "/api/system-prompt":
 			switch r.Method {
 			case http.MethodGet:
+				if why := promptStateProblem(); why != "" {
+					writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "prompt state " + why})
+					return
+				}
 				writeJSON(w, http.StatusOK, map[string]any{"prompt": loadSystemPrompt()})
 			case http.MethodPost:
 				if !sameOrigin(r) {
@@ -1206,6 +1247,10 @@ func NewDashboardHandler() http.Handler {
 		case "/api/prompts":
 			switch r.Method {
 			case http.MethodGet:
+				if why := promptStateProblem(); why != "" {
+					writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "prompt state " + why})
+					return
+				}
 				writeJSON(w, http.StatusOK, loadPrompts())
 			case http.MethodPost:
 				if !sameOrigin(r) {
@@ -1513,6 +1558,14 @@ func handleRouterRouteTest(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, "invalid request")
 		return
 	}
+	// The raw scan sees only pre-unescape text, and the assignment regex knows
+	// only its listed key names. Scan the decoded values too, so an escape or an
+	// unknown key cannot carry a credential into the router.
+	var decoded any
+	if json.Unmarshal(raw, &decoded) == nil && guardrailSecretHitValue(decoded) {
+		writeAPIError(w, "secret in request")
+		return
+	}
 	policy := DefaultRouterPolicy()
 	if req.Policy != nil {
 		if err := ValidateRouterPolicy(*req.Policy); err != nil {
@@ -1540,6 +1593,35 @@ func handleRouterRouteTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, dec)
+}
+
+// guardrailSecretHitValue scans every string in a decoded JSON value. A string
+// field is judged as "key: value" as well, so the assignment heuristic still
+// applies after unescaping changed the text the raw scan saw.
+func guardrailSecretHitValue(v any) bool {
+	switch x := v.(type) {
+	case string:
+		return guardrailSecretHit(x)
+	case []any:
+		for _, e := range x {
+			if guardrailSecretHitValue(e) {
+				return true
+			}
+		}
+	case map[string]any:
+		for k, e := range x {
+			if s, ok := e.(string); ok {
+				if guardrailSecretHit(k + ": " + s) {
+					return true
+				}
+				continue
+			}
+			if guardrailSecretHitValue(e) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // writeNotFound answers a browser with the styled page and anything else with

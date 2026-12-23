@@ -150,7 +150,15 @@ func (a *RouterAdmission) Admit(scope, pin string, tokens int, q RouterQuota, no
 		}
 		if limit > 1 {
 			active := 0
-			for _, evs := range m.scopeEvents {
+			for name, evs := range m.scopeEvents {
+				// Prune every scope, not just the caller: idle scopes would
+				// otherwise stay "active" forever and starve the live ones.
+				evs = pruneRouterAdmitEvents(evs, cutoff)
+				if len(evs) == 0 {
+					delete(m.scopeEvents, name)
+				} else {
+					m.scopeEvents[name] = evs
+				}
 				if len(evs) > 0 {
 					active++
 				}

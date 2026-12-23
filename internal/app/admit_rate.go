@@ -1,6 +1,7 @@
 package app
 
 import (
+	"math"
 	"strconv"
 	"sync"
 )
@@ -51,6 +52,11 @@ func (w *admitWindow) record(admitted bool, reason ...string) {
 	}
 	emit := w.n%100 == 0
 	n, admits, blocked := w.n, w.admits, w.blocked
+	if emit {
+		// Reset so the next row is a real 100-decision window, not a lifetime
+		// total wearing a window100 label.
+		w.n, w.admits, w.blocked = 0, 0, 0
+	}
 	w.mu.Unlock()
 	if !emit {
 		return
@@ -58,19 +64,31 @@ func (w *admitWindow) record(admitted bool, reason ...string) {
 	routerAudit("admit_rate", "count", strconv.Itoa(admits),
 		"status", "window100", "reason", strconv.Itoa(blocked))
 	cfg := readSOConfig()
-	base, err := strconv.ParseFloat(cfg["admit_baseline"], 64)
-	if err != nil {
-		base = 0.8
-	}
-	tol, err := strconv.ParseFloat(cfg["drift_tolerance"], 64)
-	if err != nil {
-		tol = 0.1
-	}
-	rate := float64(admits) / float64(n)
-	if rate < base-tol || rate > base+tol {
+	base := admitRateFloat(cfg["admit_baseline"], 0.8, 0, 1)
+	tol := admitRateFloat(cfg["drift_tolerance"], 0.1, 0, 1)
+	if admitRateDrifted(admits, n, base, tol) {
 		routerAudit("drift_alarm", "count", strconv.Itoa(admits),
 			"status", "window100", "reason", "admit_baseline")
 	}
+}
+
+// admitRateFloat rejects NaN, infinities and out-of-range values. ParseFloat
+// accepts all of them, and a NaN baseline or a negative tolerance silently
+// disables or inverts the drift alarm.
+func admitRateFloat(raw string, def, min, max float64) float64 {
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < min || v > max {
+		return def
+	}
+	return v
+}
+
+func admitRateDrifted(admits, n int, base, tol float64) bool {
+	if n <= 0 {
+		return false
+	}
+	rate := float64(admits) / float64(n)
+	return rate < base-tol || rate > base+tol
 }
 
 // snapshot returns a copy of the window counters under the mutex.

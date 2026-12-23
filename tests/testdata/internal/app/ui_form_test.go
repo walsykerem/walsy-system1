@@ -277,6 +277,37 @@ func TestUIKeyAddRefusals(t *testing.T) {
 	}
 }
 
+// A remove must follow the key the operator saw, not a list position that a
+// second tab can shift, and the sheet must carry that identity.
+func TestUIKeyRemoveUsesStableIdentity(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	h := NewDashboardHandler()
+	postFormTest(t, h, "/ui/providers", addProviderForm("KeyHost", "https://key.example/v1", "KEYHOST_KEY"))
+	for _, k := range []string{"key-a", "key-b", "key-c"} {
+		postFormTest(t, h, "/ui/providers/keys", url.Values{"name": {"KeyHost"}, "action": {"add"}, "key": {k}})
+	}
+	keys, err := loadKeys("KeyHost")
+	if err != nil || len(keys) != 3 {
+		t.Fatalf("keys = %v err = %v", keys, err)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, dashRequest(http.MethodGet, "/ui/providers/sheet?name=KeyHost", nil))
+	if !strings.Contains(rec.Body.String(), `name="id" value="`+keySlotID(keys[1])+`"`) {
+		t.Fatal("sheet did not carry the key identity")
+	}
+	// Another tab removes key-a. The stale page still shows KEY 2 for key-b,
+	// but position 2 now holds key-c.
+	postFormTest(t, h, "/ui/providers/keys", url.Values{"name": {"KeyHost"}, "action": {"remove"}, "index": {"1"}, "id": {keySlotID(keys[0])}})
+	loc := postFormTest(t, h, "/ui/providers/keys", url.Values{"name": {"KeyHost"}, "action": {"remove"}, "index": {"2"}, "id": {keySlotID(keys[1])}}).Header().Get("Location")
+	if !strings.Contains(loc, "KEY+REMOVED") {
+		t.Fatalf("stale remove: location = %q", loc)
+	}
+	left, _ := loadKeys("KeyHost")
+	if len(left) != 1 || left[0] != "key-c" {
+		t.Fatalf("after stale remove keys = %v, want key-c", left)
+	}
+}
+
 // RESET restores a baked default; a custom provider has none, so the route must
 // refuse instead of deleting the provider and orphaning its stored key.
 func TestUIEndpointResetRefusesCustomProvider(t *testing.T) {

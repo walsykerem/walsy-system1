@@ -97,7 +97,7 @@ func TestSelectWithFallbackOnEmptyRemote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dec.Reason != "local_fallback" || dec.Selected != "tool.pick" || dec.Stage != "local" {
+	if dec.Reason != "local_fallback:empty_scores" || dec.Selected != "tool.pick" || dec.Stage != "local" {
 		t.Fatalf("decision = %+v", dec)
 	}
 }
@@ -164,7 +164,7 @@ func TestRouteV2FallsBackWhenAskEmpty(t *testing.T) {
 	})
 	ask := func(string, soQuestion) soDecision { return soDecision{} }
 	r, ok := routeV2("pick", stateEnvelope{State: "pick", Safe: true, Reversible: true}, set, DefaultRouterPolicy(), ask)
-	if !ok || r.Router == nil || r.Router.Reason != "local_fallback" || r.Router.Selected != "tool.pick" {
+	if !ok || r.Router == nil || r.Router.Reason != "local_fallback:empty_scores" || r.Router.Selected != "tool.pick" {
 		t.Fatalf("route = %+v ok=%v", r, ok)
 	}
 }

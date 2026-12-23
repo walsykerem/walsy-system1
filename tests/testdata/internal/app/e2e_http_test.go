@@ -2928,7 +2928,7 @@ func htp_localFallback(t *testing.T, state string, soHandler http.HandlerFunc) {
 
 	srv := httptest.NewServer(mcpHTTPHandlerUpstream(""))
 	t.Cleanup(srv.Close)
-	body := []byte(fmt.Sprintf(`{"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"tools.pick","item":"tools.pick","state":%q,"need_label":true,"no_scratch":true,"safe":true,"reversible":true,"authority":true,"calibrated":true,"opt_in":true,"phase":"before-model"}}`, state))
+	body := []byte(fmt.Sprintf(`{"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"tools.pick","item":"reasoning.risk","state":%q,"need_label":true,"no_scratch":true,"safe":true,"reversible":true,"authority":true,"calibrated":true,"opt_in":true,"phase":"before-model"}}`, state))
 	resp, out := htp_do(t, htp_client(), srv.URL, http.MethodPost, body, map[string]string{
 		mcpProtocolVersionHeader: "2025-06-18",
 	})
@@ -2948,7 +2948,7 @@ func htp_localFallback(t *testing.T, state string, soHandler http.HandlerFunc) {
 				if json.Unmarshal([]byte(line), &rec) != nil {
 					continue
 				}
-				if rec.Reason != "local_fallback" {
+				if !strings.HasPrefix(rec.Reason, "local_fallback") {
 					continue
 				}
 				if rec.Selected == "" || rec.Stage != "local" {

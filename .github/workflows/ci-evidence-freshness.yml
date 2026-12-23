@@ -52,6 +52,11 @@ jobs:
           counted="$(sed -n 's/^app test functions: \([0-9]*\)$/\1/p' "$k12" | head -1)"
           live="$(grep -h '^func Test' internal/app/*_test.go | wc -l | tr -d ' ')"
           [ "$counted" = "$live" ] || { echo "evidence test count $counted != tree $live"; exit 1; }
+          # A source change that adds no test leaves the test count equal while
+          # the app inputs digest moves, so the digest must be checked too.
+          recorded_inputs="$(sed -n 's/^inputs sha256: \([0-9a-f]*\)$/\1/p' "$k12" | head -1)"
+          live_inputs="$(go run ./scripts/releasegate -app-input-digest)"
+          [ "$recorded_inputs" = "$live_inputs" ] || { echo "evidence inputs sha256 $recorded_inputs != tree $live_inputs"; exit 1; }
           # The checked-in digests are platform specific: the root manifest
           # pins the darwin/arm64 build, the ci-linux fixture pins the
           # linux/amd64 build this runner produces. Compare against the

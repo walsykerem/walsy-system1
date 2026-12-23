@@ -45,6 +45,22 @@ func TestComboFailThenOK(t *testing.T) {
 	}
 }
 
+// A keyless SO endpoint that answers 401 proves a listener, not a working
+// router: it must not win the combo and reset its breaker.
+func TestComboKeylessSOErrorIsNotReachable(t *testing.T) {
+	resetRouterForTest(t)
+	so := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "no key", http.StatusUnauthorized)
+	}))
+	defer so.Close()
+	ok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer ok.Close()
+	got := RunCombo([]ComboStep{{Name: "so", Base: so.URL + "/systemone"}, {Name: "ok", Base: ok.URL}}, 0)
+	if got.Winner != "ok" || got.Steps[0].OK || got.Steps[0].Detail != "non-2xx response" {
+		t.Fatalf("keyless SO error counted as reachable: %+v", got)
+	}
+}
+
 func TestComboAllFail(t *testing.T) {
 	resetRouterForTest(t)
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

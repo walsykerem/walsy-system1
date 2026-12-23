@@ -233,7 +233,9 @@ func syncDir(dir string) error {
 }
 
 // removeStateFile deletes a state file and flushes the directory so a cleared
-// key cannot reappear after a crash.
+// key cannot reappear after a crash. The delete has already happened, so a
+// failed directory sync must not be reported as a failed removal: callers would
+// roll back other state while this file stays gone.
 func removeStateFile(path string) error {
 	if err := os.Remove(path); err != nil {
 		if os.IsNotExist(err) {
@@ -241,7 +243,8 @@ func removeStateFile(path string) error {
 		}
 		return err
 	}
-	return syncDir(filepath.Dir(path))
+	_ = syncDir(filepath.Dir(path))
+	return nil
 }
 
 // withStateFileLock serializes a read-modify-write across processes with a
@@ -733,6 +736,29 @@ func removeKeyAt(name string, index int) error {
 	return withKeyWriteLock(name, func(string) error { return removeKeyAtLocked(name, index) })
 }
 
+// keySlotID is a stable, non-reversible identity for one stored key. A list
+// index goes stale as soon as another tab adds or removes a key, and posting the
+// key itself would leak the secret into the form.
+func keySlotID(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:8])
+}
+
+var errKeySlotStale = errors.New("key list changed")
+
+func removeKeyByIDLocked(name, id string) error {
+	keys, err := loadKeys(name)
+	if err != nil {
+		return err
+	}
+	for i, key := range keys {
+		if keySlotID(key) == id {
+			return writeKeyList(name, append(keys[:i], keys[i+1:]...))
+		}
+	}
+	return errKeySlotStale
+}
+
 func writeKeyList(name string, keys []string) error {
 	path, err := keyFilePath(name)
 	if err != nil {
@@ -1113,17 +1139,20 @@ func escapePromptDelimiters(s string) string {
 	return promptDelimiter.ReplaceAllString(s, "[DELIMITER]")
 }
 
+// loadSystemPrompt reads the "default" prompt from prompts.json, the single
+// authoritative store. system_prompt.txt is a legacy mirror only, so a crash
+// between the two writes cannot leave the dashboard showing one prompt while
+// SO reads another.
 func loadSystemPrompt() string {
-	path, err := systemPromptPath()
-	if err != nil {
-		return defaultSystemPrompt
+	for _, p := range loadPrompts() {
+		if p.Name == "default" {
+			if s, _ := capSystemPrompt(p.Text); s != "" {
+				return s
+			}
+			return defaultSystemPrompt
+		}
 	}
-	data, err := readStateFile(path)
-	if err != nil || len(data) == 0 {
-		return defaultSystemPrompt
-	}
-	s, _ := capSystemPrompt(string(data))
-	return s
+	return defaultSystemPrompt
 }
 
 // saveSystemPrompt keeps the legacy single-prompt API working and mirrors the

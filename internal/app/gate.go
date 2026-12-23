@@ -65,6 +65,13 @@ func (c soConfig) oracleIdentity() []byte {
 	return h.Sum(nil)
 }
 
+// candidateIdentity derives the same keyed identity as oracleIdentity for the
+// pool member that answered, so a receipt names the real oracle.
+func candidateIdentity(c soCandidate) *sessionIdentity {
+	h := sha256.Sum256([]byte(c.Base + "\x00" + c.Key))
+	return &sessionIdentity{keySet: c.Key != "", pin: h[:], endpoint: c.Base, valid: true}
+}
+
 func soClientSnapshot() *http.Client {
 	soConfigMu.RLock()
 	defer soConfigMu.RUnlock()
@@ -278,6 +285,9 @@ type soDecision struct {
 	LocalGuard    bool         // empty pool or pinned-endpoint rejection: not SO health
 	CacheHit      bool         // rebuilt from the decision cache, not a live SO answer
 	StrictPass    bool         // exact > threshold admission carried through a cache hit
+	// Identity is the endpoint and keyed identity that actually answered, set
+	// only for a live answer. A combo step must not borrow the pinned identity.
+	Identity *sessionIdentity
 }
 
 type soQuestion struct {
@@ -316,8 +326,8 @@ func promotionPreconditionsMet() bool {
 	if strings.TrimSpace(cfg["m1_approval_owner"]) == "" {
 		return false
 	}
-	var conf float64
-	if _, err := fmt.Sscanf(cfg["so_go_confidence"], "%f", &conf); err != nil {
+	conf, err := strconv.ParseFloat(strings.TrimSpace(cfg["so_go_confidence"]), 64)
+	if err != nil || math.IsNaN(conf) || conf < 0 || conf > 1 {
 		return false
 	}
 	return conf >= 0.8
@@ -565,10 +575,22 @@ func soAttemptRecord() int {
 	return soAttemptN
 }
 
-// soTokenCap is the optional SO token budget. Zero (the default) means no cap,
-// so only an operator who configured router_token_budget can be blocked.
+// soTokenCap is the optional SO token budget. Unset, or an explicit zero,
+// means no cap. A value that is set but cannot be a budget (negative or not a
+// number) fails closed at one token instead of silently removing the cap.
 func soTokenCap() int64 {
-	return int64(routerIntConfig("token_budget", 0, 0, 1<<30))
+	raw := strings.TrimSpace(routerConfigValue("token_budget"))
+	if raw == "" {
+		return 0
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n < 0 {
+		return 1
+	}
+	if n > 1<<30 {
+		n = 1 << 30
+	}
+	return n
 }
 
 // soTokenCeiling keeps a hostile usage value inside an exact float64 range
@@ -712,7 +734,7 @@ func soPoolWith(cfg soConfig) []soCandidate {
 	providers, _, perr := loadRegistryWithOverrides()
 	if serr == nil && perr == nil {
 		enforcing := soMode() == soModeEnforcing
-		type target struct{ base, model string }
+		type target struct{ base, model, key string }
 		seen := make(map[target]bool)
 		for _, s := range steps {
 			var p *provider
@@ -741,26 +763,41 @@ func soPoolWith(cfg soConfig) []soCandidate {
 			if enforcing && !bakedEquivalentProvider(*p) {
 				continue
 			}
-			key := ""
-			if keys, _ := loadKeys(p.Name); len(keys) > 0 {
-				key = keys[0]
+			// Every key is its own failover candidate: a revoked first key must
+			// not hide a valid later one, and dedupe must not merge two
+			// identities that differ only by key.
+			var keys []string
+			if ks, _ := loadKeys(p.Name); len(ks) > 0 {
+				for _, k := range ks {
+					if k != "" {
+						keys = append(keys, k)
+					}
+				}
 			}
-			if key == "" && p.KeyEnv != "" && envKeyOwnsEndpoint(p.KeyEnv, p.Base) {
-				key = os.Getenv(p.KeyEnv)
+			if len(keys) == 0 && p.KeyEnv != "" && envKeyOwnsEndpoint(p.KeyEnv, p.Base) {
+				if k := os.Getenv(p.KeyEnv); k != "" {
+					keys = append(keys, k)
+				}
 			}
 			// J1: a loopback judge needs no key; a remote one without a key
 			// must never enter the pool.
-			if key == "" && !isLoopbackBase(p.Base) {
-				continue
+			if len(keys) == 0 && isLoopbackBase(p.Base) {
+				keys = []string{""}
 			}
-			seen[id] = true
-			out = append(out, soCandidate{Name: p.Name, Base: p.Base, Key: key, Model: model})
+			for _, key := range keys {
+				id := target{base: p.Base, model: model, key: key}
+				if seen[id] {
+					continue
+				}
+				seen[id] = true
+				out = append(out, soCandidate{Name: p.Name, Base: p.Base, Key: key, Model: model})
+			}
 		}
 	}
 	back := soCandidate{Name: "systemone", Base: cfg.endpoint, Key: cfg.key, Model: soProbeModel}
 	if back.Key != "" && baseRejectReason(back.Base) == "" {
 		for _, c := range out {
-			if c.Base == back.Base && c.Model == back.Model {
+			if c.Base == back.Base && c.Model == back.Model && c.Key == back.Key {
 				return out
 			}
 		}
@@ -815,6 +852,7 @@ func askSOQOnceWith(cfg soConfig, state string, q soQuestion) soDecision {
 		}
 		d, ok := soAskCandidateWith(cfg, ctx, cand, state, q, questions, slice)
 		if ok {
+			d.Identity = candidateIdentity(cand)
 			if cand.Name != "systemone" {
 				routerAudit("gate", "provider", cand.Name)
 			}
@@ -1217,5 +1255,3 @@ func lowMarginProb(p map[string]float64) bool {
 	m, ok := answerMargin(p)
 	return ok && m < marginCut
 }
-
-

@@ -3,6 +3,7 @@ package app
 import (
 	"bufio"
 	"bytes"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -93,6 +94,7 @@ type receiptChain struct {
 	seq    int
 	frames map[string]bool // FrameIDs already chained by an inbound decision receipt
 	stamp  receiptStamp    // verified store state after the last append
+	pin    []byte          // oracle pin the chain was verified with, if any
 }
 
 type receiptStamp struct {
@@ -323,9 +325,18 @@ func chainWasPopulated() (bool, error) {
 
 // loadReceiptChain rebuilds in-memory chain state from the persisted tail.
 // It fails closed (nil) on an unreadable, tampered or truncated chain.
-func loadReceiptChain() *receiptChain {
+// pinArg keeps the optional oracle pin call sites source-compatible.
+func pinArg(pins [][]byte) []byte {
+	if len(pins) > 0 {
+		return pins[0]
+	}
+	return nil
+}
+
+func loadReceiptChain(pins ...[]byte) *receiptChain {
 	var out *receiptChain
-	if err := withReceiptLock(func() error { out = loadReceiptChainLocked(); return nil }); err != nil {
+	pin := pinArg(pins)
+	if err := withReceiptLock(func() error { out = loadReceiptChainLocked(pin); return nil }); err != nil {
 		return nil
 	}
 	return out
@@ -338,17 +349,21 @@ type receiptStoreState struct {
 	path      string
 	populated bool
 	raw       []byte
+	pin       []byte
 }
 
 func (s receiptStoreState) exists() bool { return len(s.raw) > 0 }
 func (s receiptStoreState) torn() bool   { return s.exists() && s.raw[len(s.raw)-1] != '\n' }
 
 func (s receiptStoreState) verified() *receiptChain {
-	return verifyReceiptChain(s.raw, s.populated)
+	return verifyReceiptChain(s.raw, s.populated, s.pin)
 }
 
-// loadReceiptChainLocked rebuilds state while the caller holds the flock.
-func loadReceiptChainLocked() *receiptChain {
+// loadReceiptChainLocked rebuilds state while the caller holds the flock. A
+// non-nil pin verifies each signed record's HMAC; the key is RAM-only, so a
+// later process without it can only check the unkeyed chain.
+func loadReceiptChainLocked(pins ...[]byte) *receiptChain {
+	pin := pinArg(pins)
 	path, err := receiptStorePath()
 	if err != nil {
 		return &receiptChain{}
@@ -367,7 +382,7 @@ func loadReceiptChainLocked() *receiptChain {
 		}
 		return nil
 	}
-	state := receiptStoreState{path: path, populated: populated, raw: raw}
+	state := receiptStoreState{path: path, populated: populated, raw: raw, pin: pin}
 	if !state.exists() && state.populated {
 		if recovered := recoverRotatedReceiptStore(path); recovered != nil {
 			return recovered
@@ -409,7 +424,7 @@ func loadReceiptChainLocked() *receiptChain {
 		// Prove the complete prefix before touching the store: a chain that
 		// already fails verification (stale head, edited body) must stay
 		// byte-identical even when a torn tail follows it.
-		candidate := receiptStoreState{path: path, populated: state.populated, raw: raw[:cut]}
+		candidate := receiptStoreState{path: path, populated: state.populated, raw: raw[:cut], pin: pin}
 		if candidate.verified() == nil {
 			return nil
 		}
@@ -565,14 +580,18 @@ type receiptVerifier struct {
 	digests   [][]byte
 	hasHeader bool
 	total     int
+	pin       []byte
 	// legacy stays true while every record predates the evidence keys. Such a
 	// store was written by a build that had no head sidecar, so a missing
 	// sidecar is expected rather than rollback evidence.
 	legacy bool
 }
 
-func newReceiptVerifier() *receiptVerifier {
-	return &receiptVerifier{frames: map[string]bool{}, legacy: true}
+// newReceiptVerifier takes the oracle pin for HMAC checks. nil means the key is
+// not available in this process; the unkeyed chain is still verified.
+func newReceiptVerifier(pins ...[]byte) *receiptVerifier {
+	pin := pinArg(pins)
+	return &receiptVerifier{frames: map[string]bool{}, legacy: true, pin: pin}
 }
 
 func (v *receiptVerifier) addLine(line []byte) bool {
@@ -609,6 +628,14 @@ func (v *receiptVerifier) addLine(line []byte) bool {
 	if !ok {
 		return false
 	}
+	// A signed record must match its HMAC when this process holds the key.
+	// Without the key (a later process, the RAM-only pin is gone) the record
+	// stays unverified, never silently "valid".
+	if v.pin != nil && r.Signature != "" {
+		if !hmac.Equal([]byte(receiptSignatureWithPin(r, v.pin)), []byte(r.Signature)) {
+			return false
+		}
+	}
 	if !legacy {
 		v.legacy = false
 	}
@@ -630,7 +657,7 @@ func (v *receiptVerifier) finish(populated bool) *receiptChain {
 	if populated && !verifyReceiptSidecar(v.digests, v.total, v.hasHeader, v.legacy) {
 		return nil
 	}
-	return &receiptChain{head: v.prev, seq: v.baseSeq + v.lines, frames: v.frames}
+	return &receiptChain{head: v.prev, seq: v.baseSeq + v.lines, frames: v.frames, pin: v.pin}
 }
 
 // verifyReceiptSidecar checks the durable head. A torn sidecar is a crash
@@ -732,7 +759,8 @@ func archiveHasReceiptLines(archive string) bool {
 // verifyReceiptChain parses and hash-chains raw under the caller's lock. raw may
 // end without a trailing newline. It returns nil (fail closed) for any malformed,
 // truncated or rolled-back store.
-func verifyReceiptChain(raw []byte, populated bool) *receiptChain {
+func verifyReceiptChain(raw []byte, populated bool, pins ...[]byte) *receiptChain {
+	pin := pinArg(pins)
 	if len(raw) == 0 {
 		if populated {
 			return nil
@@ -743,7 +771,7 @@ func verifyReceiptChain(raw []byte, populated bool) *receiptChain {
 		return nil
 	}
 	trimmed := bytes.TrimSuffix(raw, []byte("\n"))
-	v := newReceiptVerifier()
+	v := newReceiptVerifier(pin)
 	for _, line := range bytes.Split(trimmed, []byte("\n")) {
 		if !v.addLine(line) {
 			return nil
@@ -837,7 +865,7 @@ func (c *receiptChain) appendReceipt(r receipt) (string, error) {
 			disk = &receiptChain{head: c.head, seq: c.seq, frames: c.frames}
 			cacheUsed = true
 		} else {
-			disk = loadReceiptChainLocked()
+			disk = loadReceiptChainLocked(c.pin)
 		}
 		if disk == nil {
 			return errReceiptUnsafeFile
@@ -1182,7 +1210,7 @@ func recoverRotatedReceiptStore(path string) *receiptChain {
 		return nil
 	}
 	_ = clearReceiptRotationMarker()
-	return verifyReceiptChain(append(append([]byte(nil), header...), '\n'), true)
+	return verifyReceiptChain(append(append([]byte(nil), header...), '\n'), true, nil)
 }
 
 // verifyReceiptStream is the one streamed verification path. It reads one
@@ -1194,7 +1222,7 @@ func verifyReceiptStream(r io.Reader, populated bool) *receiptChain {
 	if !ok {
 		br = bufio.NewReaderSize(r, 64<<10)
 	}
-	v := newReceiptVerifier()
+	v := newReceiptVerifier(nil)
 	for {
 		line, err := readBoundedReceiptLine(br)
 		if len(line) > 0 {
@@ -1218,7 +1246,7 @@ func verifyReceiptStream(r io.Reader, populated bool) *receiptChain {
 func verifyArchivedReceiptSegment(archive string) *receiptChain {
 	araw, err := readReceiptStore(archive)
 	if err == nil {
-		return verifyReceiptChain(araw, false)
+		return verifyReceiptChain(araw, false, nil)
 	}
 	if !errors.Is(err, errReceiptStoreTooLarge) {
 		return nil

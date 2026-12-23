@@ -169,10 +169,7 @@ func breakerSlots(open map[string]bool) (providers, combo, mcpUpstream map[strin
 	combo = make(map[string]bool)
 	if steps, err := loadCombo(); err == nil {
 		for _, s := range steps {
-			name := s.Provider
-			if s.Model != "" {
-				name += "/" + s.Model
-			}
+			name := providerBreakerKey(s.Provider, s.Model)
 			combo[name] = open[name]
 		}
 	}

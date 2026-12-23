@@ -30,6 +30,7 @@ const (
 	routerReasonLatency       = "latency"
 	routerReasonDeadline      = "deadline"
 	routerReasonInputCap      = "input_cap"
+	routerReasonScopeConfig   = "scope_config"
 	routerReasonEnvelope      = "envelope_score"
 	routerReasonQuota         = "quota"
 	routerReasonConfirmation  = "confirmation"
@@ -264,6 +265,9 @@ func ValidateRouterPolicy(p RouterPolicy) error {
 			return fmt.Errorf("policy required_data_policy is empty")
 		}
 	}
+	if p.MCPServers != nil && len(p.MCPServers) == 0 {
+		return fmt.Errorf("policy mcp_servers must not be empty when present")
+	}
 	for name, pol := range p.MCPServers {
 		if strings.TrimSpace(name) == "" {
 			return fmt.Errorf("policy mcp server name must not be empty")
@@ -312,12 +316,27 @@ func LoadRouterPolicy(path string) (RouterPolicy, error) {
 	if len(b) == 0 || len(trimSpaceBytes(b)) == 0 {
 		return DefaultRouterPolicy(), nil
 	}
-	var p RouterPolicy
-	if err := json.Unmarshal(b, &p); err != nil {
+	p, err := decodeRouterPolicy(b)
+	if err != nil {
 		return RouterPolicy{}, fmt.Errorf("router policy: %w", err)
 	}
 	if err := ValidateRouterPolicy(p); err != nil {
 		return RouterPolicy{}, err
+	}
+	return p, nil
+}
+
+// decodeRouterPolicy rejects unknown keys so a typo cannot silently drop a
+// field such as an MCP allowlist and fall back to allow-all.
+func decodeRouterPolicy(b []byte) (RouterPolicy, error) {
+	var p RouterPolicy
+	dec := json.NewDecoder(strings.NewReader(string(b)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&p); err != nil {
+		return RouterPolicy{}, err
+	}
+	if rest := strings.TrimSpace(string(b[dec.InputOffset():])); rest != "" {
+		return RouterPolicy{}, fmt.Errorf("unexpected trailing data")
 	}
 	return p, nil
 }
@@ -673,13 +692,17 @@ func (pol MCPPolicy) permitsHost(host string) bool {
 	return false
 }
 
-// MCPAllowed is the server/tool allowlist check. An empty MCPServers map means
-// the operator configured no MCP policy, so V1 behaviour is unchanged. An
-// unknown server, a server with no matching tool, or a tool not listed is
-// refused with the fixed mcp_policy token.
+// MCPAllowed is the server/tool allowlist check. A nil MCPServers map means the
+// operator configured no MCP policy, so V1 behaviour is unchanged; an empty
+// but present map is a misconfiguration and refuses everything rather than
+// silently allowing every tool. An unknown server, a server with no matching
+// tool, or a tool not listed is refused with the fixed mcp_policy token.
 func (p RouterPolicy) MCPAllowed(server, tool string) (bool, string) {
-	if len(p.MCPServers) == 0 {
+	if p.MCPServers == nil {
 		return true, ""
+	}
+	if len(p.MCPServers) == 0 {
+		return false, routerReasonMCPPolicy
 	}
 	if server == "" {
 		for _, pol := range p.MCPServers {
@@ -740,7 +763,15 @@ func (p RouterPolicy) MCPUpstreamAllowed(upstream string) (MCPPolicy, bool) {
 		return MCPPolicy{}, false
 	}
 	host, hostport := strings.ToLower(u.Hostname()), strings.ToLower(u.Host)
-	for name, pol := range p.MCPServers {
+	// Sorted names: several servers may allow the same host, and map order
+	// would otherwise change the returned policy between identical requests.
+	names := make([]string, 0, len(p.MCPServers))
+	for name := range p.MCPServers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		pol := p.MCPServers[name]
 		for _, allowed := range pol.AllowedHosts {
 			if mcpHostMatches(allowed, host, hostport) {
 				if pol.Server == "" {
@@ -764,30 +795,20 @@ func mcpHostMatches(allowed, host, hostport string) bool {
 	return a == host || a == hostport
 }
 
-// mcpCallTarget extracts an MCP server and tool from a tools/call params
-// object. Common relay shapes are server/tool names and a server field next to
-// the tool name. A plain tool with no server stays outside MCP policy.
+// mcpCallTarget extracts the tool from a tools/call params object. Server
+// identity is never taken from the request: a tool name containing "/" or ":"
+// and an mcp_server/server argument are both client-controlled, so using them
+// to pick an allowlist lets a caller name a permissive server while the call
+// goes elsewhere. The tool is kept whole and an empty server makes MCPAllowed
+// judge it against every configured server.
 func mcpCallTarget(params json.RawMessage) (server, tool string, ok bool) {
 	var call struct {
-		Name      string          `json:"name"`
-		Arguments json.RawMessage `json:"arguments"`
+		Name string `json:"name"`
 	}
 	if json.Unmarshal(params, &call) != nil || call.Name == "" {
 		return "", "", false
 	}
-	name := strings.TrimSpace(call.Name)
-	if i := strings.IndexAny(name, "/:"); i > 0 && i < len(name)-1 {
-		return name[:i], name[i+1:], true
-	}
-	var args map[string]json.RawMessage
-	_ = json.Unmarshal(call.Arguments, &args)
-	for _, key := range []string{"mcp_server", "server"} {
-		var s string
-		if v, exists := args[key]; exists && json.Unmarshal(v, &s) == nil && s != "" {
-			return s, name, true
-		}
-	}
-	return "", "", false
+	return "", strings.TrimSpace(call.Name), true
 }
 
 // Permits runs the hard filters in contract order. A risk listed in ConfirmRisk
@@ -882,7 +903,7 @@ func FilterHealthy(items []Candidate) ([]Candidate, []string) {
 	out := make([]Candidate, 0, len(items))
 	reasons := make([]string, 0)
 	for _, c := range items {
-		if c.Kind == CandidateModel && c.Provider != "" && routerBreakerOpenReadOnly(c.Provider) {
+		if c.Kind == CandidateModel && c.Provider != "" && routerBreakerOpenReadOnly(providerBreakerKey(c.Provider, c.Model)) {
 			reasons = append(reasons, c.ID+":"+routerReasonUnavailable)
 			continue
 		}
@@ -1202,8 +1223,8 @@ func MigrateRouterPolicy(path string, dry bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var p RouterPolicy
-	if err := json.Unmarshal(b, &p); err != nil {
+	p, err := decodeRouterPolicy(b)
+	if err != nil {
 		return "", fmt.Errorf("router policy: %w", err)
 	}
 	if err := ValidateRouterPolicy(p); err != nil {
@@ -1238,8 +1259,8 @@ func RollbackRouterPolicy(path string) error {
 	if err != nil {
 		return err
 	}
-	var p RouterPolicy
-	if err := json.Unmarshal(b, &p); err != nil {
+	p, err := decodeRouterPolicy(b)
+	if err != nil {
 		return fmt.Errorf("router policy backup: %w", err)
 	}
 	if err := ValidateRouterPolicy(p); err != nil {
@@ -1285,8 +1306,11 @@ func LiveRouterPolicy() RouterPolicy {
 	if path == "" {
 		return livePolicyValue
 	}
-	st, err := os.Stat(path)
-	if err != nil || !st.Mode().IsRegular() {
+	b, st, err := readStateFileStamped(path)
+	if err != nil {
+		return livePolicyValue
+	}
+	if st == nil {
 		livePolicyStamp = nil
 		livePolicyValue = DefaultRouterPolicy()
 		return livePolicyValue
@@ -1294,12 +1318,8 @@ func LiveRouterPolicy() RouterPolicy {
 	if livePolicyStamp != nil && os.SameFile(livePolicyStamp, st) && livePolicyStamp.Size() == st.Size() && livePolicyStamp.ModTime().Equal(st.ModTime()) {
 		return livePolicyValue
 	}
-	b, err := os.ReadFile(path)
+	p, err := decodeRouterPolicy(b)
 	if err != nil {
-		return livePolicyValue
-	}
-	var p RouterPolicy
-	if err := json.Unmarshal(b, &p); err != nil {
 		return livePolicyValue
 	}
 	if err := ValidateRouterPolicy(p); err != nil {

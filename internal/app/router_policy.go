@@ -247,7 +247,7 @@ func routerRecord(tool string, ok bool, observed ...time.Duration) {
 	routerMu.Lock()
 	defer routerMu.Unlock()
 	routerInitLocked()
-	name, safe := routerSafeField(tool)
+	name, safe := routerBreakerKey(tool)
 	if !safe {
 		return
 	}
@@ -324,7 +324,7 @@ func routerBreakerOpen(tool string) bool {
 	routerMu.Lock()
 	defer routerMu.Unlock()
 	routerInitLocked()
-	name, ok := routerSafeField(tool)
+	name, ok := routerBreakerKey(tool)
 	if !ok {
 		return false
 	}
@@ -362,13 +362,14 @@ func routerBreakerOpenState(b routerBreaker, now time.Time) bool {
 	}
 	return b.halfOpen
 }
+
 // routerBreakerOpenReadOnly reports breaker state without leasing a half-open
 // probe, for health reads that must not consume the next real call's lease.
 func routerBreakerOpenReadOnly(tool string) bool {
 	routerMu.Lock()
 	defer routerMu.Unlock()
 	routerInitLocked()
-	name, ok := routerSafeField(tool)
+	name, ok := routerBreakerKey(tool)
 	if !ok {
 		return false
 	}
@@ -382,7 +383,7 @@ func routerRecentLatencyReadOnly(tool string) int64 {
 	routerMu.Lock()
 	defer routerMu.Unlock()
 	routerInitLocked()
-	name, ok := routerSafeField(tool)
+	name, ok := routerBreakerKey(tool)
 	if !ok {
 		return 0
 	}
@@ -689,28 +690,24 @@ func openAuditFileLocked(path string) (*os.File, error) {
 	}
 	if st.Size() > routerAuditMaxBytes {
 		if err := os.Rename(path, path+".1"); err != nil {
-			// ".1" cannot be replaced (for example it is a directory).
-			// Truncating in place keeps the live audit bounded and still
-			// lands new rows: unbounded growth on the relay hot path is the
-			// worse failure, and a dropped row is an audit gap.
-			if err := f.Truncate(0); err != nil {
-				f.Close()
-				return nil, err
-			}
-		} else {
-			// The rename moved the open inode to ".1"; open a fresh live file.
+			// The rotation target is blocked (for example it is a directory).
+			// Truncating here would erase every prior audit row, so fail the
+			// write instead: the old log stays intact and the caller warns.
 			f.Close()
-			if f, err = os.OpenFile(path, flags, 0600); err != nil {
-				return nil, err
-			}
-			if st, err = f.Stat(); err != nil {
-				f.Close()
-				return nil, err
-			}
-			if !st.Mode().IsRegular() {
-				f.Close()
-				return nil, fmt.Errorf("audit path is not a regular file")
-			}
+			return nil, err
+		}
+		// The rename moved the open inode to ".1"; open a fresh live file.
+		f.Close()
+		if f, err = os.OpenFile(path, flags, 0600); err != nil {
+			return nil, err
+		}
+		if st, err = f.Stat(); err != nil {
+			f.Close()
+			return nil, err
+		}
+		if !st.Mode().IsRegular() {
+			f.Close()
+			return nil, fmt.Errorf("audit path is not a regular file")
 		}
 	}
 	if st.Mode().Perm() != 0600 {
@@ -718,6 +715,27 @@ func openAuditFileLocked(path string) (*os.File, error) {
 		_ = f.Chmod(0600)
 	}
 	return f, nil
+}
+
+// routerBreakerKey normalizes a breaker slot name. Breakers live only in
+// memory, so unlike an audit field any provider or tool name is allowed;
+// routerSafeField would silently drop a provider whose name has a space.
+func routerBreakerKey(tool string) (string, bool) {
+	tool = strings.TrimSpace(tool)
+	if tool == "" || len(tool) > routerMaxFieldLen {
+		return "", false
+	}
+	return tool, true
+}
+
+// providerBreakerKey is one breaker slot for a provider, or for one of its
+// models. Combo probes record under "provider/model" and the health surface
+// reads the same names, so V2 reads them through here too.
+func providerBreakerKey(provider, model string) string {
+	if model == "" {
+		return provider
+	}
+	return provider + "/" + model
 }
 
 // routerSafeField accepts short names and bucket labels only, never free text.
@@ -738,7 +756,8 @@ func routerSafeField(s string) (string, bool) {
 // routerConfigValue reads explicit env first, then the opt-in config file.
 // The raw config is never logged, audited or returned wholesale.
 func routerConfigValue(key string) string {
-	if value, ok := os.LookupEnv("WALSY_ROUTER_" + strings.ToUpper(key)); ok {
+	// An empty env value is "unset", so it never shadows the config file.
+	if value := os.Getenv("WALSY_ROUTER_" + strings.ToUpper(key)); value != "" {
 		return value
 	}
 	home, err := userHomeDir()

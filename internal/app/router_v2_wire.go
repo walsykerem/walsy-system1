@@ -3,6 +3,7 @@ package app
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"sort"
 	"strconv"
 	"strings"
@@ -55,8 +56,8 @@ func setForEnvelope(e stateEnvelope) CandidateSet {
 					ID: "model:" + p.Name + "/" + model, Kind: CandidateModel,
 					Name: p.Name, Provider: p.Name, Model: model, Tier: tier,
 					QualityTier: tier, Cost: p.Cost, Weight: s.Weight,
-					RecentLatencyMS: routerRecentLatencyReadOnly(p.Name),
-					Available:       !routerBreakerOpenReadOnly(p.Name),
+					RecentLatencyMS: routerRecentLatencyReadOnly(providerBreakerKey(p.Name, model)),
+					Available:       !routerBreakerOpenReadOnly(providerBreakerKey(p.Name, model)),
 					Verified:        true, Risk: "low",
 					Capabilities: CandidateCapabilities{
 						ContextTokens: p.Meta.ContextTokens,
@@ -77,6 +78,22 @@ func setForEnvelope(e stateEnvelope) CandidateSet {
 	return NewCandidateSet("envelope", items)
 }
 
+// firstMCPServerForTool returns the lexicographically first server that permits
+// tool, so resolution never depends on Go's randomized map iteration order.
+func firstMCPServerForTool(servers map[string]MCPPolicy, tool string) string {
+	names := make([]string, 0, len(servers))
+	for name := range servers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if servers[name].permitsTool(tool) {
+			return name
+		}
+	}
+	return ""
+}
+
 // mcpPolicyForItem enriches an "server/tool" or "server:tool" item from the
 // live policy. A plain item that names a configured server is left to that
 // server's own tool check; an unknown item is not guessed into MCP.
@@ -90,13 +107,8 @@ func mcpPolicyForItem(item string) (*MCPPolicy, string, bool) {
 		server, tool = item[:i], item[i+1:]
 	} else if _, ok := servers[item]; ok {
 		server, tool = item, "*"
-	} else {
-		for name, candidate := range servers {
-			if candidate.permitsTool(item) {
-				server, tool = name, item
-				break
-			}
-		}
+	} else if name := firstMCPServerForTool(servers, item); name != "" {
+		server, tool = name, item
 	}
 	pol, ok := servers[server]
 	if !ok {
@@ -110,10 +122,32 @@ func mcpPolicyForItem(item string) (*MCPPolicy, string, bool) {
 
 var routerV2Cache = NewRouterCache(256)
 
+// memoizeRouterAsk keeps one SO answer per identical question in a request.
+// The live pass, the shadow pass and a cache-hit shadow path otherwise ask the
+// same question several times and pay for each one.
+func memoizeRouterAsk(ask func(string, soQuestion) soDecision) func(string, soQuestion) soDecision {
+	if ask == nil {
+		return nil
+	}
+	type key struct{ state, question string }
+	memo := make(map[key]soDecision)
+	return func(state string, q soQuestion) soDecision {
+		b, _ := json.Marshal(q)
+		k := key{state: state, question: string(b)}
+		if d, ok := memo[k]; ok {
+			return d
+		}
+		d := ask(state, q)
+		memo[k] = d
+		return d
+	}
+}
+
 // routeV2 is the rollout and shadow boundary. It decides whether V2 acts at
 // all, stamps the decision with the policy version and the request trace, and
 // in shadow mode records the decision without applying it.
 func routeV2(state string, e stateEnvelope, set CandidateSet, policy RouterPolicy, ask func(string, soQuestion) soDecision) (routeResult, bool) {
+	ask = memoizeRouterAsk(ask)
 	if len(set.Items) == 0 {
 		return routeResult{}, false
 	}
@@ -182,7 +216,9 @@ func routeV2(state string, e stateEnvelope, set CandidateSet, policy RouterPolic
 	dec := routeV2Select(state, e, set, policy, ask)
 	dec = stamp(dec, policy)
 	dec.RawJEVHash = routerRawHash(dec)
-	if useCache {
+	// Never cache a no-decision (SO timeout, local fallback): it would outlive
+	// the outage that produced it and keep replaying the fallback pick.
+	if useCache && dec.Status != RouterNoDecision && dec.Stage != "local" {
 		routerV2Cache.Put(cacheKey, dec)
 	}
 	if shadow {
@@ -213,6 +249,9 @@ func routeV2(state string, e stateEnvelope, set CandidateSet, policy RouterPolic
 func routeV2Select(state string, e stateEnvelope, set CandidateSet, policy RouterPolicy, ask func(string, soQuestion) soDecision) RouterDecision {
 	signals := e.Signals.Codes()
 	manifestHash := set.ManifestHash
+	// Keep the input snapshot hash: it is the identity the cache key and receipt
+	// are built from, and a filtered subset would never match it.
+	snapshotHash := set.SnapshotHash
 	allowed, reasons := FilterCandidatesWithSignals(set, policy, e.Permissions, signals)
 	healthy, healthReasons := FilterHealthy(allowed)
 	if len(healthReasons) > 0 {
@@ -240,10 +279,12 @@ func routeV2Select(state string, e stateEnvelope, set CandidateSet, policy Route
 	}
 	set = NewCandidateSet("filtered", allowed)
 	set.ManifestHash = manifestHash
+	set.SnapshotHash = snapshotHash
 	if simple, _ := classifyComplexity(state, e, policy.Complexity); simple {
 		allowed = narrowSimpleCandidates(allowed, state, policy)
 		set = NewCandidateSet("filtered", allowed)
 		set.ManifestHash = manifestHash
+		set.SnapshotHash = snapshotHash
 	}
 	hint := routerSignalHint(e.Signals, policy.SessionSignalWindowSeconds)
 	score := routerSOScore(state, hint, ask)

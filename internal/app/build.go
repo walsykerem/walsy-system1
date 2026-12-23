@@ -352,6 +352,34 @@ func handleUIBuild(w http.ResponseWriter, r *http.Request, sourceDir string) {
 		renderBuildResult(w, "BUILD ALREADY RUNNING")
 		return
 	}
+	// buildSlot only serializes this process. A second dashboard process would
+	// otherwise share dist/<binary>.tmp and rotate .prev under us, so the build
+	// also holds an inter-process lock. It refuses instead of queueing: a
+	// queued request would hold the slot for up to buildTimeout with no output.
+	dir, err := stateDir()
+	if err != nil {
+		renderBuildResult(w, "BUILD FAILED: state directory unavailable")
+		return
+	}
+	ran := false
+	err = withStateFileLock(filepath.Join(dir, "build"), 0, func() error {
+		ran = true
+		handleUIBuildLocked(w, r, sourceDir)
+		return nil
+	})
+	if ran {
+		return
+	}
+	if err != nil && strings.HasPrefix(err.Error(), "lock timeout after ") {
+		renderBuildResult(w, "BUILD ALREADY RUNNING")
+		return
+	}
+	renderBuildResult(w, "BUILD FAILED: build lock unavailable")
+}
+
+// handleUIBuildLocked runs one build while the process slot and the
+// inter-process lock are both held.
+func handleUIBuildLocked(w http.ResponseWriter, r *http.Request, sourceDir string) {
 	if sourceDir == "" {
 		// Same 200 + status banner shape as every other build failure; a status
 		// code here raced renderPage's own headers.

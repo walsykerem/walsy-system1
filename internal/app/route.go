@@ -111,6 +111,8 @@ func soStateFromEnvelope(e stateEnvelope) (string, error) {
 		Safe: e.Safe, Reversible: e.Reversible, OptIn: e.OptIn, Phase: scrubUntrustedField(e.Phase),
 		Authority: e.Authority, Calibrated: e.Calibrated, Item: e.Item,
 		Criteria: criteria, Evidence: evidence,
+		Permissions: e.Permissions, Scope: e.Scope, Signals: e.Signals,
+		Override: e.Override,
 	}
 	// buildState folds a lone "request" into state; do not pay for it twice.
 	if request != "" && request != state {
@@ -572,11 +574,6 @@ func routeInner(state string, p *pin, sessionKey string) routeResult {
 	}
 	f := layer0{NeedLabel: e.NeedLabel, NoScratch: e.NoScratch, Safe: e.Safe, Reversible: e.Reversible, CleanRename: !staleRename(e.State)}
 	if !gate(f) {
-		// FA5: an ambiguous shadow verdict still reaches SO for calibration.
-		// The admission outcome is unchanged: this stays a layer-0 pass.
-		if p := preflightFromState(state); p.Ambiguous {
-			_ = askSO(state)
-		}
 		return passResult("layer0-gate", false)
 	}
 	if staticShortCircuit(e.State) {
@@ -590,11 +587,6 @@ func routeInner(state string, p *pin, sessionKey string) routeResult {
 	thr := defaultThreshold()
 	if isItem {
 		thr = item.threshold(thr)
-	}
-	if routerV2Enabled() {
-		if r, ok := routeV2Guarded(state, e, setForEnvelope(e), DefaultRouterPolicy(), askSOQ); ok {
-			return r
-		}
 	}
 	if isItem && item.ID == "antishirk.todo_ledger" {
 		// Deterministic: the declared todo list against the done list, no model call.
@@ -628,6 +620,13 @@ func routeInner(state string, p *pin, sessionKey string) routeResult {
 	}
 	if isItem && !item.Gate {
 		return passResult("registry-local", false) // AGENTS.md:66 - the agent's own call, no model
+	}
+	// V2 runs after every deterministic gate: a request V1 refuses locally, or
+	// an item the registry leaves to the agent, must never reach a router model.
+	if routerV2Enabled() {
+		if r, ok := routeV2Guarded(state, e, setForEnvelope(e), LiveRouterPolicy(), askSOQ); ok {
+			return r
+		}
 	}
 	var d soDecision
 	if isItem {

@@ -244,8 +244,9 @@ func TestUirProviderKeyRoute(t *testing.T) {
 	uirRedirect(t, uirForm(t, h, "/ui/providers/keys", url.Values{"name": {"Ghost"}, "action": {"add"}, "key": {"k"}}), "INVALID PROVIDER")
 	uirRedirect(t, uirForm(t, h, "/ui/providers/keys", url.Values{"action": {"add"}, "key": {"k"}}), "INVALID PROVIDER")
 
-	// remove index is 1-based in the form and removes exactly that slot.
-	uirRedirect(t, uirForm(t, h, "/ui/providers/keys", url.Values{"name": {name}, "action": {"remove"}, "index": {"1"}}), "KEY REMOVED")
+	// Remove follows the rendered key id, so a shifted list cannot delete the
+	// wrong credential.
+	uirRedirect(t, uirForm(t, h, "/ui/providers/keys", url.Values{"name": {name}, "action": {"remove"}, "index": {"1"}, "id": {keySlotID(paritySecret)}}), "KEY REMOVED")
 	list := uirRead(t, filepath.Join(keysDir, keyFileName(name, t)))
 	if list != "k2\nk3\nk4\nk5\nk6\nk7\nk8" {
 		t.Fatalf("remove key left %q", list)
@@ -1582,7 +1583,7 @@ func TestJSParityUIForms(t *testing.T) {
 	}
 	parityNoSecret(t, parityGet(t, s, "/"))
 	if c := parityForm(t, s, "/ui/providers/keys", url.Values{
-		"name": {"LOCAL-A"}, "action": {"remove"}, "index": {"1"},
+		"name": {"LOCAL-A"}, "action": {"remove"}, "index": {"1"}, "id": {keySlotID(paritySecret)},
 	}); c != http.StatusSeeOther {
 		t.Fatalf("remove key = %d", c)
 	}

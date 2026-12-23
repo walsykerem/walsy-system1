@@ -667,10 +667,11 @@
   {{range .KeySlots}}
   <form class="key-row" method="post" action="/ui/providers/keys">
     <input type="hidden" name="name" value="{{$name}}">
-    <input type="hidden" name="index" value="{{.}}">
-    <span class="key-label">KEY {{.}}</span>
-    <button class="btn btn-small" type="submit" name="action" value="test" aria-label="Test key {{.}}">TEST</button>
-    <button class="btn btn-small" type="submit" name="action" value="remove" aria-label="Remove key {{.}}">REMOVE</button>
+    <input type="hidden" name="index" value="{{.Index}}">
+    <input type="hidden" name="id" value="{{.ID}}">
+    <span class="key-label">KEY {{.Index}}</span>
+    <button class="btn btn-small" type="submit" name="action" value="test" aria-label="Test key {{.Index}}">TEST</button>
+    <button class="btn btn-small" type="submit" name="action" value="remove" aria-label="Remove key {{.Index}}">REMOVE</button>
   </form>
   {{end}}
   <form class="form" method="post" action="/ui/providers/keys">

@@ -83,7 +83,7 @@ func strictValue(raw []byte) error {
 	}
 	dec := json.NewDecoder(bytes.NewReader(t))
 	dec.UseNumber()
-	if err := strictNested(dec); err != nil {
+	if err := strictNested(dec, 1); err != nil {
 		return err
 	}
 	if _, err := dec.Token(); err != io.EOF {
@@ -92,9 +92,17 @@ func strictValue(raw []byte) error {
 	return nil
 }
 
+// maxStrictJSONDepth bounds recursion in strictNested. Legitimate SO answers and
+// MCP frames nest a handful of levels; the cap only stops a hostile body from
+// overflowing the stack before any auth or origin decision runs.
+const maxStrictJSONDepth = 64
+
 // strictNested walks one JSON value from the token stream so nested objects
 // are checked once instead of reparsing each level.
-func strictNested(dec *json.Decoder) error {
+func strictNested(dec *json.Decoder, depth int) error {
+	if depth > maxStrictJSONDepth {
+		return errors.New("json nesting too deep")
+	}
 	tok, err := dec.Token()
 	if err != nil {
 		return err
@@ -116,7 +124,7 @@ func strictNested(dec *json.Decoder) error {
 				return errors.New("duplicate key")
 			}
 			seen[folded] = struct{}{}
-			if err := strictNested(dec); err != nil {
+			if err := strictNested(dec, depth+1); err != nil {
 				return err
 			}
 		}
@@ -125,7 +133,7 @@ func strictNested(dec *json.Decoder) error {
 		}
 	case ok && delim == '[':
 		for dec.More() {
-			if err := strictNested(dec); err != nil {
+			if err := strictNested(dec, depth+1); err != nil {
 				return err
 			}
 		}

@@ -54,8 +54,16 @@ type StateSkeleton struct {
 	Request       string   `json:"request,omitempty"`
 	Criteria      []string `json:"criteria,omitempty"`
 	Evidence      []string `json:"evidence,omitempty"`
-	Omitted       []string `json:"omitted,omitempty"`
-	Unverified    []string `json:"unverified,omitempty"`
+	// V2 routing inputs. They are decision metadata, not prompt text, and must
+	// survive the SO-state round trip: route() rebuilds its envelope from this
+	// JSON, so a field missing here is invisible to the router on the
+	// production path.
+	Permissions []string         `json:"permissions,omitempty"`
+	Scope       string           `json:"scope,omitempty"`
+	Signals     *ContentSignals  `json:"signals,omitempty"`
+	Override    *requestOverride `json:"override,omitempty"`
+	Omitted     []string         `json:"omitted,omitempty"`
+	Unverified  []string         `json:"unverified,omitempty"`
 	// Truncated is mechanical: set only by distillSOState when the cap forced
 	// verbatim text out, so a caller can tell a cut state from a whole one.
 	Truncated bool `json:"truncated,omitempty"`

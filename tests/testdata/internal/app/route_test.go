@@ -66,6 +66,26 @@ func TestRouteLayers(t *testing.T) {
 	}
 }
 
+// V2 must not run before the deterministic gates: for a registry-local item the
+// agent decides, so neither router version is asked.
+func TestRouterV2RespectsDeterministicGates(t *testing.T) {
+	t.Setenv("WALSY_ROUTER_V2", "on")
+	called := false
+	withSO(t, func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.Write([]byte(`{"answers":{"gate":{"type":"choice","choice":"yes","confidence":0.95}}}`))
+	})
+	b, _ := json.Marshal(stateEnvelope{
+		State: "pick an order for these items", Method: "tools/call", NeedLabel: true,
+		NoScratch: true, Safe: true, Reversible: true, OptIn: true, Phase: "before-model",
+		Authority: true, Calibrated: true, Item: "reasoning.priority",
+	})
+	r := route(string(b), nil)
+	if r.Reason != "registry-local" || called {
+		t.Fatalf("V2 ran before the registry-local gate: %+v called=%v", r, called)
+	}
+}
+
 // checker 6: conf 0.799->pass, 0.801->pin, timeout->pass, HTTP 500->pass. No 503.
 func TestRouteFailSafe(t *testing.T) {
 	withSO(t, func(w http.ResponseWriter, r *http.Request) {

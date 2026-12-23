@@ -326,8 +326,10 @@ func TestDshPromptPostCapsMatchAdd(t *testing.T) {
 }
 
 // TestDshPromptsLoadToleratesHostileFile: a corrupt, oversized, oddly
-// permissioned or symlinked prompts.json must degrade to "no prompts", never a
-// panic or a 500.
+// permissioned or symlinked prompts.json must degrade to "no prompts" in
+// loadPrompts, never a panic. The API reports the unreadable file as an error
+// instead of presenting it as an empty operator state; null and an empty file
+// are readable states and keep answering 200.
 func TestDshPromptsLoadToleratesHostileFile(t *testing.T) {
 	valid := []byte(`[{"name":"keep","text":"body"}]`)
 	cases := []struct {
@@ -382,8 +384,16 @@ func TestDshPromptsLoadToleratesHostileFile(t *testing.T) {
 				}
 			}()
 			r := feGet(t, c, srv, "/api/prompts")
-			if r.code != http.StatusOK {
-				t.Fatalf("GET /api/prompts on %s = %d %s", tc.label, r.code, r.body)
+			want := http.StatusInternalServerError
+			switch tc.label {
+			case "null", "empty file":
+				want = http.StatusOK
+			}
+			if r.code != want {
+				t.Fatalf("GET /api/prompts on %s = %d %s, want %d", tc.label, r.code, r.body, want)
+			}
+			if want != http.StatusOK {
+				return
 			}
 			var ps []Prompt
 			if err := json.Unmarshal([]byte(r.body), &ps); err != nil {

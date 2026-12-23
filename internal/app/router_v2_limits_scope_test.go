@@ -119,6 +119,23 @@ func TestRouterScopeConfigAtomicSaveAndRollback(t *testing.T) {
 	}
 }
 
+func TestRouterScopeConfigErrorFailsClosed(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, stateDirName)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "router-v2-scopes.json"), []byte("{not json"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	set := NewCandidateSet("s", []Candidate{{ID: "c", Risk: "low", Available: true, Verified: true}})
+	env := stateEnvelope{Scope: "public", State: "x"}
+	if r, ok := routeV2Guarded(env.State, env, set, DefaultRouterPolicy(), nil); !ok || r.Router == nil || r.Router.Reason != routerReasonScopeConfig {
+		t.Fatalf("malformed scope config did not fail closed: %+v", r.Router)
+	}
+}
+
 func TestRouterGuardsInputCapQuotaAndTimeout(t *testing.T) {
 	set := NewCandidateSet("s", []Candidate{{ID: "c", Risk: "low", Available: true, Verified: true}})
 	env := stateEnvelope{Scope: "guard-test", State: strings.Repeat("x", 100)}

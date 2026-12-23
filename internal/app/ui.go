@@ -34,6 +34,13 @@ type uiOption struct {
 	Active   bool
 }
 
+// uiKeySlot carries the displayed number plus the stable identity a remove
+// posts back. The number is for humans and TEST; removal follows the id.
+type uiKeySlot struct {
+	Index int
+	ID    string
+}
+
 type uiPage struct {
 	Title string
 	// Msg/MsgMs are the frontend toast contract: Msg is the flash text and
@@ -49,7 +56,7 @@ type uiPage struct {
 	Winner      string
 	Results     []ComboResult
 	KeyCount    int
-	KeySlots    []int
+	KeySlots    []uiKeySlot
 	BuildTarget string
 	BuildStatus string
 	// Standalone provider sheet fields mirror dashboardProvider so the shared
@@ -322,6 +329,20 @@ func uiProviderSheet(w http.ResponseWriter, r *http.Request) {
 	renderPage(w, page)
 }
 
+// uiKeySlots reads the list once so every rendered row's id belongs to the
+// number shown beside it.
+func uiKeySlots(name string) []uiKeySlot {
+	keys, err := loadKeys(name)
+	if err != nil {
+		return nil
+	}
+	slots := make([]uiKeySlot, len(keys))
+	for i, key := range keys {
+		slots[i] = uiKeySlot{Index: i + 1, ID: keySlotID(key)}
+	}
+	return slots
+}
+
 func providerSheetPage(r *http.Request) (uiPage, bool) {
 	name := r.URL.Query().Get("name")
 	view, err := providerView()
@@ -346,7 +367,7 @@ func providerSheetPage(r *http.Request) (uiPage, bool) {
 		Name:        name,
 		Models:      all[name],
 		KeyCount:    keyCount(name),
-		KeySlots:    keySlots(name),
+		KeySlots:    uiKeySlots(name),
 		Base:        provider.Base,
 		DefaultBase: provider.DefaultBase,
 		CanReset:    provider.CanReset,
@@ -465,25 +486,24 @@ func uiProviderKey(w http.ResponseWriter, r *http.Request) {
 		}
 		uiGo(w, r, target, testProviderKey(name, index))
 	case "remove":
-		index, err := strconv.Atoi(form.Get("index"))
-		if err != nil {
+		id := form.Get("id")
+		if id == "" {
 			uiGo(w, r, target, "INVALID KEY")
 			return
 		}
-		removeErr := withProviderKeyLock(name, func(string) error { return removeKeyAtLocked(name, index-1) })
+		removeErr := withProviderKeyLock(name, func(string) error { return removeKeyByIDLocked(name, id) })
 		var choice uiChoice
 		if errors.As(removeErr, &choice) {
 			uiGo(w, r, target, string(choice))
 			return
 		}
-		// A storage failure is not a bad index: only "invalid key index" is the
-		// operator's mistake. Anything else gets the same load-probe the add
-		// branch uses, so a failed write never reads as "INVALID KEY".
+		if errors.Is(removeErr, errKeySlotStale) {
+			uiGo(w, r, target, "KEY LIST CHANGED")
+			return
+		}
+		// A storage failure gets the same load-probe the add branch uses, so a
+		// failed write never reads as "INVALID KEY".
 		if removeErr != nil {
-			if strings.Contains(removeErr.Error(), "invalid key index") {
-				uiGo(w, r, target, "INVALID KEY")
-				return
-			}
 			if _, loadErr := loadKeys(name); loadErr != nil {
 				uiGo(w, r, target, "STATE UNAVAILABLE")
 				return

@@ -129,9 +129,9 @@ rendered.
 - `GET /ui/combo/sheet` — minimal iframe document with the RUN COMBO form.
   `POST /ui/combo/run` renders the ordered probe result inside that iframe; the
   home page never navigates and there is no standalone result page.
-All eleven built-in providers ship a documented default endpoint (`internal/app/provider.go:30-40`):
+All twelve built-in providers ship a documented default endpoint (`internal/app/provider.go:145-161`):
 OpenRouter, Ollama Cloud, v1m System One, Evren System One, Command Code,
-Nace Drex, Ollama Local, Flide Local, Cloudflare Clef, OpenCode Zen and OpenCode Go. Cloudflare Clef is the Workers AI model `@cf/cloudflare/clef`
+Nace Drex, Ollama Local, Flide Local, Cloudflare Clef, OpenCode Zen, OpenCode Go and TypeSafe. Cloudflare Clef is the Workers AI model `@cf/cloudflare/clef`
 (https://developers.cloudflare.com/workers-ai/models/clef/): it takes the same
 `state`/`questions` body, has no dedicated SDK (Workers AI binding `env.AI.run`
 or plain REST), and its template contains `YOUR_ACCOUNT_ID`; replace it in

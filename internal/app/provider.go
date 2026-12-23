@@ -363,6 +363,33 @@ func parseRegistryLines(data []byte) ([]provider, error) {
 	return out, nil
 }
 
+// parseRegistryLinesForEdit is parseRegistryLines for the repair path: a line
+// that no longer parses is dropped instead of wedging every remove or save.
+// dropped reports that a rewrite is needed even when the caller's own target
+// line was not found, so a poisoned line can always be removed.
+func parseRegistryLinesForEdit(data []byte) (lines []provider, dropped bool, err error) {
+	text := strings.TrimSpace(string(data))
+	if text == "" {
+		return nil, false, nil
+	}
+	for _, raw := range strings.Split(text, "\n") {
+		line := strings.TrimSuffix(raw, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		got, lineErr := parseRegistryLines([]byte(line))
+		if lineErr != nil {
+			dropped = true
+			continue
+		}
+		lines = append(lines, got...)
+	}
+	if len(lines) > maxProviders {
+		return nil, false, fmt.Errorf("registry has too many providers")
+	}
+	return lines, dropped, nil
+}
+
 // writeRegistryLines promotes a validated 0600 temp file over the registry.
 func writeRegistryLines(lines []provider) error {
 	path, err := registryPath()
@@ -462,7 +489,7 @@ func removeRegistryEntryLocked(name string) error {
 	if err != nil {
 		return err
 	}
-	lines, err := parseRegistryLines(data)
+	lines, dropped, err := parseRegistryLinesForEdit(data)
 	if err != nil {
 		return err
 	}
@@ -475,7 +502,7 @@ func removeRegistryEntryLocked(name string) error {
 		}
 		out = append(out, p)
 	}
-	if !changed {
+	if !changed && !dropped {
 		return nil
 	}
 	return writeRegistryLines(out)

@@ -12,7 +12,11 @@ func routeV2Guarded(state string, e stateEnvelope, set CandidateSet, policy Rout
 	if !ok {
 		return routerV2GuardResult("scope", set, policy, nil), true
 	}
-	cfg := routerScopeConfigFor(scope)
+	cfg, cfgErr := routerScopeConfigFor(scope)
+	if cfgErr != nil {
+		routerLocalMeter.Observe(scope, 0, true, false)
+		return routerV2GuardResult(routerReasonScopeConfig, set, policy, nil), true
+	}
 	desired := cfg.Desired
 	if desired.MaxInputBytes > 0 {
 		policy.MaxInputBytes = desired.MaxInputBytes
@@ -61,16 +65,19 @@ func routeV2Guarded(state string, e stateEnvelope, set CandidateSet, policy Rout
 	return r, true
 }
 
-func routerScopeConfigFor(scope string) RouterScopeConfig {
+// routerScopeConfigFor reads the per-scope config. A malformed or unsafe file
+// is an error, never a silent fallback to the permissive default: the caller
+// denies the request instead.
+func routerScopeConfigFor(scope string) (RouterScopeConfig, error) {
 	path, err := RouterScopeConfigPath()
 	if err != nil {
-		return defaultRouterScopeConfigFile().ForScope(scope)
+		return RouterScopeConfig{}, err
 	}
 	f, err := LoadRouterScopeConfig(path)
 	if err != nil {
-		return defaultRouterScopeConfigFile().ForScope(scope)
+		return RouterScopeConfig{}, err
 	}
-	return f.ForScope(scope)
+	return f.ForScope(scope), nil
 }
 
 func routerV2GuardResult(reason string, set CandidateSet, policy RouterPolicy, extra []string) routeResult {

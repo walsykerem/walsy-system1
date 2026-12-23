@@ -33,6 +33,9 @@ func RunRouterCLI(args []string, in io.Reader, out, errOut io.Writer) int {
 	check := fs.Bool("check", false, "validate manifest and policy")
 	replay := fs.Bool("replay", false, "re-run staged selection from recorded scores")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 1
 	}
 	if fs.NArg() > 0 {
@@ -136,7 +139,12 @@ func readRouterCLIInput(path string, in io.Reader) (routerCLIInput, error) {
 	case "", "-":
 		b, err = io.ReadAll(io.LimitReader(in, routerCLIMaxInputBytes+1))
 	default:
-		b, err = os.ReadFile(path)
+		f, openErr := os.Open(path)
+		if openErr != nil {
+			return routerCLIInput{}, openErr
+		}
+		defer f.Close()
+		b, err = io.ReadAll(io.LimitReader(f, routerCLIMaxInputBytes+1))
 	}
 	if err != nil {
 		return routerCLIInput{}, err

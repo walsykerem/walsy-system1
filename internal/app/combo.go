@@ -173,9 +173,12 @@ func probeComboStep(s ComboStep, timeout time.Duration) ComboResult {
 		}
 	case s.Key != "" && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden):
 		r.Detail = "key rejected"
-	case s.Key == "" && resp.StatusCode < 500 && resp.StatusCode != http.StatusNotFound:
+	case s.Key == "" && resp.StatusCode < 500 && resp.StatusCode != http.StatusNotFound && !isSOEndpoint(s.Base):
 		// Without a credential the probe can only prove reachability: POST-only
-		// endpoints answer 405/401/422, which still shows a live listener.
+		// endpoints answer 405/401/422, which still shows a live listener. An SO
+		// endpoint is different: a keyless 401/403/400/422 means the decision
+		// service refused the probe, so counting it healthy would let a broken
+		// SO step win the combo and reset its breaker.
 		r.OK = true
 		r.Detail = "endpoint reachable"
 	default:

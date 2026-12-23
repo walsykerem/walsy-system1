@@ -36,11 +36,13 @@ stderr.
 | Code | Meaning |
 | --- | --- |
 | 0 | A candidate was selected. Read `status` and `selected`. |
-| 2 | `no_decision`. The router will not choose. Fall back or ask the user. |
+| 2 | `no_decision` or `needs_confirmation`. Read `status`: fall back, or ask the user to confirm `selected`. |
 | 1 | Error: bad flag, unreadable file, malformed JSON, or failed validation. |
 
 Exit 2 is a normal result, not a failure. Do not retry it as if the process
-broke; retry only when the input or manifest actually changed.
+broke; retry only when the input or manifest actually changed. On
+`needs_confirmation` the host asks the user; a silent fallback drops the one
+candidate the router found.
 
 ## RouterDecision
 

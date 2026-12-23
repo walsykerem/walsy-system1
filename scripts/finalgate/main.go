@@ -479,6 +479,9 @@ func ask(c claim) (string, float64, error) {
 	if err != nil {
 		return "", 0, err
 	}
+	if len(raw) > 1<<20 {
+		return "", 0, errors.New("SO response exceeds 1 MiB")
+	}
 	safe := redactKey(string(raw))
 	if resp.StatusCode != http.StatusOK {
 		return "", 0, fmt.Errorf("http %d: %.160s", resp.StatusCode, safe)
@@ -600,15 +603,13 @@ func runMetadata() error {
 	return nil
 }
 
+// finalgateClaims converts the scored claims for the cited digest. claimSaved
+// is resolver-only, and evidencecheck/releasegate hash the claim text alone, so
+// including it here would make the two digests disagree.
 func finalgateClaims(cs []claim) []verifykit.Claim {
-	out := make([]verifykit.Claim, 0, len(cs)+len(claimSaved))
+	out := make([]verifykit.Claim, 0, len(cs))
 	for _, c := range cs {
 		out = append(out, verifykit.Claim{ID: c.id, Text: c.text})
-	}
-	for id, cits := range claimSaved {
-		for _, ci := range cits {
-			out = append(out, verifykit.Claim{ID: id, Text: ci.path})
-		}
 	}
 	return out
 }

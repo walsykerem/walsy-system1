@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 const routerCLITestPolicy = `{"version":2,"min_confidence":0.8,"top_k":5,"single_stage_max_candidates":8,"risk_allowlist":["low"],"confirm_risk":[]}`
@@ -140,5 +142,48 @@ func TestRouterCLIReplay(t *testing.T) {
 	}
 	if d.Status != RouterSelected || d.Selected != "tool.a" {
 		t.Fatalf("replay decision = %+v", d)
+	}
+}
+
+// R9-5: -h prints usage and exits 0; a real parse error still exits 1.
+func TestRouterCLIHelpExitsZero(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := RunRouterCLI([]string{"-h"}, strings.NewReader(""), &out, &errOut); code != 0 {
+		t.Fatalf("help exit = %d, want 0", code)
+	}
+	out.Reset()
+	errOut.Reset()
+	if code := RunRouterCLI([]string{"--nope"}, strings.NewReader(""), &out, &errOut); code != 1 {
+		t.Fatalf("unknown flag exit = %d, want 1", code)
+	}
+}
+
+// R9-6: file input reads through the same size cap as stdin, so a source that
+// keeps producing data stops at the cap instead of being drained in full.
+func TestRouterCLIInputFileStopsAtCap(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "input.fifo")
+	if err := syscall.Mkfifo(path, 0600); err != nil {
+		t.Skipf("mkfifo: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := readRouterCLIInput(path, strings.NewReader(""))
+		done <- err
+	}()
+	w, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatalf("open fifo writer: %v", err)
+	}
+	defer w.Close()
+	if _, err := w.Write(bytes.Repeat([]byte(" "), routerCLIMaxInputBytes+1)); err != nil {
+		t.Fatalf("write fifo: %v", err)
+	}
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "size cap") {
+			t.Fatalf("err = %v, want size cap", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("file input did not stop at the size cap")
 	}
 }

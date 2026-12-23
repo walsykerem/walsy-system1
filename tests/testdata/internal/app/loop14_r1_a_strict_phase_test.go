@@ -81,3 +81,14 @@ func TestLoop14AGateFramePhaseEmptyAndNullDefault(t *testing.T) {
 		}
 	}
 }
+
+func TestLoop14AStrictObjectDepthCap(t *testing.T) {
+	deep := `{"a":` + strings.Repeat("[", maxStrictJSONDepth+2) + strings.Repeat("]", maxStrictJSONDepth+2) + `}`
+	if _, err := strictObject([]byte(deep), 8<<20, nil); err == nil || !strings.Contains(err.Error(), "nesting too deep") {
+		t.Fatalf("deep nesting: want depth error, got %v", err)
+	}
+	ok := `{"a":` + strings.Repeat("[", 8) + strings.Repeat("]", 8) + `}`
+	if _, err := strictObject([]byte(ok), 8<<20, nil); err != nil {
+		t.Fatalf("legitimate nesting rejected: %v", err)
+	}
+}

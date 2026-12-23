@@ -2503,8 +2503,8 @@ func TestAdmitRateWindow(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		w.record(i%4 != 0)
 	}
-	if w.n != 100 || w.admits != 75 || w.blocked != 25 {
-		t.Fatalf("bad window: n=%d admits=%d blocked=%d", w.n, w.admits, w.blocked)
+	if w.n != 0 || w.admits != 0 || w.blocked != 0 {
+		t.Fatalf("window not reset after emit: n=%d admits=%d blocked=%d", w.n, w.admits, w.blocked)
 	}
 	line := readRouterAudit(t)
 	if !strings.Contains(line, `"event":"admit_rate"`) ||

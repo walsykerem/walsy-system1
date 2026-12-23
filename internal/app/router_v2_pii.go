@@ -8,8 +8,10 @@ var (
 	routerPIIEmail = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
 	routerPIIIBAN  = regexp.MustCompile(`\bTR\d{24}\b`)
 	routerPIITCKN  = regexp.MustCompile(`(?i)\b(tckn|tc\s*kimlik(?:\s*no)?|tcno)\s*[:#]?\s*\d{11}\b`)
-	routerPIPhone  = regexp.MustCompile(`(?:\+?90[\s\-]?)?0?5\d{2}[\s\-]?\d{3}[\s\-]?\d{2}[\s\-]?\d{2}`)
-	routerPICard   = regexp.MustCompile(`\b\d(?:[ \-]?\d){12,18}\b`)
+	// The trailing \b stops the phone rule from matching inside a longer digit
+	// run, where it would only redact a fragment.
+	routerPIPhone = regexp.MustCompile(`(?:\+?90[\s\-]?)?0?5\d{2}[\s\-]?\d{3}[\s\-]?\d{2}[\s\-]?\d{2}\b`)
+	routerPICard  = regexp.MustCompile(`\b\d(?:[ \-]?\d){12,18}\b`)
 )
 
 // minimizePII redacts direct identifiers that can appear in a free-text reason
@@ -22,7 +24,8 @@ func minimizePII(s string) string {
 	s = routerPIIEmail.ReplaceAllString(s, "[pii:email]")
 	s = routerPIIIBAN.ReplaceAllString(s, "[pii:iban]")
 	s = routerPIITCKN.ReplaceAllString(s, "$1: [pii:id]")
-	s = routerPIPhone.ReplaceAllString(s, "[pii:phone]")
+	// Card before phone: a card is a long digit run, and the phone rule would
+	// otherwise consume part of it before the Luhn check ever sees it.
 	s = routerPICard.ReplaceAllStringFunc(s, func(m string) string {
 		digits := make([]byte, 0, len(m))
 		for i := 0; i < len(m); i++ {
@@ -35,6 +38,7 @@ func minimizePII(s string) string {
 		}
 		return m
 	})
+	s = routerPIPhone.ReplaceAllString(s, "[pii:phone]")
 	return s
 }
 

@@ -497,7 +497,7 @@ func classifyComplexity(state string, e stateEnvelope, thresholds ComplexityThre
 		len(e.Criteria) > 1 ||
 		(len(e.State) > 0 && (!e.Safe || !e.Reversible))
 	for _, marker := range []string{"then", "after that", "step by step", "multi-step", "and then",
-		"sonra", "ardından", "adım adım", "son olarak"} {
+		"sonra", "ard\u0131ndan", "ad\u0131m ad\u0131m", "son olarak"} {
 		if strings.Contains(lower, marker) {
 			complex = true
 			break
@@ -594,15 +594,25 @@ func SelectWithFallback(set CandidateSet, policy RouterPolicy, state string, sco
 	if err == nil && dec.Reason != "empty_scores" {
 		return dec, nil
 	}
+	// Keep the cause that sent us here (empty_scores, or the error) instead of
+	// masking it, so the receipt can say what actually happened.
+	cause := dec.Reason
+	if err != nil {
+		cause = err.Error()
+	}
 	scores := LocalCandidateScore(set, state, policy)
 	best, conf, ok := bestCandidate(set.Items, scores, policy)
 	dec = RouterDecision{
 		Status:       RouterNoDecision,
 		Reason:       "local_fallback",
 		SnapshotHash: set.SnapshotHash,
+		ManifestHash: set.ManifestHash,
 		PolicyHash:   policy.Hash(),
 		Candidates:   set.IDs(),
 		Stage:        "local",
+	}
+	if cause != "" {
+		dec.Reason += ":" + cause
 	}
 	if !ok {
 		return dec, nil
@@ -817,6 +827,14 @@ func (s *SessionStore) Get(key string) (SessionEntry, bool) {
 	}
 	if !e.ExpiresAt.IsZero() && time.Now().After(e.ExpiresAt) {
 		delete(s.entries, key)
+		// Drop the order slot too: a stale slot would make the next Put append
+		// a second copy and a later eviction pop it, deleting the live entry.
+		for i, k := range s.order {
+			if k == key {
+				s.order = append(s.order[:i], s.order[i+1:]...)
+				break
+			}
+		}
 		return SessionEntry{}, false
 	}
 	return e, true

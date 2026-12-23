@@ -92,7 +92,7 @@ func newDecisionBridge() *decisionBridge {
 	}
 	return &decisionBridge{cache: newShardedCache(), pin: newPin(list), keySet: keySet,
 		sessionPins: make(map[string]pinnedSession),
-		guard:       newWriteGuard(), preflight: newPreflightCalibration(), chain: loadReceiptChain(),
+		guard:       newWriteGuard(), preflight: newPreflightCalibration(), chain: loadReceiptChain(oraclePin),
 		flight: newSOFlightGroup(), oraclePin: oraclePin, endpointSnapshot: endpointSnapshot,
 		pending: make(map[string]pendingRoute)}
 }
@@ -1142,6 +1142,8 @@ func (d *decisionBridge) rememberPending(key string, dec RouterDecision, env sta
 	if d.pending == nil {
 		d.pending = make(map[string]pendingRoute)
 	}
+	now := time.Now()
+	d.prunePendingLocked(now)
 	if _, ok := d.pending[key]; !ok {
 		for len(d.pendingOrder) >= maxPendingRoutes {
 			delete(d.pending, d.pendingOrder[0])
@@ -1149,7 +1151,22 @@ func (d *decisionBridge) rememberPending(key string, dec RouterDecision, env sta
 		}
 		d.pendingOrder = append(d.pendingOrder, key)
 	}
-	d.pending[key] = pendingRoute{decision: dec, envelope: env, at: time.Now()}
+	d.pending[key] = pendingRoute{decision: dec, envelope: env, at: now}
+}
+
+// prunePendingLocked drops entries older than routerPendingTTL. A response
+// that never arrives must not pin its envelope for the process lifetime, or a
+// reused request id would later consume the stale decision.
+func (d *decisionBridge) prunePendingLocked(now time.Time) {
+	keep := d.pendingOrder[:0]
+	for _, k := range d.pendingOrder {
+		if p, ok := d.pending[k]; ok && now.Sub(p.at) <= routerPendingTTL {
+			keep = append(keep, k)
+			continue
+		}
+		delete(d.pending, k)
+	}
+	d.pendingOrder = keep
 }
 
 func (d *decisionBridge) takePending(key string) (pendingRoute, bool) {
@@ -1274,6 +1291,8 @@ func (d *decisionBridge) emitReceiptDetailed(r routeResult, method, tool string,
 	pin, endpoint := d.pinIdentity()
 	if det.Identity != nil {
 		pin, endpoint = det.Identity.pin, det.Identity.endpoint
+	} else if r.LastDecision.Identity != nil {
+		pin, endpoint = r.LastDecision.Identity.pin, r.LastDecision.Identity.endpoint
 	}
 	// N8.2: advisory degraded exceptions are signed and time-bounded. The
 	// keyed identity is RAM-only; no endpoint or key text reaches the ledger.
@@ -1310,20 +1329,20 @@ func (d *decisionBridge) receiptSignature(rec receipt) string {
 
 func receiptSignatureWithPin(rec receipt, pin []byte) string {
 	m := hmac.New(sha256.New, pin)
+	// Every part is length-prefixed: a NUL or an empty optional field can no
+	// longer shift a boundary and make two different receipts hash the same.
+	write := func(part string) {
+		_, _ = m.Write([]byte(strconv.Itoa(len(part))))
+		_, _ = m.Write([]byte{':'})
+		_, _ = m.Write([]byte(part))
+	}
 	for _, part := range []string{rec.Event, rec.Decision, rec.Reason, rec.Method, rec.Tool,
 		rec.Bucket, rec.FrameID, rec.TS, rec.AdmitDeny, rec.Outcome, rec.Item, rec.GateKey,
 		strconv.FormatInt(rec.LatencyMS, 10), strconv.FormatInt(rec.ExpiresAt, 10)} {
-		_, _ = m.Write([]byte(part))
-		_, _ = m.Write([]byte{0})
+		write(part)
 	}
-	// Appended only when present so a receipt signed before these fields
-	// existed still verifies against the same HMAC.
 	for _, part := range []string{rec.PolicyVersion, rec.TraceID, rec.SpanID} {
-		if part == "" {
-			continue
-		}
-		_, _ = m.Write([]byte(part))
-		_, _ = m.Write([]byte{0})
+		write(part)
 	}
 	return hex.EncodeToString(m.Sum(nil))
 }
@@ -1891,6 +1910,14 @@ func interruptUpstreamReader(r io.Reader) {
 	}
 }
 
+// enqueueAdvisory blocks while the advisory queue is full instead of dropping
+// the copy. A dropped copy leaves that request with no receipt and no router
+// observation. The wait is bounded by the advisory SO timeout the worker runs
+// under, and the worker keeps draining until the read loop closes the channel.
+func enqueueAdvisory(advCh chan<- []byte, frame []byte) {
+	advCh <- append([]byte(nil), frame...)
+}
+
 // bridgeStdio is the fail-safe stdio interceptor. Advisory client frames are
 // forwarded byte-for-byte before any decision work; enforcing frames are
 // gated first. Initialize results get the MCP marker added.
@@ -2032,10 +2059,7 @@ func bridgeStdio(clientIn io.Reader, clientOut io.Writer, upstreamIn io.Writer, 
 					break readLoop
 				}
 				if !enforcing {
-					select {
-					case advCh <- append([]byte(nil), frame...):
-					default: // a full queue drops the advisory copy, never the frame
-					}
+					enqueueAdvisory(advCh, frame)
 				}
 			}
 			if err != nil {

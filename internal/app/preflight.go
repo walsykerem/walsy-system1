@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"os"
 	"sync"
 )
 
@@ -79,7 +80,7 @@ func recordPreflight(p preflightVerdict, r routeResult, ring *preflightCalibrati
 		reason = "ambiguous"
 	}
 	ring.add(reason, r.Reason)
-	emitMetric(metric{Seq: 1, PID: 0, Route: "preflight", Decision: r.Decision,
+	emitMetric(metric{Seq: 1, PID: os.Getpid(), Route: "preflight", Decision: r.Decision,
 		Reason: reason, Covered: r.Covered, ConfBucket: r.ConfBucket, Source: "preflight"})
 	routerAudit("preflight", "source", "preflight", "reason", reason, "decision", r.Decision)
 }
