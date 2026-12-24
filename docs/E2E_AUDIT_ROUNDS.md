@@ -100,9 +100,9 @@ split stands as the coverage map; the fan-out is what changed.
 - `go test ./internal/app`: pass, 135s.
 - `go test -race -run 'Transport|Dashboard|HTTP|Unix' ./internal/app`: pass, 33s.
 - `go run ./scripts/verifykit/cmd/evidencecheck`: `evidence pins: OK (24 claims,
-  fingerprint fab37b05…)`.
-- `go run ./scripts/finalgate`: `VERDICT COMPLETE 24/24`, aggregate 0.8599, min
-  0.8106, open 0.
+  fingerprint e9804c91…)`.
+- `go run ./scripts/finalgate`: `VERDICT COMPLETE 24/24`, aggregate 0.8591, min
+  0.8079, open 0.
 - `go test ./scripts/finalgate ./scripts/releasegate ./scripts/verifykit/...`: pass.
-- `./scripts/verify.sh`: full run in progress; the transcript it emits replaces
-  `scripts/finalgate/evidence/K12.txt` only when the run ends `EXIT=0`.
+- `./scripts/verify.sh`: `PASS 9/10, skipped:  9`, `EXIT=0`; `K12.txt` pinned from
+  that passing transcript.
