@@ -7,7 +7,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 ## Yöntem
 
 - grepika ile 312 dosya indekslendi. 64 üretim Go dosyasının sembol haritası çıkarıldı.
-- Güncel ağaçta 77 üretim Go dosyasının toplamı 27.581 satır. The current tree has 77 production Go files.
+- Güncel ağaçta 83 üretim Go dosyasının toplamı 32.508 satır. The current tree has 83 production Go files.
 - Embedding modeli `qwen/qwen3-embedding-8b`, 256 boyut.
 - Rerank modeli `qwen/qwen3-vl-reranker-8b`. Her bulgu için en yüksek rerank skoru kaydedildi.
 - System One modeli `clef`. Her madde için sınıflandırma, öncelik ve efor ayrı `choice` sorularıyla onaylandı.
@@ -25,9 +25,9 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 | Durum ve güvenlik | 6 dosya | 0700/0600 state, anahtar redaction, receipt zinciri | 5/5 |
 | Dashboard ve UI | 5 dosya | Web UI, süreç başlatma, tek sahiplik claim dosyası | 4/5 |
 | Doğrulama araçları | 5 CLI, 14 CI workflow, 24 finalgate claim | Digest pinleme, transcript, sürüm kapıları | 5/5 disiplin, 3/5 maliyet |
-| Testler | 153 dosya, 52.483 satır | 1121 test fonksiyonu, 947 app testi | 4/5 kapsam, 2/5 bakım |
+| Testler | 172 dosya, 55.445 satır | 1238 test fonksiyonu, 1064 app testi | 4/5 kapsam, 2/5 bakım |
 
-Üretim kodu 27.581 satır. Test kodu 52.483 satır. Oran 2.0 test satırı karşılığı 1 üretim satırı.
+Üretim kodu 32.508 satır. Test kodu 55.445 satır. Oran 1,7 test satırı karşılığı 1 üretim satırı.
 
 ## Güçlü yönler
 
@@ -61,7 +61,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 
 ### F01 Test accretion dominates the tree
 
-- Kanıt: 153 Go test files and 52483 test LOC versus 77 production Go files and 27581 LOC. 2 sim_* files are 100 LOC and 7 fix* files are 461 LOC.
+- Kanıt: 172 Go test files and 55.445 test LOC versus 83 production Go files and 32.508 LOC. 2 sim_* files are 100 LOC and 8 fix* files are 596 LOC.
 - Sınıf: overengineering (`answer_confidence=0.8440`, `confidence=0.3754`, `p=0.8440`)
 - Öncelik: P1 (`answer_confidence=0.8266`, `confidence=0.3345`, `p=0.8266`)
 - Efor: medium (`answer_confidence=0.9556`, `confidence=0.7380`, `p=0.9556`)
@@ -104,7 +104,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 - Kanıt: git worktree list returns 50 worktrees. Four walsy-system1.pre-* backup binaries are untracked at repo root. .codegraph is 13 MB.
 - Sınıf: improvement (`answer_confidence=0.9371`, `confidence=0.6610`, `p=0.9371`)
 - Öncelik: P2 (`answer_confidence=0.8663`, `confidence=0.4325`, `p=0.8663`)
-- Efor: low (`answer_confidence=0.9704`, `confidence=0.8079`, `p=0.9704`)
+- Efor: low (`answer_confidence=0.9704`, `confidence=0.8106`, `p=0.9704`)
 - Eylem: Prune merged worktrees and remove four local backup files.
 
 ### F07 Documentation ledger is exhaustive
@@ -133,7 +133,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 
 ### F10 Normalization helpers are duplicated
 
-- Kanıt: Source reads confirm validKey at textnorm.go:17, foldKeyState at textnorm.go:39, stripInvisibles at textnorm.go:120 and readBoundedRegular at textnorm.go:446.
+- Kanıt: Source reads confirm validKey at textnorm.go:17, foldKeyState at textnorm.go:39, stripInvisibles at textnorm.go:120 and readBoundedRegular at textnorm.go:453.
 - Sınıf: overengineering (`answer_confidence=0.8754`, `confidence=0.4575`, `p=0.8754`)
 - Öncelik: P1 (`answer_confidence=0.9385`, `confidence=0.6666`, `p=0.9385`)
 - Efor: low (`answer_confidence=0.9622`, `confidence=0.7680`, `p=0.9622`)
@@ -173,7 +173,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 
 ### F15 Weakest finalgate claim is close to the floor
 
-- Kanıt: FINALGATE-CURRENT.txt reports 24/24 closed claims, aggregate 0.8593 and minimum score 0.8079.
+- Kanıt: FINALGATE-CURRENT.txt reports 24/24 closed claims, aggregate 0.8591 and minimum score 0.8079.
 - Sınıf: improvement (`answer_confidence=0.8933`, `confidence=0.5101`, `p=0.8933`)
 - Öncelik: P2 (`answer_confidence=0.9344`, `confidence=0.6505`, `p=0.9344`)
 - Efor: low (`answer_confidence=0.9299`, `confidence=0.6339`, `p=0.9299`)

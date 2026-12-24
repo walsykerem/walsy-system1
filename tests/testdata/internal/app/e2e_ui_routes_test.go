@@ -1177,7 +1177,7 @@ func TestUirCorruptComboDegradesLoudly(t *testing.T) {
 	uirPage(t, uirGet(t, h, "/ui/combo/add/sheet"), "STATE UNAVAILABLE")
 	uirPage(t, uirGet(t, h, "/ui/combo/sheet"), "STATE UNAVAILABLE")
 	uirPage(t, uirForm(t, h, "/ui/combo/run", url.Values{}), "STATE UNAVAILABLE")
-	uirRedirect(t, uirForm(t, h, "/ui/combo", url.Values{"action": {"up"}, "index": {"0"}}), "INVALID FIELD")
+	uirRedirect(t, uirForm(t, h, "/ui/combo", url.Values{"action": {"up"}, "index": {"0"}}), "STATE UNAVAILABLE")
 	// No model list is stored, so the pair is rejected before the combo is read.
 	uirRedirect(t, uirForm(t, h, "/ui/combo/add", url.Values{"provider": {"Evren System One"}, "model": {"clef"}}), "INVALID FIELD")
 	// Removing a model must prune the combo; that read fails, so nothing is written.
@@ -1228,13 +1228,13 @@ func TestUirWriteFailuresAreReported(t *testing.T) {
 	if err := os.Chmod(comboPath, 0644); err != nil {
 		t.Fatal(err)
 	}
-	uirRedirect(t, uirForm(t, h, "/ui/providers/models", url.Values{"name": {name}, "action": {"remove"}, "model": {"m1"}}), "STATE WRITE FAILED")
+	uirRedirect(t, uirForm(t, h, "/ui/providers/models", url.Values{"name": {name}, "action": {"remove"}, "model": {"m1"}}), "STATE UNAVAILABLE")
 	if got := uirRead(t, filepath.Join(dir, "models.txt")); !strings.Contains(got, name+"\tm1") {
 		t.Fatalf("failed prune removed the model anyway: %q", got)
 	}
 	// An unreadable combo blocks provider removal before the registry line goes:
 	// the provider must stay listed so a later retry can finish the job.
-	uirRedirect(t, uirForm(t, h, "/ui/providers/remove", url.Values{"name": {name}}), "STATE WRITE FAILED")
+	uirRedirect(t, uirForm(t, h, "/ui/providers/remove", url.Values{"name": {name}}), "STATE UNAVAILABLE")
 	if got := uirRead(t, filepath.Join(dir, "providers.txt")); !strings.Contains(got, name) {
 		t.Fatalf("failed removal still edited the registry: %q", got)
 	}

@@ -660,7 +660,8 @@ func TestFix406NoStoreAndJSONContentOnAllResponses(t *testing.T) {
 	if got := r.Header.Get("Cache-Control"); got != "no-store" {
 		t.Fatalf("GET Cache-Control = %q, want no-store", got)
 	}
-	if got := r.Header.Get("Allow"); got != http.MethodPost {
+	// upstream is set, so DELETE is advertised: it terminates the MCP session.
+	if got := r.Header.Get("Allow"); got != http.MethodPost+", "+http.MethodDelete {
 		t.Fatalf("Allow = %q", got)
 	}
 

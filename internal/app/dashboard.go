@@ -630,7 +630,7 @@ func applyProviderSheet(req sheetProviderRequest, preserveModels bool) error {
 			nextModels = all
 			steps, loadErr := loadCombo()
 			if loadErr != nil {
-				return errStateWriteFailed
+				return errStateUnavailable
 			}
 			kept := make(map[string]bool, len(models))
 			for _, m := range models {

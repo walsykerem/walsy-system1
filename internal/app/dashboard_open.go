@@ -57,6 +57,21 @@ func dashboardClaimPath() (string, error) {
 	return filepath.Join(dir, "dashboard-open.json"), nil
 }
 
+// dashboardClaimPathExisting resolves the claim path without creating its
+// directory: a release after shutdown must not resurrect a cache dir the
+// owner already removed.
+func dashboardClaimPathExisting() (string, error) {
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(cache, "walsy-system1")
+	if _, err := os.Stat(dir); err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "dashboard-open.json"), nil
+}
+
 // maybeOpenDashboard opens the dashboard once per live dashboard owner. Every
 // MCP process races for the claim file; losers leave the existing tab alone.
 // It returns the nonce of the claim it created, or "" when it did not claim.
@@ -137,7 +152,7 @@ func releaseDashboardClaimForAddr(addr string) {
 	if addr == "" {
 		return
 	}
-	path, err := dashboardClaimPath()
+	path, err := dashboardClaimPathExisting()
 	if err != nil {
 		return
 	}
@@ -158,7 +173,7 @@ func releaseDashboardClaimNonce(addr, nonce string) {
 		return
 	}
 	dashboardClaimNonces.CompareAndDelete(addr, nonce)
-	path, err := dashboardClaimPath()
+	path, err := dashboardClaimPathExisting()
 	if err != nil {
 		return
 	}

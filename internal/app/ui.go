@@ -590,7 +590,7 @@ func uiProviderRemove(w http.ResponseWriter, r *http.Request) {
 		}
 		steps, loadErr := loadCombo()
 		if loadErr != nil {
-			return uiChoice("STATE WRITE FAILED")
+			return uiChoice("STATE UNAVAILABLE")
 		}
 		next := pruneComboSteps(steps, name, "")
 		if len(next) != len(steps) {
@@ -679,7 +679,7 @@ func uiProviderModel(w http.ResponseWriter, r *http.Request) {
 			}
 			steps, loadErr := loadCombo()
 			if loadErr != nil {
-				return uiChoice("STATE WRITE FAILED")
+				return uiChoice("STATE UNAVAILABLE")
 			}
 			next := pruneComboSteps(steps, name, model)
 			dir, dirErr := stateDir()
@@ -926,7 +926,7 @@ func uiComboMove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if errors.Is(err, errStateLoad) {
-		uiGo(w, r, "/", "INVALID FIELD")
+		uiGo(w, r, "/", "STATE UNAVAILABLE")
 		return
 	}
 	if err != nil {
