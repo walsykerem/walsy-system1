@@ -398,3 +398,24 @@ func TestR3ModerationReceivesDecodedText(t *testing.T) {
 		t.Fatalf("moderation state kept raw JSON escapes: %q", state)
 	}
 }
+
+// Round 4: the enforcing V2 tool gate must read the live policy file, not the
+// built-in default, so operator restrictions take effect on the pre-decision gate.
+func TestR4RouterV2ToolGateUsesLivePolicy(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("WALSY_ROUTER_POLICY", "")
+	t.Setenv("WALSY_ROUTER_POLICY_PATH", "")
+	InvalidateLiveRouterPolicy()
+	t.Cleanup(InvalidateLiveRouterPolicy)
+	p := DefaultRouterPolicy()
+	p.RequiredDataPolicy = &DataPolicy{Region: "eu", ZDR: true}
+	path := filepath.Join(t.TempDir(), "policy.json")
+	if err := SaveRouterPolicy(path, p); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WALSY_ROUTER_POLICY", path)
+	InvalidateLiveRouterPolicy()
+	if ok, reason := routerV2ToolGate("a"); ok || reason != routerReasonDataPolicy {
+		t.Fatalf("live policy ignored by V2 tool gate: ok=%v reason=%q", ok, reason)
+	}
+}

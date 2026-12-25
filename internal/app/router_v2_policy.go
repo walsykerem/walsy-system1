@@ -1074,9 +1074,9 @@ func mcpToolInputSchema(name string) (any, bool) {
 	return nil, false
 }
 
-// routerV2GatePolicy is swappable in tests. The bridge uses the default policy,
-// which is the same policy routeV2 applies when no file is loaded.
-var routerV2GatePolicy = func() RouterPolicy { return DefaultRouterPolicy() }
+// routerV2GatePolicy is swappable in tests. The bridge reads the live policy so
+// operator restrictions apply to the pre-decision gate, matching routeV2.
+var routerV2GatePolicy = LiveRouterPolicy
 
 // routerV2ToolGate runs the V2 hard filters for a tool before the decision
 // call. Registry verification is not re-proved here; the allow decision owns
