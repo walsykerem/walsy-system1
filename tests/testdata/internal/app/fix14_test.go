@@ -805,3 +805,54 @@ func TestR12RouteTestDropsOpenBreakerCandidate(t *testing.T) {
 		t.Fatalf("route-test selected open-breaker candidate: %+v", dec)
 	}
 }
+
+// Round 13: the offline CLI and the confirmation path must apply the same
+// provider health filter as production auto-selection.
+func TestR13RouterCLIDropsOpenBreakerCandidate(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	routerReset()
+	t.Cleanup(routerReset)
+	for i := 0; i < routerDefaultFailures; i++ {
+		routerRecord("prov/model", false)
+	}
+	if !routerBreakerOpenReadOnly("prov/model") {
+		t.Fatal("test setup: breaker did not open")
+	}
+	input := `{"candidates":[{"id":"model:prov/model","kind":"model","name":"prov","provider":"prov","model":"model","tier":"cheap","quality_tier":"cheap","risk":"low","available":true,"verified":true}],"scores":{"model:prov/model":0.99}}`
+	var out, errOut bytes.Buffer
+	code := RunRouterCLI([]string{"--input", "-"}, strings.NewReader(input), &out, &errOut)
+	if code != 2 {
+		t.Fatalf("exit = %d, want 2 (stdout %q stderr %q)", code, out.String(), errOut.String())
+	}
+	var dec RouterDecision
+	if err := json.Unmarshal(out.Bytes(), &dec); err != nil {
+		t.Fatalf("decode: %v body=%s", err, out.String())
+	}
+	if dec.IsSelected() || dec.Selected != "" {
+		t.Fatalf("CLI selected open-breaker candidate: %+v", dec)
+	}
+}
+
+func TestR13ConfirmationDropsOpenBreakerCandidate(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	routerReset()
+	t.Cleanup(routerReset)
+	for i := 0; i < routerDefaultFailures; i++ {
+		routerRecord("prov/model", false)
+	}
+	if !routerBreakerOpenReadOnly("prov/model") {
+		t.Fatal("test setup: breaker did not open")
+	}
+	policy := DefaultRouterPolicy()
+	policy.RiskAllowlist = []string{"high"}
+	policy.ConfirmRisk = []string{"high"}
+	set := NewCandidateSet("snap", []Candidate{{
+		ID: "model:prov/model", Kind: CandidateModel, Name: "prov",
+		Provider: "prov", Model: "model", Tier: "cheap", QualityTier: "cheap",
+		Available: true, Verified: true, Risk: "high",
+	}})
+	r, ok := routeV2("confirm open breaker", stateEnvelope{}, set, policy, nil)
+	if ok && r.Router != nil && (r.Router.Status == RouterNeedsConfirmation || r.Router.Selected != "") {
+		t.Fatalf("confirmation selected open-breaker candidate: %+v", r.Router)
+	}
+}

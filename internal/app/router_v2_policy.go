@@ -1166,6 +1166,7 @@ func ConfirmationCandidatesWithSignals(set CandidateSet, p RouterPolicy, actor, 
 			out = append(out, c)
 		}
 	}
+	out, _ = FilterHealthy(out)
 	return out
 }
 

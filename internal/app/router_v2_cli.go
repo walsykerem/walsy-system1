@@ -67,6 +67,7 @@ func RunRouterCLI(args []string, in io.Reader, out, errOut io.Writer) int {
 		}
 	}
 	allowed, _ := FilterCandidatesWithSignals(set, policy, input.ActorPermissions, input.Signals.Codes())
+	allowed, _ = FilterHealthy(allowed)
 	if *replay {
 		decision, err := ReplayRouterDecision(NewCandidateSet("cli-replay", allowed), policy, input.Scores)
 		if err != nil {
