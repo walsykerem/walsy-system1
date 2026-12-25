@@ -670,20 +670,22 @@ func (d *decisionBridge) cacheKey(request []byte, cap capabilityConfig, gen uint
 // cacheKeyFromBase binds an already-computed gate key to engine identity.
 func (d *decisionBridge) cacheKeyFromBase(base [32]byte, gen uint64, identities ...sessionIdentity) [32]byte {
 	if ident, ok := checkedIdentity(identities); ok {
-		return cacheKeyForIdentity(base, gen, ident.pin, ident.endpoint)
+		return cacheKeyForIdentity(base, gen, ident.pin, ident.endpoint, ident.scope)
 	}
 	d.mu.Lock()
 	pin, endpoint := d.oraclePin, d.endpointSnapshot
 	d.mu.Unlock()
-	return cacheKeyForIdentity(base, gen, pin, endpoint)
+	return cacheKeyForIdentity(base, gen, pin, endpoint, "")
 }
 
-func cacheKeyForIdentity(base [32]byte, gen uint64, pin []byte, endpoint string) [32]byte {
+func cacheKeyForIdentity(base [32]byte, gen uint64, pin []byte, endpoint, scope string) [32]byte {
 	h := sha256.New()
 	_, _ = h.Write(base[:])
 	_ = binary.Write(h, binary.BigEndian, gen)
 	_, _ = h.Write(pin)
 	_, _ = h.Write([]byte(endpoint)) // a shared cache must not mix endpoints
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(scope)) // per-scope guards must not be skipped by another scope's cache hit
 	var out [32]byte
 	copy(out[:], h.Sum(nil))
 	return out
@@ -854,6 +856,14 @@ func (d *decisionBridge) setHold(gen uint64, conf float64, keys ...[32]byte) {
 	d.holdGen, d.holdUntil = gen, time.Now().Add(cacheTTLPositive)
 	d.holdStrong = conf > 0.8
 	d.holdKey = holdKeyArg(keys)
+}
+
+func permissionsFromRequest(raw []byte) []string {
+	var obj map[string]any
+	if json.Unmarshal(raw, &obj) != nil {
+		return nil
+	}
+	return stringListField(obj, "permissions")
 }
 
 // unwrapParams returns the params object of a JSON-RPC envelope so buildState
@@ -1615,7 +1625,8 @@ func (d *decisionBridge) enforcingGateLocked(guardKey string, request []byte, id
 	// The V2 policy sees the same tool before the decision call. It stays a
 	// no-op under the default policy, so V1 behavior is unchanged.
 	if soMode() == "enforcing" && routerV2Enabled() {
-		if ok, reason := routerV2ToolGate(tool); !ok {
+		actor := permissionsFromRequest(unwrapParams(request, f))
+		if ok, reason := routerV2ToolGate(tool, actor...); !ok {
 			routerAudit("gate", "method", f.Method, "tool", tool, "reason", reason)
 			return block("blocked: " + reason)
 		}

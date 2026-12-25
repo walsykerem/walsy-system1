@@ -611,11 +611,28 @@ func guardrailResultText(result json.RawMessage) string {
 // is redacted before the frame leaves the process; other findings are reported
 // by the caller, because rewriting a reply cannot make an injection harmless.
 func PostResponseDecision(policy RouterPolicy, frame []byte) ([]byte, GuardrailVerdict) {
-	f, err := decodeFrame(frame)
-	if err != nil || len(f.Result) == 0 {
+	if _, err := decodeFrame(frame); err != nil {
 		return frame, GuardrailVerdict{}
 	}
-	text := guardrailText(f.Result)
+	var env map[string]json.RawMessage
+	if json.Unmarshal(frame, &env) != nil {
+		return frame, GuardrailVerdict{}
+	}
+	fields := []string{"result", "error"}
+	var present []string
+	var texts []string
+	for _, field := range fields {
+		raw := env[field]
+		if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			continue
+		}
+		present = append(present, field)
+		texts = append(texts, guardrailText(raw))
+	}
+	if len(present) == 0 {
+		return frame, GuardrailVerdict{}
+	}
+	text := strings.Join(texts, "\n")
 	verdict := GuardrailVerdict{}
 	if policy.Guardrails.PromptInjection && guardrailInjectionHit(text) {
 		verdict = GuardrailVerdict{Refuse: true, Code: guardrailInjection, Steer: guardrailSteer(guardrailInjection)}
@@ -623,23 +640,26 @@ func PostResponseDecision(policy RouterPolicy, frame []byte) ([]byte, GuardrailV
 	if !policy.Guardrails.Redaction || !guardrailSecretHit(text) {
 		return frame, verdict
 	}
-	var v any
-	if json.Unmarshal(f.Result, &v) != nil {
-		return frame, verdict
+	changed := false
+	for _, field := range present {
+		var v any
+		if json.Unmarshal(env[field], &v) != nil {
+			continue
+		}
+		redacted, ok := redactGuardrailValue(v)
+		if !ok {
+			continue
+		}
+		result, err := json.Marshal(redacted)
+		if err != nil {
+			continue
+		}
+		env[field] = result
+		changed = true
 	}
-	redacted, changed := redactGuardrailValue(v)
 	if !changed {
 		return frame, verdict
 	}
-	result, err := json.Marshal(redacted)
-	if err != nil {
-		return frame, verdict
-	}
-	var env map[string]json.RawMessage
-	if json.Unmarshal(frame, &env) != nil {
-		return frame, verdict
-	}
-	env["result"] = result
 	out, err := json.Marshal(env)
 	if err != nil {
 		return frame, verdict
@@ -1086,7 +1106,7 @@ var routerV2GatePolicy = LiveRouterPolicy
 // routerV2ToolGate runs the V2 hard filters for a tool before the decision
 // call. Registry verification is not re-proved here; the allow decision owns
 // that, and this gate owns policy shape.
-func routerV2ToolGate(tool string) (bool, string) {
+func routerV2ToolGate(tool string, actor ...string) (bool, string) {
 	if tool == "" {
 		return true, ""
 	}
@@ -1095,7 +1115,7 @@ func routerV2ToolGate(tool string) (bool, string) {
 		Available: true, Verified: true, Risk: "low",
 		ToolSchemaHash: schemaHashForTool(tool),
 	}
-	return routerV2GatePolicy().Permits(c, nil)
+	return routerV2GatePolicy().Permits(c, actor)
 }
 
 // FilterCandidates returns the auto-selectable candidates plus "<id>:<code>"

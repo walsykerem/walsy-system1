@@ -274,18 +274,19 @@ func buildState(userRequest string) string {
 
 	clean, _ := cleanUser(obj).(map[string]any)
 	e := stateEnvelope{
-		NeedLabel:  boolField(obj, "need_label", "needLabel"),
-		NoScratch:  boolField(obj, "no_scratch", "noScratch"),
-		Safe:       boolField(obj, "safe"),
-		Reversible: boolField(obj, "reversible"),
-		OptIn:      capabilityEnabled(obj),
-		Phase:      strings.ToLower(strings.ReplaceAll(stringField(obj, "phase"), "_", "-")),
-		Method:     stringField(obj, "method"),
-		Authority:  boolField(obj, "authority", "decision_authority"),
-		Calibrated: boolField(obj, "calibrated"),
-		Request:    stringField(obj, "request"),
-		Criteria:   stringListField(obj, "criteria"),
-		Evidence:   stringListField(obj, "evidence"),
+		NeedLabel:   boolField(obj, "need_label", "needLabel"),
+		NoScratch:   boolField(obj, "no_scratch", "noScratch"),
+		Safe:        boolField(obj, "safe"),
+		Reversible:  boolField(obj, "reversible"),
+		OptIn:       capabilityEnabled(obj),
+		Phase:       strings.ToLower(strings.ReplaceAll(stringField(obj, "phase"), "_", "-")),
+		Method:      stringField(obj, "method"),
+		Authority:   boolField(obj, "authority", "decision_authority"),
+		Calibrated:  boolField(obj, "calibrated"),
+		Request:     stringField(obj, "request"),
+		Criteria:    stringListField(obj, "criteria"),
+		Evidence:    stringListField(obj, "evidence"),
+		Permissions: stringListField(obj, "permissions"),
 	}
 	e.UntrustedText = scrubUntrustedField(stringField(obj, "untrusted_text"))
 	e.ToolOutput = scrubUntrustedField(stringField(obj, "tool_output"))
@@ -293,7 +294,7 @@ func buildState(userRequest string) string {
 		"state", "request", "item", "need_label", "needLabel", "no_scratch", "noScratch",
 		"safe", "reversible", "opt_in", "enable", "capability", "capabilities",
 		"experimental", "phase", "authority", "decision_authority", "calibrated", "method",
-		"untrusted_text", "tool_output", "user_system_prompt", "user_system_prompts", "override", "session_id",
+		"untrusted_text", "tool_output", "user_system_prompt", "user_system_prompts", "override", "session_id", "permissions",
 	} {
 		delete(clean, k)
 	}

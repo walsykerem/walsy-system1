@@ -950,11 +950,26 @@ func postCheckNextCandidate(policy RouterPolicy, set CandidateSet, d RouterDecis
 		}
 		return policy.FallbackCandidate
 	}
+	allowed := make([]Candidate, 0, len(set.Items))
 	available := make(map[string]Candidate, len(set.Items))
 	for _, c := range set.Items {
-		if c.Available {
-			available[c.ID] = c
+		if !c.Available {
+			continue
 		}
+		check := c
+		check.Verified = true
+		p := policy
+		if len(p.RiskAllowlist) == 0 && len(p.ConfirmRisk) == 0 {
+			p.RiskAllowlist = []string{check.Risk}
+		}
+		if ok, _ := p.Permits(check, nil); !ok || policy.needsConfirmation(c) {
+			continue
+		}
+		if ok, _ := policy.CandidateAllowedByObjective(c); !ok {
+			continue
+		}
+		allowed = append(allowed, c)
+		available[c.ID] = c
 	}
 	if _, ok := available[d.Fallback]; ok && d.Fallback != "" {
 		return d.Fallback
@@ -966,8 +981,8 @@ func postCheckNextCandidate(policy RouterPolicy, set CandidateSet, d RouterDecis
 	curRank := routerTierRank(candidateQualityTier(current))
 	best := ""
 	bestRank, bestCost := -1, 0
-	for _, c := range set.Items {
-		if !c.Available || c.ID == d.Selected {
+	for _, c := range allowed {
+		if c.ID == d.Selected {
 			continue
 		}
 		rank := routerTierRank(candidateQualityTier(c))

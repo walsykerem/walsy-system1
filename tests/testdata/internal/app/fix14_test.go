@@ -440,3 +440,85 @@ func TestR5GuardrailRedactsSecretObjectKey(t *testing.T) {
 		t.Fatalf("verdict = %+v, want redaction refusal", v)
 	}
 }
+
+// Round 6: caller-declared permissions must reach the V2 envelope and gate.
+func TestR6BuildStateCarriesPermissions(t *testing.T) {
+	raw := buildState(`{"state":"classify this request","method":"tools/call","permissions":["mcp:read_file","write"]}`)
+	var e stateEnvelope
+	if err := json.Unmarshal([]byte(raw), &e); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.Permissions) != 2 || e.Permissions[0] != "mcp:read_file" || e.Permissions[1] != "write" {
+		t.Fatalf("buildState dropped permissions: %+v", e.Permissions)
+	}
+	p := DefaultRouterPolicy()
+	p.RequiredPermissions = []string{"write"}
+	set := NewCandidateSet("s", []Candidate{{
+		ID: "model:a", Kind: CandidateModel, Name: "a", Provider: "acme", Model: "a",
+		Available: true, Verified: true, Risk: "low",
+	}})
+	routerV2Cache = NewRouterCache(8)
+	ask := func(string, soQuestion) soDecision { return soDecision{Choice: "model:a", Conf: 0.9} }
+	r, ok := routeV2(raw, e, set, p, ask)
+	if !ok || r.Router == nil || r.Router.Status != RouterSelected || r.Router.Selected != "model:a" {
+		t.Fatalf("required permission did not admit the candidate: %+v ok=%v", r.Router, ok)
+	}
+}
+
+func TestR6ToolGateUsesDeclaredPermissions(t *testing.T) {
+	p := DefaultRouterPolicy()
+	p.RequiredPermissions = []string{"write"}
+	old := routerV2GatePolicy
+	routerV2GatePolicy = func() RouterPolicy { return p }
+	defer func() { routerV2GatePolicy = old }()
+	if ok, reason := routerV2ToolGate("a"); ok || reason != routerReasonPermission {
+		t.Fatalf("gate without permissions: ok=%v reason=%q", ok, reason)
+	}
+	if ok, reason := routerV2ToolGate("a", "write"); !ok {
+		t.Fatalf("gate with declared permission rejected: %q", reason)
+	}
+}
+
+// Round 6: post-check escalation hints must honor live policy filters.
+func TestR6PostCheckEscalationHonorsPolicy(t *testing.T) {
+	p := DefaultRouterPolicy()
+	p.PostCheck = "score"
+	p.EscalateTier = "strong"
+	p.RiskAllowlist = []string{"low"}
+	d := RouterDecision{Status: RouterSelected, Selected: "cheap"}
+	set := CandidateSet{Items: []Candidate{
+		{ID: "cheap", Available: true, Verified: true, Risk: "low", Tier: "cheap", QualityTier: "cheap"},
+		{ID: "risky", Available: true, Verified: true, Risk: "high", Tier: "strong", QualityTier: "strong"},
+	}}
+	got := PostCheckDecision(p, set, d, RouterPostCheckSignal{LowQuality: true})
+	if got.Escalated {
+		t.Fatalf("escalation hint selected policy-forbidden candidate %q", got.NextCandidate)
+	}
+}
+
+func TestR6CacheKeyIncludesScope(t *testing.T) {
+	d := newDecisionBridge()
+	base := [32]byte{1}
+	pin := []byte("pin")
+	public := d.cacheKeyFromBase(base, 7, sessionIdentity{pin: pin, endpoint: "e", scope: "public", valid: true})
+	strict := d.cacheKeyFromBase(base, 7, sessionIdentity{pin: pin, endpoint: "e", scope: "strict", valid: true})
+	if public == strict {
+		t.Fatal("decision cache key ignores session scope")
+	}
+}
+
+func TestR6PostResponseDecisionRedactsErrorFrame(t *testing.T) {
+	p := DefaultRouterPolicy()
+	p.Guardrails.Redaction = true
+	frame := []byte(`{"jsonrpc":"2.0","id":9,"error":{"code":-32000,"message":"token= hunter2hunter2"}}` + "\n")
+	out, v := PostResponseDecision(p, frame)
+	if !v.Refuse || v.Code != guardrailRedaction {
+		t.Fatalf("verdict = %+v, want redaction refusal", v)
+	}
+	if strings.Contains(string(out), "hunter2hunter2") || !strings.Contains(string(out), credentialWithheld) {
+		t.Fatalf("error-frame credential not redacted: %s", out)
+	}
+	if !json.Valid(bytes.TrimSpace(out)) || !strings.HasSuffix(string(out), "\n") {
+		t.Fatalf("error frame envelope not preserved: %q", out)
+	}
+}
