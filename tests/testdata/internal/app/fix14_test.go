@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -9,7 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // buildSlot is process-local: a second dashboard process must be refused by the
@@ -217,4 +220,181 @@ func TestAboveLowN3ShadowMemoizesSOAsk(t *testing.T) {
 			t.Fatalf("SO POST count = %d, want 1 in shadow mode", got)
 		}
 	})
+}
+
+func holdExclusiveFlock(t *testing.T, path string) *os.File {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	return f
+}
+
+func TestR3ReceiptLockBoundedWhenForeignFlockHeld(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root, err := stateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock := holdExclusiveFlock(t, filepath.Join(root, "receipt.chain.lock"))
+	defer func() {
+		_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+		_ = lock.Close()
+	}()
+	done := make(chan error, 1)
+	go func() { done <- withReceiptLock(func() error { return nil }) }()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "lock timeout") {
+			t.Fatalf("withReceiptLock error = %v, want bounded lock timeout", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("withReceiptLock blocked indefinitely behind foreign flock")
+	}
+}
+
+func TestR3RouterReceiptCrossProcessLockBounded(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "router-decisions.jsonl")
+	if err := AppendRouterReceipt(path, RouterDecision{Status: RouterSelected, Selected: "tool.a"}); err != nil {
+		t.Fatalf("seed append: %v", err)
+	}
+	lock := holdExclusiveFlock(t, path+".lock")
+	defer func() {
+		_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+		_ = lock.Close()
+	}()
+	done := make(chan error, 1)
+	go func() {
+		done <- AppendRouterReceipt(path, RouterDecision{Status: RouterSelected, Selected: "tool.b"})
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "lock timeout") {
+			t.Fatalf("AppendRouterReceipt error = %v, want bounded lock timeout", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("AppendRouterReceipt ignored foreign lock")
+	}
+	vdone := make(chan error, 1)
+	go func() { vdone <- VerifyRouterReceipts(path) }()
+	select {
+	case err := <-vdone:
+		if err == nil || !strings.Contains(err.Error(), "lock timeout") {
+			t.Fatalf("VerifyRouterReceipts error = %v, want bounded lock timeout", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("VerifyRouterReceipts ignored foreign lock")
+	}
+}
+
+func TestR3ReceiptLedgerKeyRejectsPermissiveMode(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	c := loadReceiptChain()
+	if c == nil {
+		t.Fatal("fresh chain should load")
+	}
+	if _, err := c.appendReceipt(receipt{Event: "test"}); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	kp, err := receiptLedgerKeyPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(kp, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readReceiptLedgerKey(kp); err == nil {
+		t.Fatal("readReceiptLedgerKey accepted group/world-readable key file")
+	}
+	if loadReceiptChain() != nil {
+		t.Fatal("loadReceiptChain accepted group/world-readable ledger key")
+	}
+}
+
+func TestR3ScopeConfigTrustBoundary(t *testing.T) {
+	valid := []byte(`{"version":1,"scopes":{}}`)
+	t.Run("permissive file mode", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		path := filepath.Join(home, routerDir, "router-v2-scopes.json")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, valid, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadRouterScopeConfig(path); err == nil {
+			t.Fatal("LoadRouterScopeConfig accepted 0644 state file")
+		}
+	})
+	t.Run("symlinked state root", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		target := filepath.Join(t.TempDir(), "real-state")
+		if err := os.MkdirAll(target, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(target, "router-v2-scopes.json"), valid, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(home, routerDir)); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(home, routerDir, "router-v2-scopes.json")
+		if _, err := LoadRouterScopeConfig(path); err == nil {
+			t.Fatal("LoadRouterScopeConfig accepted symlinked state root")
+		}
+	})
+}
+
+func TestR3RouterReceiptRejectsPermissiveStateDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, routerDir)
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "router-decisions.jsonl")
+	if err := AppendRouterReceipt(path, RouterDecision{Status: RouterSelected, Selected: "tool.a"}); err == nil {
+		t.Fatal("AppendRouterReceipt accepted 0755 state directory")
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("receipt file created despite permissive dir: err=%v", err)
+	}
+}
+
+func TestR3ModerationReceivesDecodedText(t *testing.T) {
+	htp_env(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("WALSY_SO_MODE", soModeEnforcing)
+	writeGuardrailPolicy(t, RouterGuardrails{PromptInjection: false, Redaction: false, Moderation: true})
+	var gotState atomic.Value
+	withSO(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			State string `json:"state"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		gotState.Store(req.State)
+		w.Write([]byte(`{"answers":{"gate":{"type":"choice","choice":"yes","confidence":0.95}}}`))
+	})
+	body := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"tool-g","arguments":{"text":"\u0062omb"}}}`)
+	r := authTestRequest(http.MethodPost, "/", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	mcpHTTPHandler().ServeHTTP(rec, r)
+	if !strings.Contains(rec.Body.String(), "judged unsafe") {
+		t.Fatalf("moderation refusal missing: %q", rec.Body.String())
+	}
+	state, _ := gotState.Load().(string)
+	if strings.Contains(state, `\u0062`) || !strings.Contains(state, "bomb") {
+		t.Fatalf("moderation state kept raw JSON escapes: %q", state)
+	}
 }

@@ -130,19 +130,18 @@ func LoadRouterScopeConfig(path string) (RouterScopeConfigFile, error) {
 }
 
 func loadRouterScopeConfigLocked(path string) (RouterScopeConfigFile, error) {
-	st, err := os.Lstat(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return RouterScopeConfigFile{}, fmt.Errorf("scope config: missing: %w", os.ErrNotExist)
+	dir := filepath.Dir(path)
+	if home, herr := userHomeDir(); herr == nil && dir == filepath.Join(home, routerDir) {
+		if _, err := stateRootIfSafe(dir); err != nil {
+			return RouterScopeConfigFile{}, errors.New("scope config: unsafe state root")
 		}
-		return RouterScopeConfigFile{}, err
 	}
-	if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() || st.Size() > routerScopeConfigMaxBytes {
-		return RouterScopeConfigFile{}, errors.New("scope config: unsafe file")
-	}
-	b, err := os.ReadFile(path)
+	b, st, err := readStateFileStamped(path)
 	if err != nil {
-		return RouterScopeConfigFile{}, err
+		return RouterScopeConfigFile{}, fmt.Errorf("scope config: %w", err)
+	}
+	if st == nil {
+		return RouterScopeConfigFile{}, fmt.Errorf("scope config: missing: %w", os.ErrNotExist)
 	}
 	if len(b) == 0 {
 		return RouterScopeConfigFile{}, errors.New("scope config: empty")
@@ -288,5 +287,8 @@ func writeRouterScopeFile(path string, f RouterScopeConfigFile) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmpName, path)
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	return syncDir(dir)
 }

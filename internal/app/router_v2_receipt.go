@@ -42,6 +42,19 @@ type routerReceiptEntry struct {
 }
 
 func ensureRouterPrivateDir(dir string) error {
+	home, err := userHomeDir()
+	if err == nil && dir == filepath.Join(home, routerDir) {
+		if _, err := stateRootIfSafe(dir); err != nil {
+			return errors.New("router state dir rejected")
+		}
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return err
+		}
+		if _, err := stateRootIfSafe(dir); err != nil {
+			return errors.New("router state dir rejected")
+		}
+		return nil
+	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
@@ -125,65 +138,67 @@ func AppendRouterReceipt(path string, d RouterDecision) error {
 	if err := ensureRouterPrivateDir(filepath.Dir(path)); err != nil {
 		return err
 	}
-	f, err := openRouterReceiptFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if st.Mode().Perm() != 0600 {
-		if err := f.Chmod(0600); err != nil {
+	return withStateFileLock(path, 2*time.Second, func() error {
+		f, err := openRouterReceiptFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND)
+		if err != nil {
 			return err
 		}
-	}
-	tail, ok, err := readRouterReceiptTail(f, st.Size())
-	if err != nil {
+		defer f.Close()
+		st, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		if st.Mode().Perm() != 0600 {
+			if err := f.Chmod(0600); err != nil {
+				return err
+			}
+		}
+		tail, ok, err := readRouterReceiptTail(f, st.Size())
+		if err != nil {
+			return err
+		}
+		seq, prev := 0, ""
+		if ok {
+			seq, prev = tail.Seq+1, tail.Hash
+		}
+		rec := routerReceipt{
+			Seq:           seq,
+			Prev:          prev,
+			Status:        string(d.Status),
+			Selected:      d.Selected,
+			Reason:        d.Reason,
+			JEVChoice:     d.JEVChoice,
+			Fallback:      d.Fallback,
+			SnapshotHash:  d.SnapshotHash,
+			ManifestHash:  d.ManifestHash,
+			PolicyHash:    d.PolicyHash,
+			PolicyVersion: d.PolicyVersion,
+			TraceID:       d.TraceID,
+			SpanID:        d.SpanID,
+			RawJEVHash:    d.RawJEVHash,
+			Candidates:    d.Candidates,
+			Stage:         d.Stage,
+			PlanID:        d.PlanID,
+			ExperimentID:  d.ExperimentID,
+			ShadowSelect:  d.ShadowSelect,
+			Outcome:       d.Outcome,
+			LatencyMS:     d.LatencyMS,
+			Cost:          d.Cost,
+			Feedback:      d.Feedback,
+			Escalated:     d.Escalated,
+			NextCandidate: d.NextCandidate,
+		}
+		hash, err := routerReceiptHash(prev, rec)
+		if err != nil {
+			return err
+		}
+		line, err := canonicalJSON(routerReceiptEntry{routerReceipt: rec, Hash: hash})
+		if err != nil {
+			return err
+		}
+		_, err = f.Write(append(line, '\n'))
 		return err
-	}
-	seq, prev := 0, ""
-	if ok {
-		seq, prev = tail.Seq+1, tail.Hash
-	}
-	rec := routerReceipt{
-		Seq:           seq,
-		Prev:          prev,
-		Status:        string(d.Status),
-		Selected:      d.Selected,
-		Reason:        d.Reason,
-		JEVChoice:     d.JEVChoice,
-		Fallback:      d.Fallback,
-		SnapshotHash:  d.SnapshotHash,
-		ManifestHash:  d.ManifestHash,
-		PolicyHash:    d.PolicyHash,
-		PolicyVersion: d.PolicyVersion,
-		TraceID:       d.TraceID,
-		SpanID:        d.SpanID,
-		RawJEVHash:    d.RawJEVHash,
-		Candidates:    d.Candidates,
-		Stage:         d.Stage,
-		PlanID:        d.PlanID,
-		ExperimentID:  d.ExperimentID,
-		ShadowSelect:  d.ShadowSelect,
-		Outcome:       d.Outcome,
-		LatencyMS:     d.LatencyMS,
-		Cost:          d.Cost,
-		Feedback:      d.Feedback,
-		Escalated:     d.Escalated,
-		NextCandidate: d.NextCandidate,
-	}
-	hash, err := routerReceiptHash(prev, rec)
-	if err != nil {
-		return err
-	}
-	line, err := canonicalJSON(routerReceiptEntry{routerReceipt: rec, Hash: hash})
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(append(line, '\n'))
-	return err
+	})
 }
 
 // VerifyRouterReceipts checks seq continuity, prev linkage and every hash. A
@@ -246,6 +261,17 @@ func verifyRouterReceipts(path string) (int, string, error) {
 	if !st.Mode().IsRegular() {
 		return 0, "", errors.New("router receipt: not a regular file")
 	}
+	var n int
+	var head string
+	err = withStateFileLock(path, 2*time.Second, func() error {
+		var verr error
+		n, head, verr = verifyRouterReceiptsLocked(path)
+		return verr
+	})
+	return n, head, err
+}
+
+func verifyRouterReceiptsLocked(path string) (int, string, error) {
 	f, err := openRouterReceiptFile(path, os.O_RDONLY)
 	if err != nil {
 		return 0, "", err

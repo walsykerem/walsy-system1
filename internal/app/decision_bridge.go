@@ -1550,7 +1550,7 @@ func (d *decisionBridge) enforcingGateLocked(guardKey string, request []byte, id
 			routerAudit("guardrail", "source", "bridge", "reason", v.Code, "tool", tool)
 			return block("blocked: " + v.Steer)
 		}
-		if v := policy.GuardrailModeration(string(request), askSOQ); v.Refuse {
+		if v := policy.GuardrailModeration(guardrailText(request), askSOQ); v.Refuse {
 			routerAudit("guardrail", "source", "bridge", "reason", v.Code, "tool", tool)
 			return block("blocked: " + v.Steer)
 		}

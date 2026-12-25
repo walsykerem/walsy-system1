@@ -250,6 +250,25 @@ func removeStateFile(path string) error {
 // withStateFileLock serializes a read-modify-write across processes with a
 // bounded exclusive lock on target+".lock". The lock file is left in place:
 // unlinking it would let two processes lock separate inodes.
+func lockFileExclusiveBounded(lf *os.File, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		err := tryLockFileExclusive(lf)
+		if err == nil {
+			return nil
+		}
+		if !lockWouldBlock(err) {
+			return err
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("lock timeout after %s", timeout)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// withStateFileLock is the advisory lock for multi-process state writers. A
+// stopped process holding the lock must not park the decision path unbounded.
 func withStateFileLock(target string, timeout time.Duration, fn func() error) error {
 	lockPath := target + ".lock"
 	lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|noFollowFlag|syscall.O_NONBLOCK, 0600)
@@ -262,19 +281,8 @@ func withStateFileLock(target string, timeout time.Duration, fn func() error) er
 	} else if !st.Mode().IsRegular() {
 		return fmt.Errorf("lock path is not a regular file")
 	}
-	deadline := time.Now().Add(timeout)
-	for {
-		err := tryLockFileExclusive(lf)
-		if err == nil {
-			break
-		}
-		if !lockWouldBlock(err) {
-			return err
-		}
-		if !time.Now().Before(deadline) {
-			return fmt.Errorf("lock timeout after %s", timeout)
-		}
-		time.Sleep(time.Millisecond)
+	if err := lockFileExclusiveBounded(lf, timeout); err != nil {
+		return err
 	}
 	defer unlockFile(lf)
 	return fn()

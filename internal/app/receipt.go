@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 )
 
 // receiptStoreReadBytes counts bytes read from the store by the loaders. A
@@ -26,6 +27,10 @@ import (
 // state only while the store inode, size, mtime and ctime still match; any
 // change, including an in-place edit that restores mtime, forces a full reload.
 var receiptStoreReadBytes atomic.Int64
+
+// receiptLockMu hands the process-wide receipt lock to one goroutine at a time
+// so bounded cross-process try-lock polling cannot starve a scheduled waiter.
+var receiptLockMu sync.Mutex
 
 // receipt is the minimal, redacted audit record. It carries no prompt, key,
 // raw confidence or endpoint: only reason-coded routing facts plus a random
@@ -173,6 +178,8 @@ func receiptLockPath() (string, error) {
 // withReceiptLock serialises the whole read/hash/append/sidecar sequence across
 // processes. The in-process mutex is still needed for callers sharing a chain.
 func withReceiptLock(fn func() error) error {
+	receiptLockMu.Lock()
+	defer receiptLockMu.Unlock()
 	path, err := receiptLockPath()
 	if err != nil {
 		return err
@@ -197,7 +204,7 @@ func withReceiptLock(fn func() error) error {
 	} else if !st.Mode().IsRegular() {
 		return errReceiptUnsafeFile
 	}
-	if err := lockFileExclusive(f); err != nil {
+	if err := lockFileExclusiveBounded(f, 2*time.Second); err != nil {
 		return err
 	}
 	defer func() { _ = unlockFile(f) }()
@@ -344,7 +351,7 @@ func readReceiptLedgerKey(path string) ([]byte, error) {
 	}
 	defer f.Close()
 	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() {
+	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm() != 0600 {
 		return nil, errReceiptLedgerKey
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, 33))

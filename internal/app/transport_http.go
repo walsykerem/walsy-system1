@@ -537,7 +537,7 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 			policy := LiveRouterPolicy()
 			v := policy.GuardrailCheck(guardrailText(body))
 			if !v.Refuse {
-				v = policy.GuardrailModeration(string(body), askSOQ)
+				v = policy.GuardrailModeration(guardrailText(body), askSOQ)
 			}
 			if v.Refuse {
 				routerAudit("guardrail", "source", "http", "reason", v.Code, "method", f.Method)
