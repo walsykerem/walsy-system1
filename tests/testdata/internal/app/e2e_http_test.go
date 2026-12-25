@@ -3105,3 +3105,124 @@ func TestHtpEnforcingGuardrailRefusesCredential(t *testing.T) {
 		t.Fatalf("refusal echoed the payload: %q", rec.Body.String())
 	}
 }
+func TestRouterConfigValueRejectsSymlinkedStateRoot(t *testing.T) {
+	t.Setenv("WALSY_ROUTER_TOKEN_BUDGET", "")
+	t.Setenv("HOME", t.TempDir())
+	target := filepath.Join(t.TempDir(), "real-state")
+	if err := os.MkdirAll(target, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "config.txt"), []byte("router_token_budget=9\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(os.Getenv("HOME"), routerDir)
+	if err := os.Symlink(target, root); err != nil {
+		t.Fatal(err)
+	}
+	if got := routerConfigValue("token_budget"); got != "" {
+		t.Fatalf("routerConfigValue through symlinked state root = %q, want empty", got)
+	}
+	if err := os.Remove(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "config.txt"), []byte("router_token_budget=9\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := routerConfigValue("token_budget"); got != "9" {
+		t.Fatalf("routerConfigValue on private state root = %q, want 9", got)
+	}
+}
+
+func TestKeytestLockFailureReportsStateUnavailable(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if err := saveCustomProvider("LOCK-P", "http://127.0.0.1:9/v1", "K"); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveModels(map[string][]string{"LOCK-P": {"m1"}}); err != nil {
+		t.Fatal(err)
+	}
+	keyPath, err := keyFilePath("LOCK-P")
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = withStateFileLocks([]string{"providers.txt", keyLockName(keyPath)}, func() error {
+			close(locked)
+			<-release
+			return nil
+		})
+	}()
+	<-locked
+	req := dashRequest(http.MethodPost, "/api/keytest", strings.NewReader(`{"provider":"LOCK-P","model":"m1"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	NewDashboardHandler().ServeHTTP(rec, req)
+	close(release)
+	<-done
+	var got struct {
+		Status int    `json:"status"`
+		Result string `json:"result"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode keytest body %q: %v", rec.Body.String(), err)
+	}
+	if got.Status != 500 || got.Result != "STATE UNAVAILABLE" {
+		t.Fatalf("keytest on lock failure = %+v, want status 500 STATE UNAVAILABLE", got)
+	}
+}
+
+func TestAdvisoryHTTPAppendsRouterReceiptOnce(t *testing.T) {
+	htp_env(t)
+	t.Setenv("WALSY_ROUTER_V2", "on")
+	t.Setenv("WALSY_SO_MODE", "")
+	t.Setenv("EVREN_API_KEY", "htp-local-fallback")
+	scopePath, err := RouterScopeConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SaveRouterScopeConfig(scopePath, RouterScopeConfigFile{Scopes: map[string]RouterScopeConfig{}}); err != nil {
+		t.Fatal(err)
+	}
+	so := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"model":"clef","answers":{},"usage":{}}`)
+	}))
+	t.Cleanup(so.Close)
+	oldEndpoint, oldTimeout := soEndpoint, soTimeout
+	soEndpoint, soTimeout = so.URL, 1500*time.Millisecond
+	t.Cleanup(func() { soEndpoint, soTimeout = oldEndpoint, oldTimeout })
+	routerReset()
+
+	srv := httptest.NewServer(mcpHTTPHandlerUpstream(""))
+	t.Cleanup(srv.Close)
+	body := []byte(fmt.Sprintf(`{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"tools.pick","item":"reasoning.risk","state":%q,"need_label":true,"no_scratch":true,"safe":true,"reversible":true,"authority":true,"calibrated":true,"opt_in":true,"phase":"before-model"}}`, "pick the tool for one router receipt"))
+	resp, out := htp_do(t, htp_client(), srv.URL, http.MethodPost, body, map[string]string{
+		mcpProtocolVersionHeader: "2025-06-18",
+	})
+	if resp.StatusCode != http.StatusOK || !bytes.Equal(out, body) {
+		t.Fatalf("reply = %d %q, want 200 echo", resp.StatusCode, out)
+	}
+	advisoryWG.Wait()
+	path := RouterReceiptPath()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read router receipts %s: %v", path, err)
+	}
+	lines := 0
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if strings.TrimSpace(line) != "" {
+			lines++
+		}
+	}
+	if lines != 1 {
+		t.Fatalf("router receipt lines = %d, want 1; contents %q", lines, data)
+	}
+}

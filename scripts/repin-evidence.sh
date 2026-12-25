@@ -2,7 +2,7 @@
 # One-shot evidence repin: wait for any running verify.sh, then rescore once on a
 # frozen tree. The evidence files are their own inputs, so the writers must not overlap.
 set -uo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 
 while pgrep -f 'bash scripts/verify.sh' >/dev/null 2>&1; do sleep 10; done
 sleep 3
@@ -17,4 +17,5 @@ if grep -q '^VERDICT' /tmp/fg-final.txt; then
 fi
 
 go run ./scripts/verifykit/cmd/evidencecheck >> /tmp/fg-final.txt 2>&1
-echo "EVIDENCECHECK_EXIT=$rc $?" >> /tmp/fg-final.txt
+rc=$?
+echo "EVIDENCECHECK_EXIT=$rc" >> /tmp/fg-final.txt

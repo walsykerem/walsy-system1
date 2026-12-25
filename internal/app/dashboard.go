@@ -982,12 +982,12 @@ func NewDashboardHandler() http.Handler {
 				viewErr = lockErr
 				keyErr = lockErr
 			}
-			if err != nil || len(models[req.Provider]) == 0 {
-				writeJSON(w, http.StatusOK, map[string]any{"status": 400, "result": "NO MODEL CONFIGURED", "winner": ""})
-				return
-			}
 			if keyErr != nil {
 				writeJSON(w, http.StatusOK, map[string]any{"status": 500, "result": "STATE UNAVAILABLE", "winner": ""})
+				return
+			}
+			if err != nil || len(models[req.Provider]) == 0 {
+				writeJSON(w, http.StatusOK, map[string]any{"status": 400, "result": "NO MODEL CONFIGURED", "winner": ""})
 				return
 			}
 			if len(keys) == 0 {

@@ -662,3 +662,69 @@ func TestGateCollectTestsFailsWhenFindFails(t *testing.T) {
 		t.Fatalf("stderr = %q, want find failure", errOut)
 	}
 }
+func TestRepinEvidenceUsesRepoRootAndRecordsEvidencecheckExit(t *testing.T) {
+	script, err := os.ReadFile("repin-evidence.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("bash", "-n", "repin-evidence.sh").CombinedOutput(); err != nil {
+		t.Fatalf("bash -n: %v\n%s", err, out)
+	}
+	root := t.TempDir()
+	outPath := filepath.Join(root, "fg-final.txt")
+	rendered := strings.ReplaceAll(string(script), "/tmp/fg-final.txt", outPath)
+	scriptPath := filepath.Join(root, "scripts", "repin-evidence.sh")
+	if err := os.MkdirAll(filepath.Join(root, "scripts", "finalgate", "evidence"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "scripts", "verifykit", "cmd", "evidencecheck"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(scriptPath, []byte(rendered), 0700); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(root, "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	fakeGo := `#!/bin/sh
+if [ ! -d scripts/finalgate ] || [ ! -d scripts/verifykit/cmd/evidencecheck ]; then
+  echo "BAD_CWD=$PWD" >&2
+  exit 9
+fi
+case "$*" in
+  *evidencecheck*) exit 7 ;;
+  *finalgate*) echo "VERDICT PASS"; exit 0 ;;
+  *) exit 8 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(fakeGo), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "pgrep"), []byte("#!/bin/sh\nexit 1\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "sleep"), []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", scriptPath)
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("repin script: %v\n%s", err, out)
+	}
+	got, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(got)
+	if !strings.Contains(text, "FINALGATE_EXIT=0") || !strings.Contains(text, "EVIDENCECHECK_EXIT=7") {
+		t.Fatalf("log = %q, want FINALGATE_EXIT=0 and EVIDENCECHECK_EXIT=7", text)
+	}
+	cur, err := os.ReadFile(filepath.Join(root, "scripts", "finalgate", "evidence", "FINALGATE-CURRENT.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(cur), "VERDICT PASS") {
+		t.Fatalf("FINALGATE-CURRENT.txt = %q, want VERDICT PASS", cur)
+	}
+}

@@ -764,7 +764,11 @@ func routerConfigValue(key string) string {
 	if err != nil {
 		return ""
 	}
-	data, err := readStateFile(filepath.Join(home, routerDir, "config.txt"))
+	path := filepath.Join(home, routerDir, "config.txt")
+	if _, err := stateRootIfSafe(filepath.Dir(path)); err != nil {
+		return ""
+	}
+	data, err := readStateFile(path)
 	if err != nil || len(data) > routerMaxConfigBytes {
 		return ""
 	}

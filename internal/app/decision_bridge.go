@@ -1353,7 +1353,7 @@ func (d *decisionBridge) emitReceiptDetailed(r routeResult, method, tool string,
 	if _, err := d.appendChainReceipt(rec); err != nil {
 		routerAudit("receipt", "status", "dropped", "reason", "chain-unreadable")
 	}
-	if r.Router != nil {
+	if r.Router != nil && event != "outbound_response" {
 		if err := AppendRouterReceipt(RouterReceiptPath(), *r.Router); err != nil {
 			routerAudit("router-receipt", "status", "dropped", "reason", "append-failed")
 		}

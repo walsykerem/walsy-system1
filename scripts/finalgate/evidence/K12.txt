@@ -16,10 +16,10 @@ ok  	walsy-system1/scripts/routerbench	2.115s
 ok  	walsy-system1/scripts/verifykit	2.339s
 ok  	walsy-system1/scripts/verifykit/cmd/evidencecheck	2.749s
 ok  	walsy-system1/internal/app	145.525s
-app test functions: 1136
-inputs sha256: b421ab86bebcd8299ab2a0fdda2862778bfc900908f5fd10ed8e7f1d8add8742
+app test functions: 1139
+inputs sha256: dab05bb7fce56ba0e7c0412480262b2b2c96165ba002d26b0fd0f73a526960a0
 == 5/10 artifact digest ==
-artifact digest: 0bb7a7630b8a444732e1fdbdf0e047a18ed2df1307ddd7c30c1513a5ee50bf0d
+artifact digest: 86914a89ea1ca3157aa814fce8a3c6738e1249335188bbad716537c93cef8aa5
 artifact digest matches manifest
 == 6/10 non-ascii scan ==
 ascii clean: 265 files
