@@ -572,3 +572,43 @@ func TestR8V2GuardFailureDeniesInEnforcingMode(t *testing.T) {
 		t.Fatalf("enforcing guard result = ok:%v decision:%s router:%+v", ok, r.Decision, r.Router)
 	}
 }
+
+// Round 9: enforcing mode must refuse a V2 confirmation-gated candidate
+// instead of relaying it with no confirmation step.
+func TestR9EnforcingV2ConfirmationRequiredDenies(t *testing.T) {
+	resetRouterForTest(t)
+	t.Setenv("WALSY_SO_MODE", "enforcing")
+	t.Setenv("WALSY_ROUTER_V2", "on")
+	path, err := RouterScopeConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SaveRouterScopeConfig(path, RouterScopeConfigFile{Scopes: map[string]RouterScopeConfig{}}); err != nil {
+		t.Fatal(err)
+	}
+	p := DefaultRouterPolicy()
+	p.ConfirmRisk = []string{"low"}
+	set := NewCandidateSet("s", []Candidate{{
+		ID: "tool.a", Kind: CandidateTool, Name: "a",
+		Available: true, Verified: true, Risk: "low",
+	}})
+	env := stateEnvelope{Scope: "public", State: "pick one"}
+	r, ok := routeV2Guarded(env.State, env, set, p, nil)
+	if !ok || r.Decision != decDeny || r.Router == nil ||
+		r.Router.Status != RouterNeedsConfirmation || r.Router.Reason != "confirmation_required" {
+		t.Fatalf("enforcing confirmation result = ok:%v decision:%s router:%+v", ok, r.Decision, r.Router)
+	}
+	policyPath := filepath.Join(t.TempDir(), "policy.json")
+	if err := SaveRouterPolicy(policyPath, p); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WALSY_ROUTER_POLICY", policyPath)
+	t.Setenv("EVREN_API_KEY", "test-key")
+	InvalidateLiveRouterPolicy()
+	d := newDecisionBridge()
+	req := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"state":"classify this request","item":"intake.intent",` + explicitCaps + `}}`)
+	resp, blocked := d.enforcingGate(req)
+	if !blocked || !strings.Contains(string(resp), "router-v2-confirmation") {
+		t.Fatalf("enforcing gate confirmation result = blocked:%v resp:%s", blocked, resp)
+	}
+}
