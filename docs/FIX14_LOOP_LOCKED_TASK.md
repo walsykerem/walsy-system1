@@ -21,6 +21,7 @@ Base rule: work on top of current `origin/fix14`.
    `Round N: X fix (H high, M medium)`
 
    Then list each finding with severity, file:line, root cause, fix, test and System One confidence. If the round is clean, write `Round N: 0 fix (0 high, 0 medium)` and list the coverage evidence and System One coverage approval.
+10. Main agent waits passively for the background subagent notification. Do not poll, sleep, repeat status messages, or make filler tool calls while a round runs. When the completion notification arrives, verify, summarize, commit+push, gate the next round, and dispatch it.
 
 The loop continues until two consecutive rounds produce no above-LOW findings, each with System One coverage approval.
 
