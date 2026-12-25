@@ -534,7 +534,7 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 		// Same runtime guardrail boundary as the bridge, applied to the HTTP
 		// body before a session pin or an SO call is spent on it.
 		if enforcing {
-			policy := DefaultRouterPolicy()
+			policy := LiveRouterPolicy()
 			v := policy.GuardrailCheck(guardrailText(body))
 			if !v.Refuse {
 				v = policy.GuardrailModeration(string(body), askSOQ)
@@ -626,7 +626,7 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 			d.guard.resolveRead(guardKey, nil)
 		}
 		if enforcing && !out.failed {
-			policy := DefaultRouterPolicy()
+			policy := LiveRouterPolicy()
 			var v GuardrailVerdict
 			out.body, v = PostResponseDecision(policy, out.body)
 			if v.Refuse {

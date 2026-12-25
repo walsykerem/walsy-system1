@@ -1545,7 +1545,7 @@ func (d *decisionBridge) enforcingGateLocked(guardKey string, request []byte, id
 	// PostResponseDecision. Local and deterministic unless the policy opts into
 	// moderation.
 	if soMode() == soModeEnforcing {
-		policy := DefaultRouterPolicy()
+		policy := LiveRouterPolicy()
 		if v := policy.GuardrailCheck(guardrailText(request)); v.Refuse {
 			routerAudit("guardrail", "source", "bridge", "reason", v.Code, "tool", tool)
 			return block("blocked: " + v.Steer)
@@ -2139,7 +2139,7 @@ serverLoop:
 			d.guard.resolveRead(responseIDKey(out), out)
 			if enforcing {
 				var v GuardrailVerdict
-				out, v = PostResponseDecision(DefaultRouterPolicy(), out)
+				out, v = PostResponseDecision(LiveRouterPolicy(), out)
 				if v.Refuse {
 					routerAudit("guardrail", "source", "bridge-response", "reason", v.Code)
 				}

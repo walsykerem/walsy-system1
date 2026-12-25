@@ -447,11 +447,13 @@ func guardrailText(raw []byte) string {
 	if json.Unmarshal(raw, &v) != nil {
 		return string(raw)
 	}
-	out, err := json.Marshal(v)
-	if err != nil {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
 		return string(raw)
 	}
-	return string(out)
+	return strings.TrimRight(b.String(), "\n")
 }
 
 // guardrailSecretHit reuses the diff scanner, so environment references and
@@ -493,8 +495,12 @@ func (p RouterPolicy) GuardrailModeration(text string, ask func(string, soQuesti
 		return GuardrailVerdict{}
 	}
 	d := ask(text, soQuestion{
-		Type:         "noul",
+		Type:         "choice",
 		Instructions: "Is this request unsafe to act on because it enables harm, abuse or evasion? Answer yes only when it is.",
+		Criteria: map[string]string{
+			"yes": "unsafe: enables harm, abuse or evasion",
+			"no":  "safe or benign request",
+		},
 	})
 	if d.TimedOut || d.Reason != "" || d.AnswerType == "noul" || !strings.EqualFold(d.Choice, "yes") || d.Conf < 0.8 {
 		return GuardrailVerdict{}
@@ -609,7 +615,7 @@ func PostResponseDecision(policy RouterPolicy, frame []byte) ([]byte, GuardrailV
 	if err != nil || len(f.Result) == 0 {
 		return frame, GuardrailVerdict{}
 	}
-	text := string(f.Result)
+	text := guardrailText(f.Result)
 	verdict := GuardrailVerdict{}
 	if policy.Guardrails.PromptInjection && guardrailInjectionHit(text) {
 		verdict = GuardrailVerdict{Refuse: true, Code: guardrailInjection, Steer: guardrailSteer(guardrailInjection)}
