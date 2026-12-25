@@ -105,6 +105,11 @@ func routerV2GuardResult(reason string, set CandidateSet, policy RouterPolicy, e
 		Candidates:   set.IDs(),
 	}
 	r := passResult("router-v2-"+reason, true)
+	if soMode() == soModeEnforcing {
+		// A failed V2 guard (quota, input cap, scope config, envelope) is a
+		// hard limit: enforcing mode refuses instead of relaying the frame.
+		r.Decision = decDeny
+	}
 	r.Router = &dec
 	return r
 }

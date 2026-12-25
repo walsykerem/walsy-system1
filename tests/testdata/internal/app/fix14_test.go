@@ -549,3 +549,26 @@ func TestR7PostCheckRejectsUnverifiedAndHonorsActorPermissions(t *testing.T) {
 		t.Fatalf("escalation without permission must be blocked: %+v", blocked)
 	}
 }
+
+// Round 8: V2 guard failures must deny in enforcing mode instead of relaying.
+func TestR8V2GuardFailureDeniesInEnforcingMode(t *testing.T) {
+	resetRouterForTest(t)
+	t.Setenv("WALSY_SO_MODE", "enforcing")
+	t.Setenv("WALSY_ROUTER_V2", "on")
+	t.Setenv("EVREN_API_KEY", "test-key")
+	d := newDecisionBridge()
+	req := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"state":"classify this request","item":"intake.intent",` + explicitCaps + `}}`)
+	resp, blocked := d.enforcingGate(req)
+	if !blocked {
+		t.Fatal("enforcing gate relayed frame despite failed V2 guard")
+	}
+	if !strings.Contains(string(resp), "router-v2-scope_config") {
+		t.Fatalf("refusal does not name the failed guard: %s", resp)
+	}
+	set := NewCandidateSet("s", []Candidate{{ID: "c", Kind: CandidateModel, Available: true, Verified: true, Risk: "low"}})
+	env := stateEnvelope{Scope: "public", State: "x"}
+	r, ok := routeV2Guarded("x", env, set, DefaultRouterPolicy(), nil)
+	if !ok || r.Decision != decDeny || r.Router == nil || r.Router.Reason != routerReasonScopeConfig {
+		t.Fatalf("enforcing guard result = ok:%v decision:%s router:%+v", ok, r.Decision, r.Router)
+	}
+}

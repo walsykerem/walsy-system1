@@ -25,6 +25,15 @@ Base rule: work on top of current `origin/fix14`.
 
 The loop continues until two consecutive rounds produce no above-LOW findings, each with System One coverage approval.
 
+## Focus note (rounds 8+)
+
+Focus next rounds on end-to-end behavior, not only unit seams:
+
+- Manual invocation: operator/agent calls a tool or route by hand and it must work through the full path.
+- Automatic self-inclusion: the tool/system must include itself automatically where it should (registration, discovery, catalog, receipts, state), with no manual step.
+- Smart router: end-to-end routing, combo, decision/cache, fallback and post-check paths under the same manual and automatic flows.
+- Every finding needs an E2E test at the real entry point where feasible, not only a helper test.
+
 ## Round summaries
 
 Round 1: 4 fix (2 high, 2 medium)
@@ -67,3 +76,8 @@ Round 6: 4 fix (4 high, 0 medium)
 Round 7: 1 fix (1 high, 0 medium)
 
 - HIGH internal/app/router_v2_runtime.go:948,973 (post-check escalation): postCheckNextCandidate forced check.Verified = true and called p.Permits(check, nil). This let escalation choose an unverified candidate and ignored caller actor permissions, so policies with RequiredPermissions could never escalate. Fix: PostCheckDecision accepts optional actor permissions, production routerPostCheck passes p.envelope.Permissions, candidate verification is no longer overwritten, and Permits runs with the actor. Test: TestR7PostCheckRejectsUnverifiedAndHonorsActorPermissions plus updated existing PostCheck fixtures; System One finding gate fix confidence 0.968. Full scripts/verify.sh PASS 9/10 (stage 9 skipped for pending M1 approval), app tests 1157, digest 6ff0d34d, finalgate 24/24 aggregate 0.8593 min 0.8079. System One coverage yes 0.913, final report complete 0.936, stop go 0.836.
+
+Round 8: 1 fix (1 high, 0 medium)
+
+- HIGH internal/app/router_v2_guards.go:99 (V2 guard failures in enforcing mode): routerV2GuardResult returned passResult with empty steer for failed V2 guards (quota admission, input cap, scope config missing/corrupt, envelope). enforcingGate blocks only on Decision==decDeny or non-empty steer, so enforcing mode relayed frames despite failed hard V2 limits. Fix at :108 sets Decision=decDeny when soMode()==soModeEnforcing. E2E test TestR8V2GuardFailureDeniesInEnforcingMode drives the real decisionBridge.enforcingGate entry point and proves blocked=true with refusal naming router-v2-scope_config, plus direct guard result check. System One finding gate fix confidence 0.9598.
+- Round 8 E2E coverage evidence (manual invocation, automatic self-inclusion, smart router): targeted E2E tests all pass on the fixed tree: TestGapE2EMCPDecisionAuditReceipt (MCP tools/call manual path writes decision audit and receipt), TestE2ERunComboAndMCPDecisionReachDashboardLogs (combo route reaches dashboard logs), TestE2EBlockedControlsStayBlocked (blocked manual controls stay blocked), TestWaveRouterE2EThreeClaims (smart router cache/decision wire and keyless override fail closed), TestE2EPlatformTargetsUIAndRoute (dashboard UI route), TestAdvisoryHTTPAppendsRouterReceiptOnce (automatic receipt self-inclusion once), TestMCPDashboardComesUpWithTheTransport (dashboard auto-start), TestRouterReceiptsVerifyRoute and TestRouterRouteTestEndpoint (receipt verify and route-test manual endpoints). `bash scripts/verify.sh` PASS 9/10 (stage 9 skipped pending M1 approval, EXIT=0), app test functions 1158, inputs sha256 3be432f4cf2c2f80d89645a532ad5678b25c80e18ca9e5e18c7f94d8d76d4c6b, binary digest 41b8357e35910bd6fb062cd75ebd3ac509247c5b0ee77d33194355ee87305c23 (size 15152290, pclntab:11906), FINALGATE-CURRENT 24/24 complete aggregate 0.8584 min 0.8079, `go test ./scripts/...` pass.

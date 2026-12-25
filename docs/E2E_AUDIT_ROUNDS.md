@@ -20,6 +20,10 @@ clean rounds end the audit.
 
 ## Protocol
 
+0. Focus (rounds 8+): E2E behavior first, including manual invocation of a tool or
+   route, automatic self-inclusion (registration, discovery, catalog, receipts,
+   state) without a manual step, and the smart router end to end. A fix needs an
+   E2E assertion at the real entry point where feasible, not only a helper test.
 1. System One gate before work and before each fan-out (`choice {go,no}` over the
    round's state). Below 0.8 confidence is no verdict; fall back to normal reasoning
    and say so.
