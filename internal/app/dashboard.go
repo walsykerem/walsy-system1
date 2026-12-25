@@ -1455,6 +1455,7 @@ func handleRouterRouteTest(w http.ResponseWriter, r *http.Request) {
 	}
 	// Replay and live SO use the same hard filters as the production route.
 	allowed, _ := FilterCandidatesWithSignals(set, policy, req.ActorPermissions, req.Signals.Codes())
+	allowed, _ = FilterHealthy(allowed)
 	filtered := NewCandidateSet("route-test", allowed)
 	filtered.SnapshotHash = set.SnapshotHash
 	filtered.ManifestHash = set.ManifestHash

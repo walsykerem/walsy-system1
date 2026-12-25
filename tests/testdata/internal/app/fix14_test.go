@@ -766,3 +766,42 @@ func TestR11SessionlessHTTPPostCheckRecordsOutcome(t *testing.T) {
 		t.Fatalf("sessionless HTTP post-check outcomes = %d, want 1", routerOutcomes.Len())
 	}
 }
+
+// Round 12: route-test replay must apply the production health filter, so an
+// open provider breaker removes its model candidate instead of selecting it.
+func TestR12RouteTestDropsOpenBreakerCandidate(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	routerReset()
+	t.Cleanup(routerReset)
+	for i := 0; i < routerDefaultFailures; i++ {
+		routerRecord("prov/model", false)
+	}
+	if !routerBreakerOpenReadOnly("prov/model") {
+		t.Fatal("test setup: breaker did not open")
+	}
+	body, err := json.Marshal(map[string]any{
+		"candidates": []Candidate{{
+			ID: "model:prov/model", Kind: CandidateModel, Name: "prov",
+			Provider: "prov", Model: "model", Tier: "cheap", QualityTier: "cheap",
+			Available: true, Verified: true, Risk: "low",
+		}},
+		"scores": map[string]float64{"model:prov/model": 0.99},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := dashRequest(http.MethodPost, "/api/router/v2/route-test", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	NewDashboardHandler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("route-test status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var dec RouterDecision
+	if err := json.Unmarshal(rec.Body.Bytes(), &dec); err != nil {
+		t.Fatalf("decode: %v body=%s", err, rec.Body.String())
+	}
+	if dec.IsSelected() {
+		t.Fatalf("route-test selected open-breaker candidate: %+v", dec)
+	}
+}
