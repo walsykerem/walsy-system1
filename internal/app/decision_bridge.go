@@ -1265,6 +1265,11 @@ func (d *decisionBridge) takePending(key string) (pendingRoute, bool) {
 // an outcome, runs the post-check policy and chains only the V2 sidecar: the
 // response itself is never rewritten.
 func (d *decisionBridge) routerPostCheck(transportKey string, response []byte, elapsed time.Duration) {
+	// Sessionless HTTP shares the empty transport key with stdio; observeRouterDecision
+	// stores both under the stdio fallback, so post-check must resolve the same key.
+	if transportKey == "" {
+		transportKey = "stdio"
+	}
 	f, err := decodeFrame(response)
 	if err != nil || f.Method != "" {
 		return

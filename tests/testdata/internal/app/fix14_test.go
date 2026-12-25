@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -713,5 +714,55 @@ func TestR10PostCheckEmptySnapshotHonorsPolicy(t *testing.T) {
 	bare := RouterPolicy{PostCheck: "score", EscalateTier: "strong", FallbackCandidate: "strong"}
 	if got := PostCheckDecision(bare, CandidateSet{}, d, RouterPostCheckSignal{LowQuality: true}); !got.Escalated || got.NextCandidate != "strong" {
 		t.Fatalf("unrestricted policy fallback was not used: %+v", got)
+	}
+}
+
+// Round 11: a stateless Streamable HTTP request (no Mcp-Session-Id) must still
+// feed its V2 post-check outcome, matching the decision observed under the
+// stdio fallback transport key.
+func TestR11SessionlessHTTPPostCheckRecordsOutcome(t *testing.T) {
+	htp_env(t)
+	t.Setenv("WALSY_ROUTER_V2", "on")
+	t.Setenv("WALSY_SO_MODE", "")
+	t.Setenv("EVREN_API_KEY", "r11-local-fallback")
+	scopePath, err := RouterScopeConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SaveRouterScopeConfig(scopePath, RouterScopeConfigFile{Scopes: map[string]RouterScopeConfig{}}); err != nil {
+		t.Fatal(err)
+	}
+	so := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"model":"clef","answers":{},"usage":{}}`)
+	}))
+	t.Cleanup(so.Close)
+	oldEndpoint, oldTimeout := soEndpoint, soTimeout
+	soEndpoint, soTimeout = so.URL, 1500*time.Millisecond
+	t.Cleanup(func() { soEndpoint, soTimeout = oldEndpoint, oldTimeout })
+	oldOutcomes := routerOutcomes
+	routerOutcomes = NewOutcomeTable(8)
+	t.Cleanup(func() { routerOutcomes = oldOutcomes })
+	routerReset()
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":43,"result":{"content":[{"type":"text","text":"ok"}]}}`)
+	}))
+	t.Cleanup(upstream.Close)
+	srv := httptest.NewServer(mcpHTTPHandlerUpstream(upstream.URL))
+	t.Cleanup(srv.Close)
+	body := []byte(fmt.Sprintf(`{"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"tools.pick","item":"reasoning.risk","state":%q,"need_label":true,"no_scratch":true,"safe":true,"reversible":true,"authority":true,"calibrated":true,"opt_in":true,"phase":"before-model"}}`, "pick the tool for one sessionless post-check"))
+	resp, out := htp_do(t, htp_client(), srv.URL, http.MethodPost, body, map[string]string{
+		mcpProtocolVersionHeader: "2025-06-18",
+	})
+	if resp.StatusCode != http.StatusOK || !bytes.Contains(out, []byte(`"id":43`)) {
+		t.Fatalf("reply = %d %q, want upstream response", resp.StatusCode, out)
+	}
+	advisoryWG.Wait()
+	if routerOutcomes.Len() != 1 {
+		t.Fatalf("sessionless HTTP post-check outcomes = %d, want 1", routerOutcomes.Len())
 	}
 }

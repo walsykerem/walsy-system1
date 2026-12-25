@@ -1,7 +1,7 @@
 FINALGATE RUN CURRENT
-app test functions: 1162
-artifact digest: 80cf3be8ba6294933d4c38180bd733c48af35b587f353ecb243d2ed981d7e483
-cited sha256: 20da7a67656d010fc585d15b1c8165c9715ca23d57fb3743753be5eaf04db2b6
+app test functions: 1163
+artifact digest: 382f4b9167c8ce7a834b430386388461c67dfd54142579ae03cd3c4d2867b3ed
+cited sha256: 92041f53c70e28ac72ba5cde351e8abd7070568980d52bbc85253bfcda95f736
 K1   done    0.8859
 K2   done    0.8483
 K3   done    0.8948
@@ -13,7 +13,7 @@ K8   done    0.8716
 K9   done    0.8693
 K10  done    0.8978
 K11  done    0.8416
-K12  done    0.8334
+K12  done    0.8370
 K13  done    0.8286
 K15  done    0.8842
 K16  done    0.8833
@@ -23,9 +23,9 @@ K18  done    0.8211
 K19  done    0.8079
 K20  done    0.8816
 K21  done    0.8185
-K23  done    0.8249
+K23  done    0.8310
 K24  done    0.8833
 K22  done    0.8472
-CLAIMTEXT 876cc0a7731cd82a594edafaff62fd3b80ab8c7bb7a09cc83aa07e0c66888b74 closed 24/24
-AGGREGATE 0.8585 mean over 24 closed claims, min 0.8079, open 0
+CLAIMTEXT d2e580acc5cf3bfde0eee697c08cb00a6adcd1b589e3ef184ee0a963fff2b9da closed 24/24
+AGGREGATE 0.8589 mean over 24 closed claims, min 0.8079, open 0
 VERDICT COMPLETE 24/24
