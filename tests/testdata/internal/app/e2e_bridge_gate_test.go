@@ -1472,3 +1472,24 @@ func TestBrgPostCheckRecordsOutcomeOnce(t *testing.T) {
 		t.Fatalf("outcomes = %d after duplicate, want 1", routerOutcomes.Len())
 	}
 }
+
+func TestBrgGuardrailRefusesCredentialLiteral(t *testing.T) {
+	var calls int32
+	enforcingSO(t, `{"answers":{"gate":{"type":"choice","choice":"yes","confidence":0.95}}}`, &calls)
+	t.Setenv("WALSY_ROUTER_V2", "on")
+	req := []byte(`{"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"tool-s","arguments":{"text":"password = hunter2hunter2"},` + explicitCaps + `}}` + "\n")
+	var toServer, toClient bytes.Buffer
+	bridgeStdio(bytes.NewReader(req), &toClient, &toServer, bytes.NewReader(nil))
+	if toServer.Len() != 0 {
+		t.Fatalf("guardrail-refused frame reached upstream: %q", toServer.Bytes())
+	}
+	if !bytes.Contains(toClient.Bytes(), []byte("credential-shaped literal")) {
+		t.Fatalf("refusal lost the guardrail steer: %q", toClient.Bytes())
+	}
+	if bytes.Contains(toClient.Bytes(), []byte("hunter2hunter2")) {
+		t.Fatalf("refusal echoed the payload: %q", toClient.Bytes())
+	}
+	if got := atomic.LoadInt32(&calls); got != 0 {
+		t.Fatalf("SO calls = %d, want 0 for a locally refused frame", got)
+	}
+}

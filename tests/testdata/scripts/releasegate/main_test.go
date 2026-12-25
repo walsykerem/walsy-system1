@@ -377,6 +377,9 @@ func TestFinalgateEvidenceRejectsDuplicateFreshnessLines(t *testing.T) {
 
 func TestConfigValueFromRejectsUnsafeFile(t *testing.T) {
 	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	path := filepath.Join(dir, "config.txt")
 	if err := os.WriteFile(path, []byte("evren_api_key=secret\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -410,7 +413,11 @@ func TestConfigValueFromRejectsUnsafeFile(t *testing.T) {
 }
 
 func TestConfigValueFromMatchesStateReader(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.txt")
+	parent := t.TempDir()
+	if err := os.Chmod(parent, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(parent, "config.txt")
 	body := strings.Join([]string{
 		"# comment",
 		" so_mode = enforcing ",
@@ -436,6 +443,15 @@ func TestConfigValueFromMatchesStateReader(t *testing.T) {
 	}
 	if got := configValueFrom(path, "dup"); got != "second" {
 		t.Fatalf("configValueFrom(dup) = %q, want second", got)
+	}
+	if err := os.Chmod(parent, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if got := configValueFrom(path, "dup"); got != "" {
+		t.Fatalf("configValueFrom on permissive parent = %q, want empty", got)
+	}
+	if err := os.Chmod(parent, 0700); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -821,6 +821,9 @@ func parseSOConfig(data []byte) map[string]string {
 // ReadSOConfigValue reads one key through the state-file trust boundary using
 // the shared config parser. Missing, unreadable or malformed config yields "".
 func ReadSOConfigValue(path, key string) string {
+	if _, err := stateRootIfSafe(filepath.Dir(path)); err != nil {
+		return ""
+	}
 	data, err := readStateFile(path)
 	if err != nil {
 		return ""

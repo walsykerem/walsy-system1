@@ -63,6 +63,9 @@ func TestGapReadClaimsAndFingerprintSource(t *testing.T) {
 
 func TestGapConfigValueFromTrustBoundary(t *testing.T) {
 	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	good := filepath.Join(dir, "config.txt")
 	if err := os.WriteFile(good, []byte("BASE=https://x/v1\nmalformed\nMISSING\n"), 0o600); err != nil {
 		t.Fatal(err)

@@ -424,6 +424,19 @@ func TestSOConfigReaderParity(t *testing.T) {
 	if got := ReadSOConfigValue(path, "missing"); got != "" {
 		t.Fatalf("ReadSOConfigValue(missing) = %q, want empty", got)
 	}
+	dir := filepath.Dir(path)
+	if err := os.Chmod(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if got := ReadSOConfigValue(path, "so_mode"); got != "" {
+		t.Fatalf("ReadSOConfigValue on permissive dir = %q, want empty", got)
+	}
+	if _, err := readSOConfigStrict(); err == nil {
+		t.Fatal("readSOConfigStrict accepted permissive dir")
+	}
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chmod(path, 0644); err != nil {
 		t.Fatal(err)
 	}

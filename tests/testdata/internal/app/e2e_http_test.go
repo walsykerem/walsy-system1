@@ -2988,3 +2988,120 @@ func TestHtpLocalFallbackOnSOError(t *testing.T) {
 		http.Error(w, "so exploded", http.StatusInternalServerError)
 	})
 }
+
+type deadlineRecorder struct {
+	header           http.Header
+	status           int
+	body             []byte
+	deadline         time.Time
+	setDeadlineCalls int
+}
+
+func (r *deadlineRecorder) Header() http.Header {
+	if r.header == nil {
+		r.header = make(http.Header)
+	}
+	return r.header
+}
+
+func (r *deadlineRecorder) WriteHeader(status int) { r.status = status }
+
+func (r *deadlineRecorder) Write(p []byte) (int, error) {
+	r.body = append(r.body, p...)
+	return len(p), nil
+}
+
+func (r *deadlineRecorder) SetWriteDeadline(t time.Time) error {
+	r.deadline = t
+	r.setDeadlineCalls++
+	return nil
+}
+
+func TestHTTPDeadlineWriterArmsOnFirstWrite(t *testing.T) {
+	rec := &deadlineRecorder{}
+	w := &httpDeadlineWriter{ResponseWriter: rec}
+	time.Sleep(40 * time.Millisecond)
+	n, err := w.Write([]byte("ok"))
+	if n != 2 || err != nil {
+		t.Fatalf("Write = %d, %v; want 2, nil", n, err)
+	}
+	if rec.setDeadlineCalls != 1 || time.Until(rec.deadline) <= 29*time.Second || string(rec.body) != "ok" {
+		t.Fatalf("first write calls=%d deadline=%v body=%q", rec.setDeadlineCalls, rec.deadline, rec.body)
+	}
+	if _, err := w.Write([]byte("!")); err != nil {
+		t.Fatal(err)
+	}
+	if rec.setDeadlineCalls != 1 {
+		t.Fatalf("second write re-armed deadline: calls=%d", rec.setDeadlineCalls)
+	}
+	if srv := newTransportServer("127.0.0.1:0", mcpHTTPHandler(), 0); srv.WriteTimeout != 0 {
+		t.Fatalf("transport WriteTimeout = %v, want 0", srv.WriteTimeout)
+	}
+}
+
+func TestRouterPendingKeysSeparateHTTPSessions(t *testing.T) {
+	d := newDecisionBridge()
+	d.rememberPending(routerPendingKey("s1", "client-request", "n:1"), RouterDecision{}, stateEnvelope{Scope: "work"})
+	d.rememberPending(routerPendingKey("s2", "client-request", "n:1"), RouterDecision{}, stateEnvelope{Scope: "home"})
+	p1, ok1 := d.takePending(routerPendingKey("s1", "client-request", "n:1"))
+	p2, ok2 := d.takePending(routerPendingKey("s2", "client-request", "n:1"))
+	if !ok1 || !ok2 || p1.envelope.Scope != "work" || p2.envelope.Scope != "home" || len(d.pending) != 0 {
+		t.Fatalf("pending = %v/%v %q/%q left=%d", ok1, ok2, p1.envelope.Scope, p2.envelope.Scope, len(d.pending))
+	}
+}
+
+func TestRouterPendingStdioServerRequestSkipsPostCheck(t *testing.T) {
+	d := newDecisionBridge()
+	d.rememberPending(routerPendingKey("stdio", "client-request", "n:1"), RouterDecision{}, stateEnvelope{})
+	d.routerPostCheck("stdio", []byte(`{"jsonrpc":"2.0","id":1,"method":"sampling/createMessage","params":{}}`), 0)
+	if _, ok := d.takePending(routerPendingKey("stdio", "client-request", "n:1")); !ok {
+		t.Fatal("server request consumed client pending entry")
+	}
+}
+
+func TestHtpListenHTTPRequiresToken(t *testing.T) {
+	t.Setenv("MCP_PROXY_HTTP_TOKEN", "")
+	l, err := listenHTTP("127.0.0.1:0")
+	if l != nil {
+		l.Close()
+	}
+	if err == nil || err.Error() != "MCP_PROXY_HTTP_TOKEN is required" {
+		t.Fatalf("listenHTTP err = %v, want MCP_PROXY_HTTP_TOKEN is required", err)
+	}
+}
+
+func TestHtpRequiresBearerToken(t *testing.T) {
+	htp_env(t)
+	body := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{}}}`)
+	r := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	mcpHTTPHandler().ServeHTTP(rec, r)
+	if rec.Code != http.StatusUnauthorized || rec.Body.String() != "{\"error\":\"unauthorized\"}\n" {
+		t.Fatalf("unauthenticated = %d %q, want 401 unauthorized", rec.Code, rec.Body.String())
+	}
+	r2 := authTestRequest(http.MethodPost, "/", bytes.NewReader(body))
+	rec2 := httptest.NewRecorder()
+	mcpHTTPHandler().ServeHTTP(rec2, r2)
+	if rec2.Code == http.StatusUnauthorized {
+		t.Fatalf("authenticated request still 401: %q", rec2.Body.String())
+	}
+}
+
+func TestHtpEnforcingGuardrailRefusesCredential(t *testing.T) {
+	htp_env(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("WALSY_SO_MODE", soModeEnforcing)
+	body := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"tool-g","arguments":{"text":"password = hunter2hunter2"}}}`)
+	r := authTestRequest(http.MethodPost, "/", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	mcpHTTPHandler().ServeHTTP(rec, r)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %q", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "credential-shaped literal") {
+		t.Fatalf("refusal lost the guardrail steer: %q", rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "hunter2hunter2") {
+		t.Fatalf("refusal echoed the payload: %q", rec.Body.String())
+	}
+}
