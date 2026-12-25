@@ -1555,7 +1555,7 @@ func w33_PickPort(t *testing.T) string {
 
 func w33_GET(t *testing.T, url string) int {
 	t.Helper()
-	resp, err := http.Get(url)
+	resp, err := authHTTPGet(url)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1663,7 +1663,7 @@ func TestSimFF1TransportsSingleHook(t *testing.T) {
 			in   []byte
 			want int
 		}{{frame, before + 1}, {plain, before + 1}} {
-			resp, err := http.Post("http://"+addr+"/", "application/json", bytes.NewReader(tc.in))
+			resp, err := authHTTPPost("http://"+addr+"/", "application/json", bytes.NewReader(tc.in))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1700,7 +1700,7 @@ func TestSimFF1TransportsSingleHook(t *testing.T) {
 		addr := "127.0.0.1:" + port
 		ready := false
 		for i := 0; i < 100; i++ {
-			resp, err := http.Get("http://" + addr + "/")
+			resp, err := authHTTPGet("http://" + addr + "/")
 			if err == nil {
 				_ = resp.Body.Close()
 				if resp.StatusCode == http.StatusOK {
@@ -1744,7 +1744,7 @@ func TestSimFF1FailOpenPreflight(t *testing.T) {
 
 	routerReset()
 	w33_SetReply(stub, w33_Reply("yes", 0.79))
-	raw := w33_Frame(2, w33_State, true)
+	raw := w33_Frame(2, "classify ff1 low", true)
 	out, blocked = d.enforcingGate(raw)
 	if blocked || out != nil {
 		t.Fatalf("low-confidence enforcing blocked: %s blocked=%v", out, blocked)
@@ -1759,10 +1759,9 @@ func TestSimFF1FailOpenPreflight(t *testing.T) {
 	w33_SetReply(stub, w33_Reply("yes", 0.95))
 	raw = w33_Frame(3, "classify ff1 high "+w33_Secret, true)
 	out, blocked = d.enforcingGate(raw)
-	if blocked || out != nil {
-		t.Fatalf("0.95 enforcing refused: %s blocked=%v", out, blocked)
+	if !blocked || !bytes.Contains(out, []byte("credential-shaped")) {
+		t.Fatalf("credential literal enforcing reply = %s blocked=%v", out, blocked)
 	}
-	w33_Wait(t, stub, 2)
 
 	routerReset()
 	t.Setenv("EVREN_API_KEY", "")
@@ -1772,8 +1771,8 @@ func TestSimFF1FailOpenPreflight(t *testing.T) {
 	if blocked || out != nil {
 		t.Fatalf("no-key enforcing refused: %s blocked=%v", out, blocked)
 	}
-	if got := w33_Count(stub); got != 2 {
-		t.Fatalf("no-key POST count = %d, want 2", got)
+	if got := w33_Count(stub); got != 1 {
+		t.Fatalf("no-key POST count = %d, want 1", got)
 	}
 	r = d2.decideFrame(raw4)
 	if r.Decision != decPass || r.Reason != "no-key" || !r.Covered || r.Steer == "" {
@@ -1999,8 +1998,8 @@ func TestSimYC5WholeAnswerNoReArgmax(t *testing.T) {
 		w33_SetReply(stub, func([]byte) string { return "not json" })
 		routerReset()
 		r = route(w33_Envelope("classify yc5 decide", true), &pin{})
-		if r.Decision == decDeny || r.Reason != "so-degraded" {
-			t.Fatalf("bad json route = %+v, want fail-open so-degraded", r)
+		if r.Decision != decDeny || r.Reason != "so-degraded" || !r.Abstained || !strings.Contains(r.Steer, "blocked") {
+			t.Fatalf("bad json route = %+v, want deny so-degraded blocked", r)
 		}
 	})
 	t.Run("route-keeps-declared-label", func(t *testing.T) {
@@ -2031,8 +2030,8 @@ func TestSimYC5WholeAnswerNoReArgmax(t *testing.T) {
 		w33_Attach(t, srv)
 		routerReset()
 		r := route(w33_Envelope("classify yc5 low margin", true), &pin{})
-		if r.Decision == decPin || r.Reason != "invalid_probabilities" {
-			t.Fatalf("route = %+v, want non-pin invalid_probabilities", r)
+		if r.Decision == decPin || r.Reason != "low_margin" {
+			t.Fatalf("route = %+v, want non-pin low_margin", r)
 		}
 	})
 }

@@ -95,7 +95,7 @@ func TestDashboardAutoOpenE2E(t *testing.T) {
 	}
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		resp, err := http.Get(wantURL)
+		resp, err := authHTTPGet(wantURL)
 		if err == nil {
 			code := resp.StatusCode
 			resp.Body.Close()

@@ -39,10 +39,12 @@ var soConfigMu sync.RWMutex
 // sessionIdentity is the oracle identity pinned at one session's start.
 // valid=false means the session could not be pinned and must fail closed.
 type sessionIdentity struct {
-	keySet   bool
-	pin      []byte
-	endpoint string
-	valid    bool
+	keySet       bool
+	pin          []byte
+	endpoint     string
+	valid        bool
+	transportKey string
+	scope        string
 }
 
 // pinnedSession adds a lease to the identity so an idle/completed session can
@@ -72,6 +74,7 @@ type decisionBridge struct {
 	holdGen    uint64
 	holdUntil  time.Time
 	holdStrong bool // only >0.8 arms hysteresis; a 0.80 boundary admit does not
+	holdKey    [32]byte
 
 	pendingMu    sync.Mutex
 	pending      map[string]pendingRoute
@@ -92,7 +95,7 @@ func newDecisionBridge() *decisionBridge {
 	}
 	return &decisionBridge{cache: newShardedCache(), pin: newPin(list), keySet: keySet,
 		sessionPins: make(map[string]pinnedSession),
-		guard:       newWriteGuard(), preflight: newPreflightCalibration(), chain: loadReceiptChain(oraclePin),
+		guard:       newWriteGuard(), preflight: newPreflightCalibration(), chain: loadReceiptChain(),
 		flight: newSOFlightGroup(), oraclePin: oraclePin, endpointSnapshot: endpointSnapshot,
 		pending: make(map[string]pendingRoute)}
 }
@@ -148,7 +151,7 @@ func (d *decisionBridge) releaseSessionPin(sid string) {
 // receipts; the returned snapshot is what the enforcing gate compares.
 // sessionIdentityForRequest resolves the identity for sid without storing a
 // fresh session pin. Callers that refuse the request must not consume a slot.
-func (d *decisionBridge) sessionIdentityForRequest(sid string) (sessionIdentity, bool, bool) {
+func (d *decisionBridge) sessionIdentityForRequest(sid, scope string) (sessionIdentity, bool, bool) {
 	if sid != "" && !validSessionID(sid) {
 		return sessionIdentity{}, false, false
 	}
@@ -172,7 +175,7 @@ func (d *decisionBridge) sessionIdentityForRequest(sid string) (sessionIdentity,
 	// nested d.mu -> soConfigMu order would invert enforcingGate's order.
 	cfg := snapshotSOConfig()
 	ident := sessionIdentity{keySet: cfg.key != "", pin: cfg.oracleIdentity(),
-		endpoint: cfg.endpoint, valid: true}
+		endpoint: cfg.endpoint, valid: true, transportKey: sid, scope: scope}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if sid != "" {
@@ -210,7 +213,7 @@ func (d *decisionBridge) commitSessionIdentity(sid string, ident sessionIdentity
 }
 
 func (d *decisionBridge) refreshIdentityForSession(sid string) (sessionIdentity, bool) {
-	ident, pinned, fresh := d.sessionIdentityForRequest(sid)
+	ident, pinned, fresh := d.sessionIdentityForRequest(sid, "public")
 	if !pinned {
 		return sessionIdentity{}, false
 	}
@@ -447,6 +450,7 @@ func buildSOStateDetailed(request string) (string, error) {
 	if s == "" {
 		s, _ = obj["request"].(string)
 	}
+	s = minimizePII(s)
 	if s != "" && !isLabelShaped(s) && !staticShortCircuit(s) {
 		obj["state"] = "decide: " + s
 	}
@@ -600,7 +604,11 @@ func passesKeyConfRule(d soDecision) bool {
 // shortcut: at most one extra POST; skipped without a weak probability margin
 // or when the breaker, budget or a missing Requires already suppresses SO.
 // Upgrade only with a measured sweep.
-func (d *decisionBridge) reaskLowConfidence(state string, first routeResult) routeResult {
+func (d *decisionBridge) reaskLowConfidence(state string, first routeResult, scope ...string) routeResult {
+	return d.reaskLowConfidenceWithBudget(state, first, newSOBudget(), scope...)
+}
+
+func (d *decisionBridge) reaskLowConfidenceWithBudget(state string, first routeResult, budget soBudget, scope ...string) routeResult {
 	if first.Reason != "so-low-conf" || first.LastDecision.Choice == "" ||
 		!first.LastDecision.MarginKnown || first.LastDecision.Margin >= 0.10 {
 		return first
@@ -627,7 +635,7 @@ func (d *decisionBridge) reaskLowConfidence(state string, first routeResult) rou
 	if err != nil {
 		return first
 	}
-	second := routeWithSession(string(tightened), d.pin, d.routerSessionKey())
+	second := routeWithSessionBudget(string(tightened), d.pin, d.routerSessionKey(), budget, scope...)
 	if second.Decision == decPin && second.LastDecision.Choice == first.LastDecision.Choice &&
 		passesKeyConfRule(second.LastDecision) {
 		return second
@@ -718,11 +726,12 @@ func (d *decisionBridge) decideWithKey(request []byte, base *[32]byte, identitie
 		}
 		return passResult("input_truncated", false)
 	}
+	budget := newSOBudget()
 	p := preflightFromState(state)
 	if reason := layer0SkipReason(state); reason != "" {
 		r := skipResult(reason)
 		if reason == "layer0-gate" && p.Ambiguous && soMode() != soModeEnforcing {
-			_ = askSO(state)
+			_ = askSOWithBudget(state, budget)
 		}
 		recordPreflight(p, r, d.preflight)
 		routerAudit("gate", "reason", reason)
@@ -753,8 +762,8 @@ func (d *decisionBridge) decideWithKey(request []byte, base *[32]byte, identitie
 		return r
 	}
 	r := d.flight.do(key, func() routeResult {
-		first := routeWithSession(state, d.pin, d.routerSessionKey())
-		result := d.reaskLowConfidence(state, first)
+		first := routeWithSessionBudget(state, d.pin, d.routerSessionKey(), budget, ident.scope)
+		result := d.reaskLowConfidenceWithBudget(state, first, budget, ident.scope)
 		// Store before flight removal so a late caller cannot start a second POST,
 		// but never inherit an answer from a swapped-out engine generation.
 		finalGen := d.pin.generation()
@@ -763,7 +772,7 @@ func (d *decisionBridge) decideWithKey(request []byte, base *[32]byte, identitie
 			if storeOK || (result.Abstained && terminalNegative[result.Reason]) {
 				d.cache.store(key, cacheResult(result))
 				if storeOK {
-					d.setHold(finalGen, result.LastDecision.Conf)
+					d.setHold(finalGen, result.LastDecision.Conf, key)
 				}
 			}
 		}
@@ -774,7 +783,7 @@ func (d *decisionBridge) decideWithKey(request []byte, base *[32]byte, identitie
 	// FA5: an ambiguous shadow verdict is still probed in advisory mode, but
 	// the probe stays in the calibration ring and never changes admission.
 	if p.Ambiguous && r.LastDecision.Choice == "" && soMode() != soModeEnforcing && state != "" {
-		adv := askSO(state)
+		adv := askSOWithBudget(state, budget)
 		if d.preflight != nil {
 			d.preflight.add("ambiguous", "so-"+adv.Choice)
 		}
@@ -785,7 +794,7 @@ func (d *decisionBridge) decideWithKey(request []byte, base *[32]byte, identitie
 	// shortcut: only a >0.8 admit arms the hold; a 0.80 boundary admit stays
 	// reversible so conf 0.79 on a new state abstains (FA4). Upgrade: per-item
 	// hysteresis thresholds from the registry.
-	if r.Reason == "so-low-conf" && r.LastDecision.Conf >= 0.75 && d.pin.generation() == gen && d.holdStrongFor(gen) {
+	if r.Reason == "so-low-conf" && r.LastDecision.Conf >= 0.75 && d.pin.generation() == gen && d.holdStrongFor(gen, key) {
 		// Carry the label and steer route() just derived: an admitted decision
 		// that cannot say what it admitted is downstream noise. The bucket stays
 		// honest too: confBucket(0.79) is "" because a sub-cut answer carries no
@@ -813,6 +822,7 @@ func (d *decisionBridge) syncHold(gen uint64) {
 	defer d.holdMu.Unlock()
 	if d.holdGen != gen {
 		d.holdGen, d.holdUntil, d.holdStrong = gen, time.Time{}, false
+		d.holdKey = [32]byte{}
 	}
 }
 
@@ -825,17 +835,25 @@ func (d *decisionBridge) holdActive() bool {
 // holdStrongFor reads the hold flag under holdMu and binds it to gen, so a
 // syncHold that cleared the flag on a generation change cannot leak a stale
 // strong hold into this generation.
-func (d *decisionBridge) holdStrongFor(gen uint64) bool {
-	d.holdMu.Lock()
-	defer d.holdMu.Unlock()
-	return d.holdGen == gen && d.holdStrong && time.Now().Before(d.holdUntil)
+func holdKeyArg(keys [][32]byte) [32]byte {
+	if len(keys) > 0 {
+		return keys[0]
+	}
+	return [32]byte{}
 }
 
-func (d *decisionBridge) setHold(gen uint64, conf float64) {
+func (d *decisionBridge) holdStrongFor(gen uint64, keys ...[32]byte) bool {
+	d.holdMu.Lock()
+	defer d.holdMu.Unlock()
+	return d.holdGen == gen && d.holdStrong && d.holdKey == holdKeyArg(keys) && time.Now().Before(d.holdUntil)
+}
+
+func (d *decisionBridge) setHold(gen uint64, conf float64, keys ...[32]byte) {
 	d.holdMu.Lock()
 	defer d.holdMu.Unlock()
 	d.holdGen, d.holdUntil = gen, time.Now().Add(cacheTTLPositive)
 	d.holdStrong = conf > 0.8
+	d.holdKey = holdKeyArg(keys)
 }
 
 // unwrapParams returns the params object of a JSON-RPC envelope so buildState
@@ -947,6 +965,13 @@ func safeDecideFrameDetailedIdentities(d *decisionBridge, raw []byte, identities
 	return
 }
 
+func decisionReceiptIdentity(ident *sessionIdentity, r routeResult) *sessionIdentity {
+	if r.LastDecision.Identity != nil {
+		return r.LastDecision.Identity
+	}
+	return ident
+}
+
 func (d *decisionBridge) decideFrameDetailedInner(raw []byte, identities ...sessionIdentity) (routeResult, soDecision) {
 	// YC8 trust boundary: refuse a frame above the transport budget before any parse or SO call.
 	if len(raw) > maxHTTPFrame {
@@ -978,7 +1003,7 @@ func (d *decisionBridge) decideFrameDetailedInner(raw []byte, identities ...sess
 		TraceID:   trace,
 		SpanID:    span,
 		TS:        time.Now().UTC().Format(time.RFC3339),
-		Identity:  &ident,
+		Identity:  decisionReceiptIdentity(&ident, r),
 	}
 	// A degraded advisory exception must be on the ledger before the caller
 	// reads it; every other receipt stays off the reply path.
@@ -994,7 +1019,11 @@ func (d *decisionBridge) decideFrameDetailedInner(raw []byte, identities ...sess
 	if r.Router != nil {
 		var env stateEnvelope
 		_ = json.Unmarshal(params, &env)
-		d.observeRouterDecision(f, *r.Router, env)
+		tk := ident.transportKey
+		if tk == "" {
+			tk = "stdio"
+		}
+		d.observeRouterDecision(tk, f, *r.Router, env)
 	}
 	return r, r.LastDecision
 }
@@ -1122,15 +1151,19 @@ type pendingRoute struct {
 	at       time.Time
 }
 
+func routerPendingKey(transport, direction, id string) string {
+	return transport + "\x00" + direction + "\x00" + id
+}
+
 // observeRouterDecision emits the short V2 metric and remembers the request id
 // so the response can be post-checked. It never changes the decision.
-func (d *decisionBridge) observeRouterDecision(f frame, dec RouterDecision, env stateEnvelope) {
+func (d *decisionBridge) observeRouterDecision(transportKey string, f frame, dec RouterDecision, env stateEnvelope) {
 	m := routerV2MetricFields(&dec)
 	m.Seq, m.PID, m.Route, m.Decision = 1, os.Getpid(), "router_v2", m.RouterV2Status
 	emitMetric(m)
 	routerAudit("router_v2", "status", m.RouterV2Status, "selected", m.RouterV2Selected,
 		"reason", m.RouterV2Reason, "stage", m.RouterV2Stage, "policy", m.RouterV2PolicyHashPrefix)
-	d.rememberPending(rpcIDKey(f.ID), dec, env)
+	d.rememberPending(routerPendingKey(transportKey, "client-request", rpcIDKey(f.ID)), dec, env)
 }
 
 func (d *decisionBridge) rememberPending(key string, dec RouterDecision, env stateEnvelope) {
@@ -1195,8 +1228,12 @@ func (d *decisionBridge) takePending(key string) (pendingRoute, bool) {
 // routerPostCheck observes a response for the request it answers. It records
 // an outcome, runs the post-check policy and chains only the V2 sidecar: the
 // response itself is never rewritten.
-func (d *decisionBridge) routerPostCheck(response []byte, elapsed time.Duration) {
-	p, ok := d.takePending(responseIDKey(response))
+func (d *decisionBridge) routerPostCheck(transportKey string, response []byte, elapsed time.Duration) {
+	f, err := decodeFrame(response)
+	if err != nil || f.Method != "" {
+		return
+	}
+	p, ok := d.takePending(routerPendingKey(transportKey, "client-request", rpcIDKey(f.ID)))
 	if !ok {
 		return
 	}
@@ -1211,13 +1248,7 @@ func (d *decisionBridge) routerPostCheck(response []byte, elapsed time.Duration)
 	}
 	checked := PostCheckDecision(policy, set, p.decision, sig)
 
-	feedback := "success"
-	success := !sig.ToolError
-	if sig.ToolError {
-		feedback = "tool_error"
-	} else if sig.LowQuality {
-		feedback = "low_quality"
-	}
+	success, feedback := routerPostCheckOutcome(sig)
 	RecordOutcome(RouterOutcome{
 		CandidateID: p.decision.Selected,
 		Success:     success,
@@ -1235,6 +1266,19 @@ func (d *decisionBridge) routerPostCheck(response []byte, elapsed time.Duration)
 	if checked.Escalated {
 		_ = AppendRouterReceipt(RouterReceiptPath(), checked)
 	}
+}
+
+func routerPostCheckOutcome(sig RouterPostCheckSignal) (bool, string) {
+	feedback := "success"
+	switch {
+	case sig.ToolError:
+		feedback = "tool_error"
+	case sig.HostFlag != "":
+		feedback = "host_flag"
+	case sig.LowQuality:
+		feedback = "low_quality"
+	}
+	return feedback == "success", feedback
 }
 
 func isJSONNumberText(s string) bool {
@@ -1288,23 +1332,16 @@ func (d *decisionBridge) emitReceiptDetailed(r routeResult, method, tool string,
 		LatencyMS: det.LatencyMS, FrameID: det.FrameID, TS: det.TS,
 		TraceID: det.TraceID, SpanID: det.SpanID, PolicyVersion: policyVersion(),
 	}
-	pin, endpoint := d.pinIdentity()
+	_, endpoint := d.pinIdentity()
 	if det.Identity != nil {
-		pin, endpoint = det.Identity.pin, det.Identity.endpoint
+		endpoint = det.Identity.endpoint
 	} else if r.LastDecision.Identity != nil {
-		pin, endpoint = r.LastDecision.Identity.pin, r.LastDecision.Identity.endpoint
+		endpoint = r.LastDecision.Identity.endpoint
 	}
-	// N8.2: advisory degraded exceptions are signed and time-bounded. The
-	// keyed identity is RAM-only; no endpoint or key text reaches the ledger.
-	if r.Reason == "so-degraded" && soMode() != soModeEnforcing {
+	// N8.2: advisory degraded exceptions are time-bounded; every row is signed
+	// with the persisted ledger key inside appendReceipt.
+	if r.Reason == "so-degraded" {
 		rec.ExpiresAt = time.Now().Add(30 * time.Minute).Unix()
-		rec.Signature = receiptSignatureWithPin(rec, pin)
-		// H2: never chain a signed record whose accountability fields disagree
-		// with its own signature (a field order or split-brain bug).
-		if !receiptSignatureValidWithPin(rec, pin) {
-			routerAudit("receipt", "status", "dropped", "reason", "signature-mismatch")
-			return
-		}
 	}
 	if fp := healthFingerprintWithEndpoint(endpoint); fp != nil {
 		rec.ItemsSHA256, _ = fp["items_sha256"].(string)
@@ -1329,19 +1366,21 @@ func (d *decisionBridge) receiptSignature(rec receipt) string {
 
 func receiptSignatureWithPin(rec receipt, pin []byte) string {
 	m := hmac.New(sha256.New, pin)
-	// Every part is length-prefixed: a NUL or an empty optional field can no
-	// longer shift a boundary and make two different receipts hash the same.
+	// Every stored field is length-prefixed so a field boundary can never shift
+	// and make two different receipts hash the same.
 	write := func(part string) {
 		_, _ = m.Write([]byte(strconv.Itoa(len(part))))
 		_, _ = m.Write([]byte{':'})
 		_, _ = m.Write([]byte(part))
 	}
-	for _, part := range []string{rec.Event, rec.Decision, rec.Reason, rec.Method, rec.Tool,
-		rec.Bucket, rec.FrameID, rec.TS, rec.AdmitDeny, rec.Outcome, rec.Item, rec.GateKey,
-		strconv.FormatInt(rec.LatencyMS, 10), strconv.FormatInt(rec.ExpiresAt, 10)} {
-		write(part)
-	}
-	for _, part := range []string{rec.PolicyVersion, rec.TraceID, rec.SpanID} {
+	for _, part := range []string{
+		strconv.Itoa(rec.Seq), rec.Nonce, rec.Prev, rec.Event, rec.Decision,
+		rec.Reason, rec.Method, rec.Tool, rec.Bucket, rec.ResponseID, rec.Source,
+		rec.GateKey, rec.Item, rec.Phase, rec.Choice, rec.AdmitDeny, rec.Outcome,
+		strconv.FormatInt(rec.LatencyMS, 10), rec.FrameID, rec.TS,
+		strconv.FormatInt(rec.ExpiresAt, 10), rec.ItemsSHA256, rec.ReceiptSHA256,
+		rec.BuildSHA, rec.PolicyVersion, rec.TraceID, rec.SpanID,
+	} {
 		write(part)
 	}
 	return hex.EncodeToString(m.Sum(nil))
@@ -1354,12 +1393,22 @@ func (d *decisionBridge) receiptSignatureValid(rec receipt) bool {
 	return receiptSignatureValidWithPin(rec, d.identityPin())
 }
 
-func receiptSignatureValidWithPin(rec receipt, pin []byte) bool {
-	if rec.Signature == "" {
+func receiptSignatureValidAt(rec receipt, pin []byte, now time.Time) bool {
+	if rec.Signature == "" || len(pin) == 0 {
 		return false
 	}
 	want := receiptSignatureWithPin(rec, pin)
-	return hmac.Equal([]byte(rec.Signature), []byte(want))
+	if !hmac.Equal([]byte(rec.Signature), []byte(want)) {
+		return false
+	}
+	if rec.Reason == "so-degraded" {
+		return rec.ExpiresAt > 0 && now.Unix() <= rec.ExpiresAt
+	}
+	return true
+}
+
+func receiptSignatureValidWithPin(rec receipt, pin []byte) bool {
+	return receiptSignatureValidAt(rec, pin, time.Now())
 }
 
 // decideFull routes one request through the hub and also returns the raw SO
@@ -1497,7 +1546,7 @@ func (d *decisionBridge) enforcingGateLocked(guardKey string, request []byte, id
 	// moderation.
 	if soMode() == soModeEnforcing {
 		policy := DefaultRouterPolicy()
-		if v := policy.GuardrailInjection(guardrailText(request)); v.Refuse {
+		if v := policy.GuardrailCheck(guardrailText(request)); v.Refuse {
 			routerAudit("guardrail", "source", "bridge", "reason", v.Code, "tool", tool)
 			return block("blocked: " + v.Steer)
 		}
@@ -1691,6 +1740,7 @@ var steerFailOpen = map[string]bool{
 	"layer0-shape": true, "registry-local": true,
 	"so-admit": true, "so-no": true, "so-other": true, "cache-hit": true,
 	"so-low-conf": true, // low confidence is advice, never an enforcing block
+	"low_margin":  true,
 	"timeout":     true, // a bounded SO timeout stays fail-open, never a refusal
 	"ok":          true, "ledger-complete": true,
 }
@@ -2169,7 +2219,7 @@ func (d *decisionBridge) inspectServerResponse(frame []byte, enforcing bool) {
 		SpanID:  span,
 		TS:      time.Now().UTC().Format(time.RFC3339)}
 	d.emitReceiptDetailed(r, "response", "", det)
-	d.routerPostCheck(frame, 0)
+	d.routerPostCheck("stdio", frame, 0)
 }
 
 func (d *decisionBridge) inspectServer(frame []byte) []byte {

@@ -441,8 +441,8 @@ func TestRouteLowMarginEnforcingBlocksBridgeFrame(t *testing.T) {
 	frame := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"state":"classify low margin",` +
 		w28_caps + `,"name":"read_file","arguments":{"path":"/tmp/low-margin.txt"}}}`)
 	out, blocked := d.enforcingGate(frame)
-	if !blocked || !strings.Contains(string(out), "invalid_probabilities") {
-		t.Fatalf("low-margin enforcing frame blocked=%v out=%s, want invalid_probabilities block", blocked, out)
+	if blocked || len(out) != 0 {
+		t.Fatalf("low-margin enforcing frame blocked=%v out=%s, want unblocked passthrough", blocked, out)
 	}
 }
 
@@ -489,4 +489,62 @@ func TestRouteDecisionInvalidProbabilitiesWithoutReason(t *testing.T) {
 			t.Fatalf("enforcing invalid probabilities steer = %q, want blocked", r.Steer)
 		}
 	})
+}
+
+func TestAboveLowN4MalformedSOAnswersEnforcingDeny(t *testing.T) {
+	t.Setenv("WALSY_SO_MODE", soModeEnforcing)
+	for _, d := range []soDecision{{}, {Reason: "so-degraded"}} {
+		r := routeDecision(d, nil, 0.8, nil)
+		if r.Decision != decDeny || r.Reason != "so-degraded" || !r.Covered || !r.Abstained || !strings.Contains(r.Steer, "blocked") {
+			t.Fatalf("enforcing malformed %+v = %+v, want deny so-degraded blocked", d, r)
+		}
+	}
+	t.Setenv("WALSY_SO_MODE", soModeAdvisory)
+	r := routeDecision(soDecision{Reason: "so-degraded"}, nil, 0.8, nil)
+	if r.Decision != decPass || r.Reason != "so-degraded" {
+		t.Fatalf("advisory so-degraded = %+v, want pass so-degraded", r)
+	}
+}
+
+func TestAboveLowN6LowMarginPassesWithDistinctReason(t *testing.T) {
+	t.Setenv("WALSY_SO_MODE", soModeEnforcing)
+	d := soDecision{Choice: "yes", Conf: 0.95,
+		Probabilities: map[string]float64{"yes": 0.46, "no": 0.40, "other": 0.14},
+		Margin:        0.06, MarginKnown: true}
+	r := routeDecision(d, nil, 0.8, nil)
+	if r.Decision != decPass || r.Reason != "low_margin" || r.Label != "yes" || !r.Abstained || r.Reason == "invalid_probabilities" {
+		t.Fatalf("low margin enforcing = %+v, want pass abstain low_margin label yes", r)
+	}
+}
+
+func TestAboveLowR82InvalidResponseDeniedInEnforcing(t *testing.T) {
+	t.Setenv("WALSY_SO_MODE", soModeEnforcing)
+	r := routeDecision(soDecision{Reason: "invalid-response", Choice: "maybe"}, nil, 0.8, nil)
+	if r.Decision != decDeny || r.Reason != "invalid-response" || !r.Covered || !r.Abstained || !strings.Contains(r.Steer, "blocked") {
+		t.Fatalf("enforcing invalid-response = %+v, want deny blocked", r)
+	}
+	t.Setenv("WALSY_SO_MODE", soModeAdvisory)
+	r = routeDecision(soDecision{Reason: "invalid-response", Choice: "maybe"}, nil, 0.8, nil)
+	if r.Decision != decPass || r.Reason != "invalid-response" {
+		t.Fatalf("advisory invalid-response = %+v, want pass invalid-response", r)
+	}
+	w33_Home(t)
+	t.Setenv("WALSY_SO_MODE", soModeAdvisory)
+	srv, _ := w33_SO(t, func([]byte) string {
+		return `{"answers":{"gate":{"type":"choice","choice":"maybe","confidence":0.9}}}`
+	})
+	w33_Attach(t, srv)
+	routerReset()
+	q := soQuestion{Type: "choice", Criteria: map[string]string{"yes": "do it", "no": "skip"}}
+	d := askSOQ(`{"prompt":"hi"}`, q)
+	if d.Reason != "invalid-response" {
+		t.Fatalf("askSOQ = %+v, want invalid-response", d)
+	}
+	routerMu.Lock()
+	b, ok := routerState.breakers["systemone"]
+	failures := b.failures
+	routerMu.Unlock()
+	if !ok || failures == 0 {
+		t.Fatalf("systemone breaker = %+v present=%v, want invalid-response recorded unhealthy", b, ok)
+	}
 }

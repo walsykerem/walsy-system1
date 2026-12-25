@@ -2,6 +2,7 @@ package app
 
 import (
 	"sync"
+	"time"
 	"unicode/utf8"
 )
 
@@ -12,11 +13,14 @@ type RouterMeterSnapshot struct {
 	Selected int64 `json:"selected"`
 }
 
+const routerMeterWindow = time.Minute
+
 type routerMeterEntry struct {
-	requests int64
-	tokens   int64
-	denials  int64
-	selected int64
+	windowStart time.Time
+	requests    int64
+	tokens      int64
+	denials     int64
+	selected    int64
 }
 
 // RouterLocalMeter is the process-local observed half of the quota model. It
@@ -25,10 +29,18 @@ type routerMeterEntry struct {
 type RouterLocalMeter struct {
 	mu      sync.Mutex
 	entries map[string]routerMeterEntry
+	clock   func() time.Time
 }
 
 func NewRouterLocalMeter() *RouterLocalMeter {
-	return &RouterLocalMeter{entries: make(map[string]routerMeterEntry)}
+	return &RouterLocalMeter{entries: make(map[string]routerMeterEntry), clock: time.Now}
+}
+
+func (m *RouterLocalMeter) now() time.Time {
+	if m.clock != nil {
+		return m.clock()
+	}
+	return time.Now()
 }
 
 func (m *RouterLocalMeter) Observe(scope string, tokens int, denied, selected bool) {
@@ -39,9 +51,13 @@ func (m *RouterLocalMeter) Observe(scope string, tokens int, denied, selected bo
 	if tokens < 0 {
 		tokens = 0
 	}
+	now := m.now()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	e := m.entries[scope]
+	if e.windowStart.IsZero() || !now.Before(e.windowStart.Add(routerMeterWindow)) {
+		e = routerMeterEntry{windowStart: now}
+	}
 	e.requests++
 	e.tokens += int64(tokens)
 	if denied {
@@ -58,9 +74,17 @@ func (m *RouterLocalMeter) Snapshot(scope string) RouterMeterSnapshot {
 	if !ok {
 		return RouterMeterSnapshot{}
 	}
+	now := m.now()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	e := m.entries[scope]
+	e, ok := m.entries[scope]
+	if !ok {
+		return RouterMeterSnapshot{}
+	}
+	if !now.Before(e.windowStart.Add(routerMeterWindow)) {
+		delete(m.entries, scope)
+		return RouterMeterSnapshot{}
+	}
 	return RouterMeterSnapshot{Requests: e.requests, Tokens: e.tokens, Denials: e.denials, Selected: e.selected}
 }
 

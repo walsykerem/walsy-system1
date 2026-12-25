@@ -929,7 +929,7 @@ func TestGrdRefusedDecisionDoesNotPrimeGuard(t *testing.T) {
 			_, _ = io.WriteString(w, `{"answers":{"gate":{"type":"choice","choice":"outside","confidence":0.95}}}`)
 			return
 		}
-		_, _ = io.WriteString(w, `{"answers":{"gate":{"type":"choice","choice":"yes","confidence":0.95}}}`)
+		_, _ = io.WriteString(w, `{"answers":{"gate":{"type":"choice","choice":"inside","confidence":0.95}}}`)
 	}))
 	oldEndpoint := soEndpoint
 	soEndpoint = srv.URL

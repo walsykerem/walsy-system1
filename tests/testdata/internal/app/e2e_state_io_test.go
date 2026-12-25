@@ -660,7 +660,7 @@ func gapE2EVerifyEvidenceLink(t *testing.T, home string) {
 func gapE2EHealth(t *testing.T) map[string]any {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	NewDashboardHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/health", nil))
+	NewDashboardHandler().ServeHTTP(rec, authTestRequest(http.MethodGet, "http://127.0.0.1/api/health", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/health status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -683,7 +683,7 @@ func gapE2EEndpointHost(t *testing.T, health map[string]any) string {
 func gapE2EAPILogs(t *testing.T) []gapE2EAuditRow {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	NewDashboardHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/logs", nil))
+	NewDashboardHandler().ServeHTTP(rec, authTestRequest(http.MethodGet, "http://127.0.0.1/api/logs", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/logs status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -1308,6 +1308,19 @@ func TestGapDefaultPromptMirrorsLegacyStore(t *testing.T) {
 // Removing "default" saves prompts.json, then deletes the legacy file. When
 // that second step fails the rollback must restore the original prompt set,
 // not the already-filtered slice aliased by the in-place delete.
+// A failed rollback must be reported, not discarded behind the original error.
+func TestPromptRollbackErrorReportsFailure(t *testing.T) {
+	cause := errors.New("legacy write failed")
+	rollback := errors.New("prompts.json restore failed")
+	if got := promptRollbackError(cause, nil); got != cause {
+		t.Fatalf("nil rollback error = %v, want original cause", got)
+	}
+	got := promptRollbackError(cause, rollback)
+	if got == nil || !strings.Contains(got.Error(), "legacy write failed") || !strings.Contains(got.Error(), "prompt rollback failed: prompts.json restore failed") {
+		t.Fatalf("joined error = %v, want cause and rollback failure", got)
+	}
+}
+
 func TestGapRemoveDefaultPromptRollbackKeepsOriginalSet(t *testing.T) {
 	home := sti_home(t)
 	for _, p := range []Prompt{{Name: "default", Text: "one"}, {Name: "alpha", Text: "two"}, {Name: "beta", Text: "three"}} {
@@ -1886,8 +1899,7 @@ func TestGapSmallServeHTTP(t *testing.T) {
 	go func() { errc <- serveHTTP(l) }()
 
 	frame := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`)
-	resp, err := (&http.Client{Timeout: 2 * time.Second}).Post(
-		"http://"+l.Addr().String(), "application/json", bytes.NewReader(frame))
+	resp, err := authHTTPPost("http://"+l.Addr().String(), "application/json", bytes.NewReader(frame))
 	if err != nil {
 		_ = l.Close()
 		t.Fatal(err)

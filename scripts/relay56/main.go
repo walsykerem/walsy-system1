@@ -99,21 +99,45 @@ func script(a ...answer) {
 }
 
 func next() answer {
+	a, _ := nextWithScript()
+	return a
+}
+
+func nextWithScript() (answer, bool) {
 	mu.Lock()
 	defer mu.Unlock()
 	if len(queue) == 0 {
-		return answer{Choice: "yes", Conf: 0.95}
+		return answer{Choice: "yes", Conf: 0.95}, false
 	}
 	a := queue[0]
 	queue = queue[1:]
-	return a
+	return a, true
 }
 
 // endpoint is the fake System One: it answers the shape gate.go parses.
 func endpoint() string {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		a := next()
+		var req struct {
+			Questions map[string]struct {
+				Criteria map[string]any `json:"criteria"`
+			} `json:"questions"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		a, scripted := nextWithScript()
+		if !scripted && a.Choice == "yes" {
+			for _, q := range req.Questions {
+				if _, ok := q.Criteria["yes"]; ok {
+					continue
+				}
+				if _, ok := q.Criteria["read"]; ok {
+					a.Choice = "read"
+				} else if _, ok := q.Criteria["unread"]; ok {
+					a.Choice = "unread"
+				}
+				break
+			}
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"answers": map[string]any{"gate": map[string]any{
 				"type": "choice", "choice": a.Choice, "confidence": a.Conf,

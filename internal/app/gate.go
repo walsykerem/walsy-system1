@@ -50,6 +50,22 @@ type soConfig struct {
 	key      string
 }
 
+// soBudget bounds every System One call made for one decision frame. The
+// deadline is shared across preflight, route, recheck and ambiguous probes.
+type soBudget struct {
+	deadline time.Time
+}
+
+func newSOBudget() soBudget {
+	deadline := soTimeout
+	if soMode() == soModeEnforcing {
+		// T3: an enforcing request must not echo until the SO answers. The
+		// advisory 150ms cap stays intact for FA9/N15 latency guards.
+		deadline = soEnforcingTimeout
+	}
+	return soBudget{deadline: time.Now().Add(deadline)}
+}
+
 func snapshotSOConfig() soConfig {
 	soConfigMu.RLock()
 	endpoint, client := soEndpoint, soClient
@@ -439,6 +455,16 @@ func envKeyOwnsEndpoint(env, base string) bool {
 // systemPrompt/message must be stripped by the caller before this point.
 // Any failure is a degraded passthrough: zero decision, never a 503.
 func askSO(state string) soDecision {
+	return askSOWithBudget(state, newSOBudget())
+}
+
+func askSOWithBudget(state string, budget soBudget) soDecision {
+	return askSOWith(state, budget, func(state string, q soQuestion) soDecision {
+		return askSOQWithBudget(snapshotSOConfig(), state, q, budget)
+	})
+}
+
+func askSOWith(state string, budget soBudget, ask func(string, soQuestion) soDecision) soDecision {
 	// A caller that did not request a label must not trigger a label probe:
 	// preflight stays audit-only (need_label=false).
 	var e struct {
@@ -447,7 +473,7 @@ func askSO(state string) soDecision {
 	if json.Unmarshal([]byte(state), &e) == nil && e.NeedLabel != nil && !*e.NeedLabel {
 		return soDecision{}
 	}
-	return askSOQ(state, soQuestion{Type: "choice", Criteria: map[string]string{
+	return ask(state, soQuestion{Type: "choice", Criteria: map[string]string{
 		"yes":   "admit to the typed decision layer",
 		"no":    "pass through unchanged",
 		"other": "ambiguous; pass through",
@@ -507,6 +533,13 @@ func guardStatus() string {
 // so the caller can steer with them. The cut is applied by the caller (route's
 // so-low-conf branch, toolsDecide's !admitted branch), never by this parser.
 func askSOQ(state string, q soQuestion) soDecision {
+	return askSOQWithBudget(snapshotSOConfig(), state, q, newSOBudget())
+}
+
+func askSOQWithBudget(cfg soConfig, state string, q soQuestion, budget soBudget) soDecision {
+	if budget.deadline.IsZero() {
+		budget = newSOBudget()
+	}
 	// One guard: an open breaker or empty SO budget refuses before key
 	// resolution or any POST, under a typed local-guard reason so route() blocks
 	// it in enforcing and names the real cause (not an SO outage) in audit.
@@ -531,6 +564,10 @@ func askSOQ(state string, q soQuestion) soDecision {
 		routerAudit("gate", "reason", "so-budget", "status", guardStatus(), "bucket", "token-cap")
 		return soDecision{Reason: "so-budget"}
 	}
+	if time.Until(budget.deadline) <= 0 {
+		routerAudit("gate", "reason", "so-budget", "status", guardStatus())
+		return soDecision{Reason: "so-budget"}
+	}
 	if !questionApplicable(q, state) {
 		routerAudit("gate", "reason", "no-applicable-question", "status", "skipped")
 		return soDecision{Reason: "no-applicable-question"}
@@ -542,19 +579,7 @@ func askSOQ(state string, q soQuestion) soDecision {
 		routerAudit("gate", "reason", "so-guard", "status", guardStatus(), "detail", "parallel-post-reject")
 		return soDecision{Reason: "so-guard"}
 	}
-	start := time.Now()
-	d := askSOQOnce(state, q)
-	// T1/N28/FA10: SO attempts count in a bounded counter of their own; the
-	// tool-call retry budget is spent only after admission by the bridge.
-	n := soAttemptRecord()
-	routerAudit("gate", "reason", "so-attempt", "count", fmt.Sprintf("%d", n))
-	// Typed parser rejections are dropped answers, not SO health failures;
-	// transport errors and timeouts still open the breaker.
-	shapeOK := d.AnswerType == "noul" || d.Choice != "" || d.Reason == "so-degraded" || d.Reason == "invalid-response" || d.Reason == "invalid_probabilities"
-	if !d.LocalGuard && d.Reason != "so-guard-endpoint" {
-		routerRecord("systemone", shapeOK && !d.TimedOut, time.Since(start))
-	}
-	return d
+	return askSOQOnceWithBudget(cfg, state, q, budget)
 }
 
 // soAttempts counts SO POST attempts in this process, separate from the
@@ -681,10 +706,12 @@ func routerBudgetLeft() int {
 // soCandidate is one provider in the decision pool. Every candidate carries
 // its own credential: a key never travels to another provider's base.
 type soCandidate struct {
-	Name  string
-	Base  string
-	Key   string
-	Model string
+	Name     string
+	Base     string
+	Key      string
+	Model    string
+	KeyScope string
+	KeySlot  string
 }
 
 func bakedProviderBase(base string) bool {
@@ -730,12 +757,17 @@ func soPoolWith(cfg soConfig) []soCandidate {
 		return []soCandidate{{Name: "systemone", Base: selected, Key: soAPIKeyFor(selected), Model: soProbeModel}}
 	}
 	out := make([]soCandidate, 0, 4)
+	type target struct{ base, model, key string }
+	seen := make(map[target]bool)
+	back := soCandidate{Name: "systemone", Base: cfg.endpoint, Key: cfg.key, Model: soProbeModel}
+	if back.Key != "" && baseRejectReason(back.Base) == "" {
+		out = append(out, back)
+		seen[target{base: back.Base, model: back.Model, key: back.Key}] = true
+	}
 	steps, serr := loadCombo()
 	providers, _, perr := loadRegistryWithOverrides()
 	if serr == nil && perr == nil {
 		enforcing := soMode() == soModeEnforcing
-		type target struct{ base, model, key string }
-		seen := make(map[target]bool)
 		for _, s := range steps {
 			var p *provider
 			for i := range providers {
@@ -747,15 +779,8 @@ func soPoolWith(cfg soConfig) []soCandidate {
 			if p == nil || p.Base == "" || baseRejectReason(p.Base) != "" {
 				continue
 			}
-			model := s.Model
-			if model == "" {
-				model = providerJEVModelFor(p.Name)
-			}
-			if model == "" {
-				model = soProbeModel
-			}
-			id := target{base: p.Base, model: model}
-			if seen[id] {
+			model := comboModel(ComboStep{Name: s.Provider, Model: s.Model})
+			if routerBreakerOpen(providerBreakerKey(p.Name, model)) {
 				continue
 			}
 			// Enforcing pins the oracle: only baked-equivalent bases may carry a
@@ -767,41 +792,50 @@ func soPoolWith(cfg soConfig) []soCandidate {
 			// not hide a valid later one, and dedupe must not merge two
 			// identities that differ only by key.
 			var keys []string
+			var keySlots []string
+			scope, scopeOK := NormalizeRouterScope(p.Name)
 			if ks, _ := loadKeys(p.Name); len(ks) > 0 {
-				for _, k := range ks {
-					if k != "" {
-						keys = append(keys, k)
+				for i, k := range ks {
+					if k == "" {
+						continue
 					}
+					slot := strconv.Itoa(i)
+					if scopeOK && !routerKeyRefs.Usable(scope, slot, time.Now()) {
+						continue
+					}
+					keys = append(keys, k)
+					keySlots = append(keySlots, slot)
 				}
 			}
 			if len(keys) == 0 && p.KeyEnv != "" && envKeyOwnsEndpoint(p.KeyEnv, p.Base) {
 				if k := os.Getenv(p.KeyEnv); k != "" {
 					keys = append(keys, k)
+					keySlots = append(keySlots, "")
 				}
 			}
 			// J1: a loopback judge needs no key; a remote one without a key
 			// must never enter the pool.
 			if len(keys) == 0 && isLoopbackBase(p.Base) {
 				keys = []string{""}
+				keySlots = append(keySlots, "")
 			}
-			for _, key := range keys {
+			for i, key := range keys {
 				id := target{base: p.Base, model: model, key: key}
 				if seen[id] {
 					continue
 				}
 				seen[id] = true
-				out = append(out, soCandidate{Name: p.Name, Base: p.Base, Key: key, Model: model})
+				slot := ""
+				if i < len(keySlots) {
+					slot = keySlots[i]
+				}
+				candScope := ""
+				if scopeOK {
+					candScope = scope
+				}
+				out = append(out, soCandidate{Name: p.Name, Base: p.Base, Key: key, Model: model, KeyScope: candScope, KeySlot: slot})
 			}
 		}
-	}
-	back := soCandidate{Name: "systemone", Base: cfg.endpoint, Key: cfg.key, Model: soProbeModel}
-	if back.Key != "" && baseRejectReason(back.Base) == "" {
-		for _, c := range out {
-			if c.Base == back.Base && c.Model == back.Model && c.Key == back.Key {
-				return out
-			}
-		}
-		out = append(out, back)
 	}
 	return out
 }
@@ -814,9 +848,20 @@ func askSOQOnce(state string, q soQuestion) soDecision {
 }
 
 func askSOQOnceWith(cfg soConfig, state string, q soQuestion) soDecision {
+	return askSOQOnceWithBudget(cfg, state, q, newSOBudget())
+}
+
+func askSOQOnceWithBudget(cfg soConfig, state string, q soQuestion, budget soBudget) soDecision {
+	if budget.deadline.IsZero() {
+		budget = newSOBudget()
+	}
 	if !questionApplicable(q, state) {
 		routerAudit("gate", "reason", "no-applicable-question", "status", "skipped")
 		return soDecision{Reason: "no-applicable-question"}
+	}
+	if time.Until(budget.deadline) <= 0 {
+		routerAudit("gate", "reason", "so-budget", "status", guardStatus())
+		return soDecision{Reason: "so-budget"}
 	}
 	cands := soPoolWith(cfg)
 	if len(cands) == 0 {
@@ -826,21 +871,25 @@ func askSOQOnceWith(cfg soConfig, state string, q soQuestion) soDecision {
 		}
 		return soDecision{LocalGuard: true}
 	}
-	deadline := soTimeout
-	if soMode() == soModeEnforcing {
-		// T3: an enforcing request must not echo until the SO answers. The
-		// advisory 150ms cap stays intact for FA9/N15 latency guards.
-		deadline = soEnforcingTimeout
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), deadline)
+	ctx, cancel := context.WithDeadline(context.Background(), budget.deadline)
 	defer cancel()
 	start := time.Now()
-	until := start.Add(deadline)
+	until := budget.deadline
 	questions := contextQuestions(state)
 	questions["gate"] = gateQuestion(q)
 	var reason string
 	timedOut := false
+	var lastNoul soDecision
+	sawNoul := false
 	for i, cand := range cands {
+		if cap := soTokenCap(); cap > 0 && soTokensUsed() >= cap {
+			routerAudit("gate", "reason", "so-budget", "status", guardStatus(), "bucket", "token-cap")
+			return soDecision{Reason: "so-budget"}
+		}
+		if time.Until(until) <= 0 {
+			routerAudit("gate", "reason", "so-budget", "status", guardStatus())
+			return soDecision{Reason: "so-budget"}
+		}
 		if ctx.Err() != nil {
 			timedOut = true
 			break
@@ -853,6 +902,11 @@ func askSOQOnceWith(cfg soConfig, state string, q soQuestion) soDecision {
 		d, ok := soAskCandidateWith(cfg, ctx, cand, state, q, questions, slice)
 		if ok {
 			d.Identity = candidateIdentity(cand)
+			if d.AnswerType == "noul" {
+				lastNoul = d
+				sawNoul = true
+				continue
+			}
 			if cand.Name != "systemone" {
 				routerAudit("gate", "provider", cand.Name)
 			}
@@ -864,6 +918,9 @@ func askSOQOnceWith(cfg soConfig, state string, q soQuestion) soDecision {
 		if d.TimedOut {
 			timedOut = true
 		}
+	}
+	if sawNoul {
+		return lastNoul
 	}
 	// A typed rejection from one candidate must not hide a timeout from another:
 	// otherwise SO health and the latency budget read a dead oracle as healthy.
@@ -880,7 +937,7 @@ func soAskCandidate(ctx context.Context, cand soCandidate, state string, q soQue
 	return soAskCandidateWith(snapshotSOConfig(), ctx, cand, state, q, questions, slice)
 }
 
-func soAskCandidateWith(cfg soConfig, ctx context.Context, cand soCandidate, state string, q soQuestion, questions map[string]soQuestion, slice time.Duration) (soDecision, bool) {
+func soAskCandidateWith(cfg soConfig, ctx context.Context, cand soCandidate, state string, q soQuestion, questions map[string]soQuestion, slice time.Duration) (d soDecision, ok bool) {
 	// A remote judge without a key must never be contacted. The default pool
 	// filters it; the explicit override used to bypass that rule.
 	if cand.Key == "" && !isLoopbackBase(cand.Base) {
@@ -925,6 +982,17 @@ func soAskCandidateWith(cfg soConfig, ctx context.Context, cand soCandidate, sta
 		soRecordEndpoint(cand.Base, latency, usable)
 		soTokenRecord(usageTokens(usage))
 		logCall("systemone", outcome, latency, len(body), respB, usage)
+		n := soAttemptRecord()
+		routerAudit("gate", "reason", "so-attempt", "count", fmt.Sprintf("%d", n))
+		healthOK := (ok || d.Reason == "so-degraded" || d.Reason == "invalid_probabilities") && !d.TimedOut
+		if cand.Name != "systemone" && d.Reason == "invalid-response" {
+			healthOK = !d.TimedOut
+		}
+		key := "systemone"
+		if cand.Name != "systemone" {
+			key = providerBreakerKey(cand.Name, cand.Model)
+		}
+		routerRecord(key, healthOK, latency)
 	}()
 
 	client := cfg.client
@@ -959,6 +1027,10 @@ func soAskCandidateWith(cfg soConfig, ctx context.Context, cand soCandidate, sta
 	}
 	if resp.StatusCode != http.StatusOK {
 		outcome = fmt.Sprintf("http_%d", resp.StatusCode)
+		if (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusTooManyRequests) &&
+			cand.Key != "" && cand.KeyScope != "" && cand.KeySlot != "" {
+			routerKeyRefs.Burn(cand.KeyScope, cand.KeySlot, time.Now())
+		}
 		return soDecision{}, false
 	}
 	// F1: audit-only correlation. Only the request id is recorded;
@@ -1020,7 +1092,7 @@ func soAskCandidateWith(cfg soConfig, ctx context.Context, cand soCandidate, sta
 		routerAudit("gate", "reason", reason, "status", "rejected")
 		return soDecision{Reason: reason}, false
 	}
-	d := soDecision{Choice: a.Choice, Conf: a.Confidence, AnswerType: a.Type,
+	d = soDecision{Choice: a.Choice, Conf: a.Confidence, AnswerType: a.Type,
 		Score: a.Score, Probabilities: a.Probabilities,
 		LatencyMS: time.Since(start).Milliseconds(), ResponseID: "none"}
 	if d.AnswerType == "noul" || a.Noul {

@@ -112,35 +112,28 @@ func TestR2ComboSlashProviderUsesConfiguredModel(t *testing.T) {
 	}
 }
 
-func TestR2ReleaseAcceptsProviderEcho(t *testing.T) {
+func TestR2ReleaseEndpointRemoved(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("WALSY_SO_MODE", "advisory")
-	t.Setenv("EVREN_API_KEY", "r2-release-key")
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"model":"clef","provider":"evren","answers":{"release":{"type":"Choice","choice":" Complete ","confidence":0.95}}}`))
+	routerReset()
+	t.Cleanup(routerReset)
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusOK)
 	}))
-	defer upstream.Close()
-	origEndpoint, origClient := soEndpoint, soClient
-	soEndpoint, soClient = upstream.URL, upstream.Client()
-	defer func() { soEndpoint, soClient = origEndpoint, origClient }()
-
-	body := `{"criteria":{"f1_build_equivalence":true,"verify_pass":true,"so_final_complete":true,"m1_approval":true}}`
-	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/release", strings.NewReader(body))
+	defer srv.Close()
+	origE, origC := soEndpoint, soClient
+	soEndpoint, soClient = srv.URL, srv.Client()
+	t.Cleanup(func() { soEndpoint, soClient = origE, origC })
+	h := NewDashboardHandler()
+	req := httptest.NewRequest(http.MethodPost, "/api/release", strings.NewReader(`{"safe":true,"reversible":true,"opt_in":true,"calibrated":true}`))
+	req.Host = "127.0.0.1:8787"
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	NewDashboardHandler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("release status = %d body=%s", rec.Code, rec.Body.String())
-	}
-	var out struct {
-		StableRelease bool `json:"stable_release"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
-		t.Fatalf("release body not JSON: %v %q", err, rec.Body.String())
-	}
-	if !out.StableRelease {
-		t.Fatalf("provider/type variant complete SO reply rejected: %s", rec.Body.String())
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), `"stable_release":true`) || hits != 0 {
+		t.Fatalf("POST /api/release status=%d body=%s hits=%d, want 404, no stable_release, 0 hits", rec.Code, rec.Body.String(), hits)
 	}
 }
 

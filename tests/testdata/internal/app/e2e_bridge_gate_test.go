@@ -1379,7 +1379,7 @@ func TestJSONRPCHandlerSetsNosniff(t *testing.T) {
 	t.Cleanup(func() { soEndpoint = orig })
 
 	h := mcpHTTPHandler()
-	req := httptest.NewRequest(http.MethodPost, "/mcp",
+	req := authTestRequest(http.MethodPost, "/mcp",
 		strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -1460,14 +1460,14 @@ func TestBrgPostCheckRecordsOutcomeOnce(t *testing.T) {
 	defer func() { routerOutcomes = old }()
 
 	d := &decisionBridge{}
-	d.rememberPending(rpcIDKey(json.RawMessage(`7`)), RouterDecision{Status: RouterSelected, Selected: "tool.a"}, stateEnvelope{})
+	d.rememberPending(routerPendingKey("stdio", "client-request", rpcIDKey(json.RawMessage(`7`))), RouterDecision{Status: RouterSelected, Selected: "tool.a"}, stateEnvelope{})
 	resp := []byte(`{"jsonrpc":"2.0","id":7,"result":{"isError":true,"content":[{"type":"text","text":"boom"}]}}`)
-	d.routerPostCheck(resp, 0)
+	d.routerPostCheck("stdio", resp, 0)
 	if routerOutcomes.Len() != 1 {
 		t.Fatalf("outcomes = %d, want 1", routerOutcomes.Len())
 	}
 	// The pending entry is consumed: a duplicate response cannot double-count.
-	d.routerPostCheck(resp, 0)
+	d.routerPostCheck("stdio", resp, 0)
 	if routerOutcomes.Len() != 1 {
 		t.Fatalf("outcomes = %d after duplicate, want 1", routerOutcomes.Len())
 	}

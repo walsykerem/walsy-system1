@@ -70,6 +70,35 @@ func boundTransportBody(w http.ResponseWriter, r *http.Request, limit int64) io.
 	return http.MaxBytesReader(w, r.Body, limit)
 }
 
+type httpDeadlineWriter struct {
+	http.ResponseWriter
+	armed bool
+}
+
+func (w *httpDeadlineWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *httpDeadlineWriter) arm() {
+	if w.armed {
+		return
+	}
+	w.armed = true
+	_ = http.NewResponseController(w.ResponseWriter).SetWriteDeadline(time.Now().Add(httpWriteTimeout))
+}
+
+func (w *httpDeadlineWriter) WriteHeader(status int) {
+	w.arm()
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *httpDeadlineWriter) Write(p []byte) (int, error) {
+	w.arm()
+	n, err := w.ResponseWriter.Write(p)
+	if err != nil {
+		routerAudit("http", "reason", "write-failed", "err", err.Error())
+	}
+	return n, err
+}
+
 // newTransportServer builds every loopback HTTP server with one timeout set.
 func newTransportServer(addr string, handler http.Handler, writeTimeout time.Duration) *http.Server {
 	return &http.Server{

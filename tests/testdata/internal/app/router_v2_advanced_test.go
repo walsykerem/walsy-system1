@@ -168,3 +168,27 @@ func TestRouteV2FallsBackWhenAskEmpty(t *testing.T) {
 		t.Fatalf("route = %+v ok=%v", r, ok)
 	}
 }
+
+func TestAboveLowN9V2NoAnswerAndTimeoutTerminal(t *testing.T) {
+	set := NewCandidateSet("snap", []Candidate{
+		{ID: "tool.one", Kind: CandidateTool, Name: "one", Available: true, Verified: true, Risk: "low"},
+	})
+	e := stateEnvelope{State: "choose the best tool for this multi-step deployment task with many words so it stays complex", Method: "tools/call", Safe: true, Reversible: true}
+	policy := DefaultRouterPolicy()
+	calls := 0
+	dec := routeV2Select(e.State, e, set, policy, func(string, soQuestion) soDecision {
+		calls++
+		return soDecision{TimedOut: true}
+	})
+	if dec.Status != RouterNoDecision || dec.Reason != "so-timeout" || dec.Selected != "" || len(dec.Candidates) == 0 || calls != 1 {
+		t.Fatalf("timeout decision = %+v calls=%d, want terminal no_decision so-timeout", dec, calls)
+	}
+	calls = 0
+	dec = routeV2Select(e.State, e, set, policy, func(string, soQuestion) soDecision {
+		calls++
+		return soDecision{AnswerType: "noul"}
+	})
+	if dec.Status != RouterNeedsConfirmation || dec.Reason != "so-noul" || dec.Selected != "" || calls != 1 {
+		t.Fatalf("noul decision = %+v calls=%d, want terminal needs_confirmation so-noul", dec, calls)
+	}
+}

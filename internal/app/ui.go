@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"html/template"
@@ -953,15 +954,19 @@ func uiComboSheet(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func uiComboRun(w http.ResponseWriter) {
-	steps, out, err := runComboSteps()
+func uiComboRun(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), comboDashboardDeadline)
+	defer cancel()
+	steps, out, err := runComboSteps(ctx)
 	if err != nil {
 		renderPage(w, uiPage{Title: "Combo Run", Msg: "STATE UNAVAILABLE", ComboResultMode: true})
 		return
 	}
 	rounds := strconv.Itoa(out.Rounds)
 	winner := out.Winner
-	if winner == "" && len(steps) == 0 {
+	if out.Canceled {
+		winner = "CANCELED"
+	} else if winner == "" && len(steps) == 0 {
 		winner = "NO COMBO STEPS TO RUN"
 	} else if winner == "" {
 		winner = "NO WINNER AFTER " + rounds + " ROUNDS"

@@ -299,10 +299,11 @@ func checkTIHTTPTransport(t *testing.T) {
 	p := tiStart(t, bin, env, "-transport", "http", "-listen", "127.0.0.1:0")
 	addr := tiListenAddr(t, p)
 	frame := "{\"jsonrpc\":\"2.0\",\"id\":88,\"method\":\"ping\"}"
-	req, err := http.NewRequest(http.MethodPost, "http://"+addr+"/", strings.NewReader(frame))
+	req, err := authHTTPNewRequest(http.MethodPost, "http://"+addr+"/", strings.NewReader(frame))
 	if err != nil {
 		t.Fatal(err)
 	}
+	req.Header.Set("Authorization", "Bearer "+os.Getenv("MCP_PROXY_HTTP_TOKEN"))
 	req.Header.Set("MCP-Protocol-Version", "2025-06-18")
 	req.Header.Set("Mcp-Method", "ping")
 	client := &http.Client{Timeout: 3 * time.Second}
@@ -341,7 +342,7 @@ func checkTIDashboardClaimSingleOwner(t *testing.T) {
 	claim := tiReadClaim(t, claimPath)
 	tiCheck(t, claim.PID == first.cmd.Process.Pid, fmt.Sprintf("claim pid = %d, want %d", claim.PID, first.cmd.Process.Pid))
 	tiCheck(t, urls[0] == "http://"+claim.Addr+"/", fmt.Sprintf("opened URL = %q, claim addr = %q", urls[0], claim.Addr))
-	resp, err := http.Get(urls[0])
+	resp, err := authHTTPGet(urls[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,7 +390,7 @@ func checkTIMCPOwnerAndLogClearAPI(t *testing.T) {
 		addr := tiListenAddr(t, p)
 		deadline := time.Now().Add(3 * time.Second)
 		for time.Now().Before(deadline) {
-			resp, err := http.Get("http://" + addr + "/api/logs")
+			resp, err := authHTTPGet("http://" + addr + "/api/logs")
 			if err == nil {
 				body, readErr := io.ReadAll(resp.Body)
 				_ = resp.Body.Close()

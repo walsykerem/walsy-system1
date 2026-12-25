@@ -570,7 +570,7 @@ func TestPromptLegacyMigration(t *testing.T) {
 	srv, _ := dashboardTestServer(t)
 	fetch := func() []Prompt {
 		t.Helper()
-		resp, err := http.Get(srv.URL + "/api/prompts")
+		resp, err := authHTTPGet(srv.URL + "/api/prompts")
 		if err != nil {
 			t.Fatal(err)
 		}

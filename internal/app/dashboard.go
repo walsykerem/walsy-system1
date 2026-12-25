@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"embed"
 	"encoding/json"
@@ -468,15 +467,12 @@ func keyTestResult(status int) string {
 // unlockedPost lists POST routes the router leaves unlocked. The probe/run
 // routes never write state; /ui/providers/keys takes stateMu itself for its
 // add/remove/clear actions so a 2s key TEST cannot stall every other save.
-// /api/release writes no state either and makes an outbound SO call, so the
-// write lock must not be held across it.
 var unlockedPost = map[string]bool{
 	"/api/keytest":              true,
 	"/api/combo/run":            true,
 	"/ui/combo/run":             true,
 	"/ui/build":                 true,
 	"/ui/providers/keys":        true,
-	"/api/release":              true,
 	"/api/router/v2/route-test": true,
 }
 
@@ -778,7 +774,9 @@ func handleComboRun(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, errMsg)
 		return
 	}
-	writeJSON(w, http.StatusOK, RunCombo(toComboStepsWithKeys(view, steps, keys), 0))
+	ctx, cancel := context.WithTimeout(r.Context(), comboDashboardDeadline)
+	defer cancel()
+	writeJSON(w, http.StatusOK, RunComboContext(ctx, toComboStepsWithKeys(view, steps, keys), 0))
 }
 
 // comboRunSnapshot validates steps and captures bases plus stored keys under
@@ -873,7 +871,7 @@ func toComboStepsWithKeys(view providersResponse, steps []stateStep, keys map[st
 	return runSteps
 }
 
-func runComboSteps() ([]stateStep, ComboOutcome, error) {
+func runComboSteps(ctx context.Context) ([]stateStep, ComboOutcome, error) {
 	stateMu.Lock()
 	view, err := providerView()
 	if err != nil {
@@ -894,119 +892,7 @@ func runComboSteps() ([]stateStep, ComboOutcome, error) {
 	if err != nil {
 		return nil, ComboOutcome{}, err
 	}
-	return steps, RunCombo(toComboStepsWithKeys(view, steps, keys), 0), nil
-}
-
-// soReleaseComplete asks the same SO endpoint the decision hub uses for a
-// typed "complete" verdict. A client-supplied verdict is never trusted.
-func soReleaseComplete() bool {
-	// Snapshot endpoint/key under the read lock, then release it: the SO call
-	// is bounded by seconds and must not stall config rotation.
-	soConfigMu.RLock()
-	endpoint, client := soEndpoint, soClient
-	soConfigMu.RUnlock()
-	key := soAPIKeyFor(endpoint)
-	if endpoint == "" || baseRejectReason(endpoint) != "" ||
-		(soMode() == soModeEnforcing && !sameSOEndpoint(endpoint, soEndpointDefaultBase) && !isLoopbackBase(endpoint)) {
-		return false
-	}
-	loopback := isLoopbackBase(endpoint)
-	if !loopback && key == "" {
-		return false
-	}
-	if client == nil {
-		client = &http.Client{}
-	}
-	// Refuse redirects: a 30x would replay x-api-key to whatever host it names.
-	probe := *client
-	probe.CheckRedirect = transportRefuseRedirect
-	releaseQ := soQuestion{Type: "choice", Criteria: map[string]string{
-		"complete":   "every attestation verified",
-		"incomplete": "one or more attestations missing",
-	}}
-	body, err := json.Marshal(map[string]any{
-		"model": "clef",
-		"state": "stable release gate: verify all four attestations",
-		"questions": map[string]soQuestion{
-			"release": releaseQ,
-		},
-	})
-	if err != nil {
-		return false
-	}
-	deadline := soTimeout
-	if soMode() == soModeEnforcing {
-		// An enforcing release gate must not call a slow-but-healthy SO
-		// incomplete at the advisory 150ms cap.
-		deadline = soEnforcingTimeout
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), deadline)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return false
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if !loopback && key != "" {
-		req.Header.Set("x-api-key", key)
-	}
-	resp, err := probe.Do(req)
-	if err != nil {
-		return false
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return false
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
-	if err != nil || len(raw) > 1<<20 {
-		return false
-	}
-	if _, err := StrictSOObject(raw, map[string]bool{
-		"model": true, "routed_model": true, "provider": true, "answers": true, "usage": true,
-		"session_id": true, "prompt_cache_key": true, "id": true,
-	}); err != nil {
-		return false
-	}
-	var out struct {
-		Model          string              `json:"model"`
-		RoutedModel    string              `json:"routed_model"`
-		Provider       string              `json:"provider"`
-		Answers        map[string]soAnswer `json:"answers"`
-		Usage          json.RawMessage     `json:"usage"`
-		SessionID      string              `json:"session_id"`
-		PromptCacheKey string              `json:"prompt_cache_key"`
-		ID             string              `json:"id"`
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&out); err != nil {
-		return false
-	}
-	a, ok := out.Answers["release"]
-	if !ok || a.Noul || strings.EqualFold(strings.TrimSpace(a.Type), "noul") {
-		return false
-	}
-	valid, _, ok := validSOAnswer(a, releaseQ)
-	if !ok || lowMarginProb(valid.Probabilities) || valid.Choice != "complete" || valid.Confidence < 0.8 {
-		return false
-	}
-	models := []string{out.Model, out.RoutedModel}
-	seen := false
-	for _, got := range models {
-		if got == "" {
-			continue
-		}
-		seen = true
-		last := got
-		if i := strings.LastIndex(got, "/"); i >= 0 {
-			last = got[i+1:]
-		}
-		if last != "clef" {
-			return false
-		}
-	}
-	return seen
+	return steps, RunComboContext(ctx, toComboStepsWithKeys(view, steps, keys), 0), nil
 }
 
 // feedbackMutationReject is the single guard for every feedback mutation path.
@@ -1304,25 +1190,6 @@ func NewDashboardHandler() http.Handler {
 				return
 			}
 			writeAPIError(w, "method not allowed")
-		case "/api/release":
-			if r.Method != http.MethodPost || !sameOrigin(r) {
-				writeAPIError(w, "method or origin not allowed")
-				return
-			}
-			var rel struct {
-				Criteria map[string]bool `json:"criteria"`
-			}
-			if !decodeRequest(w, r, &rel) {
-				writeAPIError(w, "invalid request")
-				return
-			}
-			for _, name := range []string{"f1_build_equivalence", "verify_pass", "so_final_complete", "m1_approval"} {
-				if !rel.Criteria[name] {
-					writeJSON(w, http.StatusOK, map[string]any{"stable_release": false})
-					return
-				}
-			}
-			writeJSON(w, http.StatusOK, map[string]any{"stable_release": soReleaseComplete()})
 		case "/api/providers":
 			if r.Method == http.MethodPost {
 				if !sameOrigin(r) {
@@ -1494,7 +1361,7 @@ func NewDashboardHandler() http.Handler {
 				writeAPIError(w, "cross-origin request rejected")
 				return
 			}
-			uiComboRun(w)
+			uiComboRun(w, r)
 		case "/ui/build-target":
 			if r.Method != http.MethodPost || !sameOrigin(r) {
 				writeAPIError(w, "method or origin not allowed")
@@ -1574,6 +1441,13 @@ func handleRouterRouteTest(w http.ResponseWriter, r *http.Request) {
 		}
 		policy = *req.Policy
 	}
+	if req.CallSO && soMode() == soModeEnforcing {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":   "route-test live SO disabled in enforcing mode",
+			"so_mode": soMode(),
+		})
+		return
+	}
 	set := NewCandidateSet("route-test", req.Candidates)
 	if len(set.Items) == 0 {
 		writeAPIError(w, "no candidates")
@@ -1583,8 +1457,24 @@ func handleRouterRouteTest(w http.ResponseWriter, r *http.Request) {
 		dec RouterDecision
 		err error
 	)
+	decisionSource := "replay"
 	if req.CallSO {
-		dec, err = TwoStageSelect(set, policy, routerSOScore(req.State, "", askSOQ))
+		stateRequest, _ := json.Marshal(map[string]string{"state": req.State})
+		state, serr := buildSOStateDetailed(string(stateRequest))
+		if serr != nil || state == "" {
+			writeAPIError(w, "state unavailable")
+			return
+		}
+		decisionSource = "live_so"
+		run := routerSOScore(state, "", askSOQ)
+		dec, err = TwoStageSelect(set, policy, run.score)
+		if run.terminal != nil {
+			dec = *run.terminal
+			dec.SnapshotHash = set.SnapshotHash
+			dec.ManifestHash = set.ManifestHash
+			dec.PolicyHash = policy.Hash()
+			dec.Candidates = set.IDs()
+		}
 	} else {
 		dec, err = ReplayRouterDecision(set, policy, req.Scores)
 	}
@@ -1592,7 +1482,23 @@ func handleRouterRouteTest(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, "route test failed")
 		return
 	}
-	writeJSON(w, http.StatusOK, dec)
+	policySource := "default"
+	if req.Policy != nil {
+		policySource = "request"
+	}
+	writeJSON(w, http.StatusOK, routerRouteTestResponse{
+		RouterDecision: dec,
+		SOMode:         soMode(),
+		PolicySource:   policySource,
+		DecisionSource: decisionSource,
+	})
+}
+
+type routerRouteTestResponse struct {
+	RouterDecision
+	SOMode         string `json:"so_mode"`
+	PolicySource   string `json:"policy_source"`
+	DecisionSource string `json:"decision_source"`
 }
 
 // guardrailSecretHitValue scans every string in a decoded JSON value. A string

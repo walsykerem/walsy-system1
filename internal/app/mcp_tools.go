@@ -506,7 +506,7 @@ func toolsDecideWithBridge(item, state, phase string, strict bool, bridge *decis
 		return toolsError("model timeout")
 	}
 	if lowMargin(d) {
-		return toolsError("invalid_probabilities")
+		return toolsError("low_margin")
 	}
 	if d.AnswerType == "noul" || d.Choice == "" {
 		if d.Reason == "no-applicable-question" {

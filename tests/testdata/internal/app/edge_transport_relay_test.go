@@ -59,7 +59,7 @@ func TestEdgeHTTPPromotionMissingNotification202(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := mcpHTTPHandlerUpstream("")
-	req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
+	req := authTestRequest(http.MethodPost, "/", bytes.NewReader(body))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 
@@ -96,7 +96,7 @@ func TestEdgeHTTPPromotionMissingUppercaseMethod(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := mcpHTTPHandlerUpstream("")
-	req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
+	req := authTestRequest(http.MethodPost, "/", bytes.NewReader(body))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 
@@ -116,7 +116,7 @@ func TestEdgeHTTPDeniedGateConsumesNoSessionPin(t *testing.T) {
 	h := mcpHTTPHandlerUpstream("")
 	denied := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file"}}`)
 	for i := 0; i < maxSessionPins+8; i++ {
-		req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(denied))
+		req := authTestRequest(http.MethodPost, "/", bytes.NewReader(denied))
 		req.Header.Set(mcpSessionHeader, "denied-"+strconv.Itoa(i))
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -134,7 +134,7 @@ func TestEdgeHTTPDeniedGateConsumesNoSessionPin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(legit))
+	req := authTestRequest(http.MethodPost, "/", bytes.NewReader(legit))
 	req.Header.Set(mcpSessionHeader, "legit-after-denied")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -160,7 +160,7 @@ func TestEdgeHTTPNotification202KeepsUpstreamSessionHeader(t *testing.T) {
 
 	h := mcpHTTPHandlerUpstream(up.URL)
 	note := []byte(`{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}`)
-	req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(note))
+	req := authTestRequest(http.MethodPost, "/", bytes.NewReader(note))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusAccepted || rec.Body.Len() != 0 {

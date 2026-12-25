@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"walsy-system1/internal/app"
 	"walsy-system1/scripts/verifykit"
 )
 
@@ -405,6 +406,72 @@ func TestConfigValueFromRejectsUnsafeFile(t *testing.T) {
 	}
 	if got := configValueFrom(big, "evren_api_key"); got != "" {
 		t.Fatalf("configValueFrom(oversize) = %q, want empty", got)
+	}
+}
+
+func TestConfigValueFromMatchesStateReader(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.txt")
+	body := strings.Join([]string{
+		"# comment",
+		" so_mode = enforcing ",
+		"dup=first",
+		"dup= second ",
+		"value=a=b=c",
+		"blank=   ",
+		strings.Repeat("k", 65) + "=dropped",
+		"noequals",
+	}, "\r\n")
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"so_mode", "dup", "value", "blank", "missing"} {
+		got := configValueFrom(path, key)
+		want := app.ReadSOConfigValue(path, key)
+		if got != want {
+			t.Fatalf("configValueFrom(%s) = %q, app.ReadSOConfigValue = %q", key, got, want)
+		}
+	}
+	if got := configValueFrom(path, "so_mode"); got != "enforcing" {
+		t.Fatalf("configValueFrom(so_mode) = %q, want enforcing", got)
+	}
+	if got := configValueFrom(path, "dup"); got != "second" {
+		t.Fatalf("configValueFrom(dup) = %q, want second", got)
+	}
+}
+
+func TestVerifyDoesNotGateOnRecordedEvidence(t *testing.T) {
+	root, err := findRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(root, "scripts", "verify.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "evidence-refresh.sh") {
+		t.Fatal("verify.sh still gates on recorded evidence pins")
+	}
+	evRoot := t.TempDir()
+	writeEvidence(t, evRoot)
+	inputs, err := appInputDigest(evRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(evRoot, filepath.FromSlash(evidenceFiles[1]))
+	write := func(count string) {
+		t.Helper()
+		body := k12Body("app test functions: " + count + "\ninputs sha256: " + inputs + "\nartifact digest: " + fixtureDigest)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("0")
+	if err := checkEvidence(evRoot); err != nil {
+		t.Fatalf("transcript without evidence pins rejected: %v", err)
+	}
+	write("1")
+	if err := checkEvidence(evRoot); err == nil || !strings.Contains(err.Error(), "evidence stale") {
+		t.Fatalf("checkEvidence(stale K12) = %v, want evidence stale", err)
 	}
 }
 

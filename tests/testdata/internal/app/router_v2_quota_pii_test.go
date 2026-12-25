@@ -1,8 +1,11 @@
 package app
 
 import (
+	"context"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -139,5 +142,123 @@ func TestRouterPIIReceiptRedaction(t *testing.T) {
 	}
 	if !strings.Contains(body, "[pii:email]") {
 		t.Fatalf("receipt missing redaction marker: %s", body)
+	}
+}
+
+func TestRouterKeyRefUsableExpiresAfterCooldown(t *testing.T) {
+	pool := NewRouterKeyRefPool()
+	now := time.Unix(1000, 0)
+	pool.Burn("provider_a", "0", now)
+	if pool.Usable("provider_a", "0", now.Add(4*time.Minute)) {
+		t.Fatal("burned slot usable before cooldown")
+	}
+	if !pool.Usable("provider_a", "0", now.Add(5*time.Minute)) {
+		t.Fatal("burned slot still unusable after cooldown")
+	}
+}
+
+func productionKeyPoolFixture(t *testing.T) (soConfig, string, string) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("WALSY_SO_MODE", "advisory")
+	t.Setenv("LOCALSO_KEY", "")
+	t.Setenv("EVREN_API_KEY", "")
+	routerReset()
+	t.Cleanup(routerReset)
+	origRefs := routerKeyRefs
+	routerKeyRefs = NewRouterKeyRefPool()
+	t.Cleanup(func() { routerKeyRefs = origRefs })
+	origE, origC := soEndpoint, soClient
+	soEndpoint, soClient = soEndpointDefaultBase, nil
+	t.Cleanup(func() { soEndpoint, soClient = origE, origC })
+
+	const base = "https://so-test.example/v1/systemone"
+	dir := filepath.Join(home, ".walsy-system1")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeProviders(t, dir, "provider_a,"+base+",LOCALSO_KEY\n", 0600)
+	if err := os.WriteFile(filepath.Join(dir, "combo.txt"), []byte("provider_a\tmodel-so\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	saveKey("provider_a", "key-one")
+	kp, err := keyFilePath("provider_a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(kp, []byte("key-one\nkey-two\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return snapshotSOConfig(), base, kp
+}
+
+func keyBurnStub(t *testing.T, status int) (*httptest.Server, soCandidate) {
+	t.Helper()
+	cfg, _, _ := productionKeyPoolFixture(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+	}))
+	t.Cleanup(srv.Close)
+	cand := soCandidate{Name: "provider_a", Base: srv.URL, Key: "key-one", Model: "m", KeyScope: "provider_a", KeySlot: "0"}
+	cfg.client = srv.Client()
+	d, ok := soAskCandidateWith(cfg, context.Background(), cand, "state", soQuestion{Type: "noul"}, map[string]soQuestion{"gate": {Type: "noul"}}, time.Second)
+	if status == http.StatusUnauthorized || status == http.StatusTooManyRequests {
+		if ok {
+			t.Fatalf("status %d returned ok=true", status)
+		}
+		if routerKeyRefs.Usable("provider_a", "0", time.Now()) {
+			t.Fatalf("slot 0 usable after %d", status)
+		}
+	} else {
+		if ok {
+			t.Fatalf("status %d returned ok=true", status)
+		}
+		if !routerKeyRefs.Usable("provider_a", "0", time.Now()) {
+			t.Fatalf("slot 0 burned on %d", status)
+		}
+	}
+	_ = d
+	return srv, cand
+}
+
+func TestRouterKeyRefProductionPoolBurns401(t *testing.T) {
+	keyBurnStub(t, http.StatusUnauthorized)
+	pool := soPoolWith(snapshotSOConfig())
+	seenTwo := false
+	for _, c := range pool {
+		if c.Key == "key-one" {
+			t.Fatal("burned key-one still in pool")
+		}
+		if c.Key == "key-two" {
+			seenTwo = true
+		}
+	}
+	if !seenTwo {
+		t.Fatalf("pool missing key-two: %+v", pool)
+	}
+}
+
+func TestRouterKeyRefProductionPoolBurns429(t *testing.T) {
+	keyBurnStub(t, http.StatusTooManyRequests)
+	pool := soPoolWith(snapshotSOConfig())
+	for _, c := range pool {
+		if c.Key == "key-one" {
+			t.Fatal("burned key-one still in pool after 429")
+		}
+	}
+}
+
+func TestRouterKeyRefNonAuthFailureDoesNotBurn(t *testing.T) {
+	keyBurnStub(t, http.StatusUnprocessableEntity)
+}
+
+func TestRouterKeyRefProductionBurnScopeIsolation(t *testing.T) {
+	origRefs := routerKeyRefs
+	routerKeyRefs = NewRouterKeyRefPool()
+	t.Cleanup(func() { routerKeyRefs = origRefs })
+	routerKeyRefs.Burn("provider_a", "0", time.Now())
+	if !routerKeyRefs.Usable("provider_b", "0", time.Now()) {
+		t.Fatal("burn in provider_a affected provider_b")
 	}
 }

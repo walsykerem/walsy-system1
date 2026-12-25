@@ -73,7 +73,7 @@ func TestDashboardAutoOpensOnceForLiveOwner(t *testing.T) {
 	if urls[0] != wantURL {
 		t.Fatalf("opened URL = %q, want %q", urls[0], wantURL)
 	}
-	resp, err := http.Get(wantURL)
+	resp, err := authHTTPGet(wantURL)
 	if err != nil {
 		t.Fatalf("GET %q: %v", wantURL, err)
 	}

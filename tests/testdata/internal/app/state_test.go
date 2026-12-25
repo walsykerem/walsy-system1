@@ -330,7 +330,7 @@ func TestDemoModelsNeverPersisted(t *testing.T) {
 
 func getJSONTest(t *testing.T, url string, v any) int {
 	t.Helper()
-	resp, err := http.Get(url)
+	resp, err := authHTTPGet(url)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -390,6 +390,49 @@ func writeSOConfigForTest(t *testing.T, body string, mode os.FileMode) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestSOConfigReaderParity(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	path := writeSOConfigForTest(t, strings.Join([]string{
+		"# comment",
+		" so_mode = enforcing ",
+		"dup=first",
+		"dup= second ",
+		"value=a=b=c",
+		"blank=   ",
+		strings.Repeat("k", 65) + "=dropped",
+		"noequals",
+	}, "\r\n"), 0600)
+	want := map[string]string{"so_mode": "enforcing", "dup": "second", "value": "a=b=c", "blank": ""}
+	strict, err := readSOConfigStrict()
+	if err != nil {
+		t.Fatalf("readSOConfigStrict: %v", err)
+	}
+	loose := readSOConfig()
+	if len(strict) != len(want) || len(loose) != len(want) {
+		t.Fatalf("config sizes strict=%d loose=%d, want %d", len(strict), len(loose), len(want))
+	}
+	for key, value := range want {
+		if strict[key] != value || loose[key] != value {
+			t.Fatalf("%s strict=%q loose=%q, want %q", key, strict[key], loose[key], value)
+		}
+		if got := ReadSOConfigValue(path, key); got != value {
+			t.Fatalf("ReadSOConfigValue(%s) = %q, want %q", key, got, value)
+		}
+	}
+	if got := ReadSOConfigValue(path, "missing"); got != "" {
+		t.Fatalf("ReadSOConfigValue(missing) = %q, want empty", got)
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if got := ReadSOConfigValue(path, "so_mode"); got != "" {
+		t.Fatalf("ReadSOConfigValue on permissive file = %q, want empty", got)
+	}
+	if _, err := readSOConfigStrict(); err == nil {
+		t.Fatal("readSOConfigStrict accepted permissive file")
+	}
 }
 
 // validKey is the field shape check used by the sheet handler; "" is the

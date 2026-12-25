@@ -144,6 +144,12 @@ const (
 
 var errReceiptTooLarge = errors.New("receipt exceeds the encoded-size budget")
 
+var (
+	errReceiptLedgerKey      = errors.New("receipt ledger key invalid")
+	errReceiptSignatureBad   = errors.New("receipt signature invalid")
+	errReceiptLedgerKeyExist = errors.New("receipt ledger key missing")
+)
+
 // syncReceiptDir makes newly created ledger directory entries survive a crash.
 // It is a var only so the focused test can count calls without a new dependency.
 var syncReceiptDir = func(dir string) error {
@@ -323,8 +329,94 @@ func chainWasPopulated() (bool, error) {
 	return false, nil
 }
 
-// loadReceiptChain rebuilds in-memory chain state from the persisted tail.
-// It fails closed (nil) on an unreadable, tampered or truncated chain.
+func receiptLedgerKeyPath() (string, error) {
+	home, err := userHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, routerDir, "receipt.chain.key"), nil
+}
+
+func readReceiptLedgerKey(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|noFollowFlag|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		return nil, errReceiptLedgerKey
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, 33))
+	if err != nil || len(raw) != 32 {
+		return nil, errReceiptLedgerKey
+	}
+	return raw, nil
+}
+
+func createReceiptLedgerKey(path string) ([]byte, error) {
+	var key [32]byte
+	if _, err := rand.Read(key[:]); err != nil {
+		return nil, err
+	}
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, ".receipt-key-*")
+	if err != nil {
+		return nil, err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if err := f.Chmod(0600); err != nil {
+		f.Close()
+		return nil, err
+	}
+	if _, err := f.Write(key[:]); err != nil {
+		f.Close()
+		return nil, err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return nil, err
+	}
+	if err := f.Close(); err != nil {
+		return nil, err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return nil, err
+	}
+	if err := syncReceiptDir(dir); err != nil {
+		return nil, err
+	}
+	return append([]byte(nil), key[:]...), nil
+}
+
+// loadOrCreateReceiptLedgerKey returns the persisted HMAC key. A populated
+// ledger without its key fails closed; only a truly fresh store mints one.
+func loadOrCreateReceiptLedgerKey(populated bool, storePath string) ([]byte, error) {
+	path, err := receiptLedgerKeyPath()
+	if err != nil {
+		return nil, err
+	}
+	key, err := readReceiptLedgerKey(path)
+	if err == nil {
+		return key, nil
+	}
+	if !os.IsNotExist(err) {
+		return nil, err
+	}
+	if populated {
+		return nil, errReceiptLedgerKeyExist
+	}
+	if st, serr := os.Lstat(storePath); serr == nil {
+		if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() || st.Size() != 0 {
+			return nil, errReceiptUnsafeFile
+		}
+	} else if !os.IsNotExist(serr) {
+		return nil, serr
+	}
+	return createReceiptLedgerKey(path)
+}
+
 // pinArg keeps the optional oracle pin call sites source-compatible.
 func pinArg(pins [][]byte) []byte {
 	if len(pins) > 0 {
@@ -333,10 +425,11 @@ func pinArg(pins [][]byte) []byte {
 	return nil
 }
 
+// loadReceiptChain rebuilds in-memory chain state from the persisted tail.
+// It fails closed (nil) on an unreadable, tampered or truncated chain.
 func loadReceiptChain(pins ...[]byte) *receiptChain {
 	var out *receiptChain
-	pin := pinArg(pins)
-	if err := withReceiptLock(func() error { out = loadReceiptChainLocked(pin); return nil }); err != nil {
+	if err := withReceiptLock(func() error { out = loadReceiptChainLocked(); return nil }); err != nil {
 		return nil
 	}
 	return out
@@ -359,11 +452,8 @@ func (s receiptStoreState) verified() *receiptChain {
 	return verifyReceiptChain(s.raw, s.populated, s.pin)
 }
 
-// loadReceiptChainLocked rebuilds state while the caller holds the flock. A
-// non-nil pin verifies each signed record's HMAC; the key is RAM-only, so a
-// later process without it can only check the unkeyed chain.
-func loadReceiptChainLocked(pins ...[]byte) *receiptChain {
-	pin := pinArg(pins)
+// loadReceiptChainLocked rebuilds state while the caller holds the flock.
+func loadReceiptChainLocked() *receiptChain {
 	path, err := receiptStorePath()
 	if err != nil {
 		return &receiptChain{}
@@ -372,19 +462,23 @@ func loadReceiptChainLocked(pins ...[]byte) *receiptChain {
 	if err != nil {
 		return nil
 	}
+	pin, err := loadOrCreateReceiptLedgerKey(populated, path)
+	if err != nil {
+		return nil
+	}
 	raw, err := readReceiptStore(path)
 	if err != nil {
 		if errors.Is(err, errReceiptStoreTooLarge) {
-			return migrateOversizedReceiptStore(path, populated)
+			return migrateOversizedReceiptStore(path, populated, pin)
 		}
 		if os.IsNotExist(err) && !populated {
-			return &receiptChain{}
+			return &receiptChain{pin: pin}
 		}
 		return nil
 	}
 	state := receiptStoreState{path: path, populated: populated, raw: raw, pin: pin}
 	if !state.exists() && state.populated {
-		if recovered := recoverRotatedReceiptStore(path); recovered != nil {
+		if recovered := recoverRotatedReceiptStore(path, pin); recovered != nil {
 			return recovered
 		}
 		return nil
@@ -413,7 +507,7 @@ func loadReceiptChainLocked(pins ...[]byte) *receiptChain {
 			// verified archive plus the durable marker can still rebuild the
 			// segment; without both, recovery returns nil and the bytes stay.
 			if bytes.HasPrefix([]byte(`{"base_seq":`), raw) {
-				if recovered := recoverRotatedReceiptStore(path); recovered != nil {
+				if recovered := recoverRotatedReceiptStore(path, pin); recovered != nil {
 					return recovered
 				}
 			}
@@ -446,6 +540,9 @@ func loadReceiptChainLocked(pins ...[]byte) *receiptChain {
 		state.raw = raw
 	}
 	verified := state.verified()
+	if verified != nil && len(verified.pin) == 0 {
+		verified.pin = pin
+	}
 	trimmed := bytes.TrimSpace(state.raw)
 	if verified != nil && bytes.HasPrefix(trimmed, []byte(`{"base_seq":`)) {
 		first := trimmed
@@ -453,12 +550,12 @@ func loadReceiptChainLocked(pins ...[]byte) *receiptChain {
 			first = first[:end]
 		}
 		var seg receiptSegment
-		if json.Unmarshal(first, &seg) != nil || !receiptArchiveProves(filepath.Dir(path), seg) {
+		if json.Unmarshal(first, &seg) != nil || !receiptArchiveProves(filepath.Dir(path), seg, pin) {
 			return nil
 		}
 	}
 	if verified == nil && isReceiptHeaderOnly(state.raw) {
-		if recovered := recoverRotatedReceiptStore(path); recovered != nil {
+		if recovered := recoverRotatedReceiptStore(path, pin); recovered != nil {
 			return recovered
 		}
 	}
@@ -628,13 +725,11 @@ func (v *receiptVerifier) addLine(line []byte) bool {
 	if !ok {
 		return false
 	}
-	// A signed record must match its HMAC when this process holds the key.
-	// Without the key (a later process, the RAM-only pin is gone) the record
-	// stays unverified, never silently "valid".
-	if v.pin != nil && r.Signature != "" {
-		if !hmac.Equal([]byte(receiptSignatureWithPin(r, v.pin)), []byte(r.Signature)) {
-			return false
-		}
+	// Every receipt line carries a ledger-key signature. Verification without
+	// the persisted key fails closed instead of trusting an unverified row.
+	if v.pin == nil || r.Signature == "" ||
+		!hmac.Equal([]byte(receiptSignatureWithPin(r, v.pin)), []byte(r.Signature)) {
+		return false
 	}
 	if !legacy {
 		v.legacy = false
@@ -698,7 +793,7 @@ func verifyReceiptSidecar(digests [][]byte, total int, hasHeader, legacy bool) b
 
 // receiptArchiveProves checks that a rotated segment base names a real archived
 // predecessor with receipt lines, not a forged header pointing at the sidecar.
-func receiptArchiveProves(dir string, seg receiptSegment) bool {
+func receiptArchiveProves(dir string, seg receiptSegment, pin []byte) bool {
 	base := "receipt.chain." + strconv.Itoa(seg.BaseSeq)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -723,7 +818,7 @@ func receiptArchiveProves(dir string, seg receiptSegment) bool {
 		if !archiveHasReceiptLines(archive) {
 			continue
 		}
-		archived := verifyArchivedReceiptSegment(archive)
+		archived := verifyArchivedReceiptSegment(archive, pin)
 		if archived != nil && archived.seq == seg.BaseSeq && bytes.Equal(archived.head, want) {
 			return true
 		}
@@ -765,7 +860,7 @@ func verifyReceiptChain(raw []byte, populated bool, pins ...[]byte) *receiptChai
 		if populated {
 			return nil
 		}
-		return &receiptChain{}
+		return &receiptChain{pin: pin}
 	}
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return nil
@@ -859,17 +954,29 @@ func (c *receiptChain) appendReceipt(r receipt) (string, error) {
 		if err != nil {
 			return err
 		}
+		populated, err := chainWasPopulated()
+		if err != nil {
+			return err
+		}
+		pin, err := loadOrCreateReceiptLedgerKey(populated, path)
+		if err != nil {
+			return err
+		}
 		disk := (*receiptChain)(nil)
 		cacheUsed := false
 		if fi, statErr := os.Lstat(path); statErr == nil && c.stamp.matches(fi) {
-			disk = &receiptChain{head: c.head, seq: c.seq, frames: c.frames}
+			disk = &receiptChain{head: c.head, seq: c.seq, frames: c.frames, pin: pin}
 			cacheUsed = true
 		} else {
-			disk = loadReceiptChainLocked(c.pin)
+			disk = loadReceiptChainLocked()
 		}
 		if disk == nil {
 			return errReceiptUnsafeFile
 		}
+		if len(disk.pin) == 0 {
+			disk.pin = pin
+		}
+		c.pin = pin
 		c.frames = disk.frames
 		// An outbound mirror of a frame already chained as a decision is the same
 		// request, not a second one. Unmatched server frames (no inbound receipt)
@@ -888,6 +995,10 @@ func (c *receiptChain) appendReceipt(r receipt) (string, error) {
 		r.Choice = "redacted" // raw SO answer is never persisted
 		prev := hex.EncodeToString(disk.head)
 		r.Prev = prev
+		r.Signature = receiptSignatureWithPin(r, pin)
+		if !receiptSignatureValidWithPin(r, pin) {
+			return errReceiptSignatureBad
+		}
 		if !receiptFieldsWithinBudget(r) {
 			return errReceiptTooLarge
 		}
@@ -1156,7 +1267,7 @@ func clearReceiptRotationMarker() error {
 // recoverRotatedReceiptStore reconstructs a segment header lost to a crash
 // after O_TRUNC. The marker alone is not trusted: its base must match a fully
 // verified archive and the durable head sidecar.
-func recoverRotatedReceiptStore(path string) *receiptChain {
+func recoverRotatedReceiptStore(path string, pin []byte) *receiptChain {
 	mp, err := receiptRotationPath()
 	if err != nil {
 		return nil
@@ -1187,7 +1298,7 @@ func recoverRotatedReceiptStore(path string) *receiptChain {
 		archiveName = "receipt.chain." + strconv.Itoa(seg.BaseSeq) + "." + strconv.Itoa(seg.ArchiveIndex) + ".archive"
 	}
 	archive := filepath.Join(filepath.Dir(path), archiveName)
-	archived := verifyArchivedReceiptSegment(archive)
+	archived := verifyArchivedReceiptSegment(archive, pin)
 	if archived == nil || archived.seq != seg.BaseSeq || !bytes.Equal(archived.head, base) {
 		return nil
 	}
@@ -1210,19 +1321,19 @@ func recoverRotatedReceiptStore(path string) *receiptChain {
 		return nil
 	}
 	_ = clearReceiptRotationMarker()
-	return verifyReceiptChain(append(append([]byte(nil), header...), '\n'), true, nil)
+	return verifyReceiptChain(append(append([]byte(nil), header...), '\n'), true, pin)
 }
 
 // verifyReceiptStream is the one streamed verification path. It reads one
 // bounded line at a time so an oversized store or archive never buffers a
 // whole line beyond the cap. Both archived-segment verification and oversized
 // store migration use it, so their accept/reject rules cannot drift.
-func verifyReceiptStream(r io.Reader, populated bool) *receiptChain {
+func verifyReceiptStream(r io.Reader, populated bool, pin []byte) *receiptChain {
 	br, ok := r.(*bufio.Reader)
 	if !ok {
 		br = bufio.NewReaderSize(r, 64<<10)
 	}
-	v := newReceiptVerifier(nil)
+	v := newReceiptVerifier(pin)
 	for {
 		line, err := readBoundedReceiptLine(br)
 		if len(line) > 0 {
@@ -1243,10 +1354,10 @@ func verifyReceiptStream(r io.Reader, populated bool) *receiptChain {
 // verifyArchivedReceiptSegment proves the chain end of a rotated segment copy.
 // A migration archive is over the read cap by construction, so it is streamed
 // when readReceiptStore refuses it.
-func verifyArchivedReceiptSegment(archive string) *receiptChain {
+func verifyArchivedReceiptSegment(archive string, pin []byte) *receiptChain {
 	araw, err := readReceiptStore(archive)
 	if err == nil {
-		return verifyReceiptChain(araw, false, nil)
+		return verifyReceiptChain(araw, false, pin)
 	}
 	if !errors.Is(err, errReceiptStoreTooLarge) {
 		return nil
@@ -1260,12 +1371,12 @@ func verifyArchivedReceiptSegment(archive string) *receiptChain {
 	if err != nil || !st.Mode().IsRegular() {
 		return nil
 	}
-	return verifyReceiptStream(bufio.NewReaderSize(f, 64<<10), false)
+	return verifyReceiptStream(bufio.NewReaderSize(f, 64<<10), false, pin)
 }
 
 // migrateOversizedReceiptStore verifies a legacy >cap store with bounded
 // memory, archives it once, then resumes from the verified head.
-func migrateOversizedReceiptStore(path string, populated bool) *receiptChain {
+func migrateOversizedReceiptStore(path string, populated bool, pin []byte) *receiptChain {
 	f, err := os.OpenFile(path, os.O_RDONLY|noFollowFlag|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil
@@ -1275,7 +1386,7 @@ func migrateOversizedReceiptStore(path string, populated bool) *receiptChain {
 	if err != nil || !st.Mode().IsRegular() {
 		return nil
 	}
-	chain := verifyReceiptStream(bufio.NewReaderSize(f, 64<<10), populated)
+	chain := verifyReceiptStream(bufio.NewReaderSize(f, 64<<10), populated, pin)
 	if chain == nil {
 		return nil
 	}

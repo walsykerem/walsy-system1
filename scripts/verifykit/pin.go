@@ -12,20 +12,11 @@ import (
 	"walsy-system1/internal/app"
 )
 
-// ConfigValueFrom reads one key=value line from a config file without
-// following symlinks. Missing, unreadable and malformed config yields "".
+// ConfigValueFrom reads one key=value line from a config file using the app's
+// shared parser and trust boundary. Missing, unreadable and malformed config
+// yields "".
 func ConfigValueFrom(path, key string) string {
-	b, err := app.ReadStateFile(path)
-	if err != nil {
-		return ""
-	}
-	for _, line := range strings.Split(string(b), "\n") {
-		name, value, ok := strings.Cut(strings.TrimSpace(line), "=")
-		if ok && name == key {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
+	return app.ReadSOConfigValue(path, key)
 }
 
 // ConfigValueInHome reads key from <home>/.walsy-system1/config.txt.

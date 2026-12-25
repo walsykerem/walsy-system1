@@ -37,6 +37,7 @@ var steerTable = map[string]string{
 	"cache-hit":              "proceed with the cached admitted label; nothing is left to ask.",
 	"so-degraded":            "name the label set and the concrete options, or decide locally; the model returned no usable label.",
 	"so-low-conf":            "the evidence is too thin for a confident label: name the missing fact and decide locally.",
+	"low_margin":             "the label probabilities are too close to call: name the missing evidence and decide locally.",
 	"so-noul":                "the decision model answered with no label at all: answer the question yourself or decide locally.",
 	"so-flight-panic":        "the decision path panicked, so nothing was decided: decide locally and note the relay was unusable.",
 	"so-guard":               "the relay's own guard (parallel decision cap) refused this call before any model contact: decide locally, or re-send once the in-flight decision settles.",

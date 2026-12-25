@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -58,6 +59,7 @@ func DefaultRouterPolicy() RouterPolicy {
 		ConfirmRisk:              []string{"high"},
 		Objective:                "balanced",
 		LoadBalance:              "none",
+		Rollout:                  RouterRollout{Mode: "percent", Percent: 100},
 		Complexity:               routerDefaultComplexity,
 		Guardrails: RouterGuardrails{
 			PromptInjection:  true,
@@ -65,6 +67,18 @@ func DefaultRouterPolicy() RouterPolicy {
 			StructuredOutput: true,
 		},
 	}
+}
+
+func (p *RouterPolicy) UnmarshalJSON(data []byte) error {
+	type alias RouterPolicy
+	aux := alias(DefaultRouterPolicy())
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&aux); err != nil {
+		return err
+	}
+	*p = RouterPolicy(aux)
+	return nil
 }
 
 func routerV2CanonicalPolicy(p RouterPolicy) RouterPolicy {
@@ -211,7 +225,7 @@ func ValidateRouterPolicy(p RouterPolicy) error {
 		return fmt.Errorf("policy cache_ttl_seconds must not be negative")
 	}
 	switch p.Rollout.Mode {
-	case "", "off", "shadow":
+	case "off", "shadow":
 	case "percent":
 		if p.Rollout.Percent < 1 || p.Rollout.Percent > 100 {
 			return fmt.Errorf("policy rollout.percent must be in 1..100")
@@ -451,7 +465,7 @@ func guardrailSecretHit(text string) bool {
 	return false
 }
 
-// GuardrailCheck runs the local input checks the policy enables. Moderation is
+// GuardrailCheck runs on the HTTP and bridge production paths. Moderation is
 // separate because it is the only one that costs an oracle call.
 func (p RouterPolicy) GuardrailCheck(text string) GuardrailVerdict {
 	if v := p.GuardrailInjection(text); v.Refuse {
@@ -463,9 +477,7 @@ func (p RouterPolicy) GuardrailCheck(text string) GuardrailVerdict {
 	return GuardrailVerdict{}
 }
 
-// GuardrailInjection is the input-side half of GuardrailCheck. The bridge and
-// HTTP boundary use it alone, because credentials in a tool call already hit
-// the write-argument guard and credentials in a reply are redacted on output.
+// GuardrailInjection is the internal helper called by GuardrailCheck.
 func (p RouterPolicy) GuardrailInjection(text string) GuardrailVerdict {
 	if p.Guardrails.PromptInjection && guardrailInjectionHit(text) {
 		return GuardrailVerdict{Refuse: true, Code: guardrailInjection, Steer: guardrailSteer(guardrailInjection)}
@@ -1380,7 +1392,7 @@ func ValidateRouterOverride(o RouterOverride) error {
 // real and evaluates a second policy beside it; "off" leaves the caller on V1.
 func SelectRollout(r RouterRollout, key string) bool {
 	switch r.Mode {
-	case "", "shadow":
+	case "shadow":
 		return true
 	case "percent":
 		sum := sha256.Sum256([]byte("rollout\x00" + r.ExperimentID + "\x00" + key))

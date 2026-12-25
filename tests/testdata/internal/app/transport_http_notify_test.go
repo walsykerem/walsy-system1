@@ -20,7 +20,7 @@ func TestEnforcingGateNotificationHTTPNoReply(t *testing.T) {
 	h := mcpHTTPHandlerUpstream("")
 	post := func(frame string) *httptest.ResponseRecorder {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(frame))
+		req := authTestRequest(http.MethodPost, "/", strings.NewReader(frame))
 		req.Header.Set(mcpProtocolVersionHeader, "2025-06-18")
 		req.Header.Set(mcpMethodHeader, "tools/call")
 		req.Header.Set(mcpNameHeader, "read_file")
@@ -71,7 +71,7 @@ func TestNotificationUpstreamFailureStillAcceptedNoBody(t *testing.T) {
 	resetRouterForTest(t)
 	t.Setenv("WALSY_SO_MODE", "advisory")
 	h := mcpHTTPHandlerUpstream("http://127.0.0.1:1")
-	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}`))
+	req := authTestRequest(http.MethodPost, "/", strings.NewReader(`{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}`))
 	req.Header.Set(mcpProtocolVersionHeader, "2025-06-18")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)

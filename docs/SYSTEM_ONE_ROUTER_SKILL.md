@@ -59,7 +59,7 @@ The stdout object is the typed decision. Fields, all optional except `status`:
 | `fallback` | string | Candidate ID to use when `status` is not `selected`, if policy names one. |
 | `snapshot_hash` | string | Hash of the normalized candidate set. Proves which snapshot was seen. |
 | `policy_hash` | string | Hash of the canonical policy. A policy edit invalidates the decision. |
-| `raw_jev_sha256` | string | Hash of the raw model payload. Present in hash-only mode. |
+| `raw_jev_sha256` | string | SHA-256 of `status`, `selected`, `jev_choice`, and `stage`. |
 | `stage` | string | `single` or `final` when a two-stage select ran. |
 | `plan_id` | string | Plan identifier, when a plan was requested. |
 
@@ -81,10 +81,8 @@ confidence beyond the reported number, tokens, cost, or request bodies.
 
 ## Raw trace
 
-Default mode stores hash only: `raw_jev_sha256` plus the typed decision. The
-full model payload is written only when `WALSY_ROUTER_RAW=on`, the secret scan
-passes, and retention is short. Use the raw trace for a bounded debugging
-session, then turn it off. Never enable it on shared or customer traffic.
+No raw trace file is written and `WALSY_ROUTER_RAW` is not read. Decisions
+store only `raw_jev_sha256` plus the typed fields.
 
 ## Offline benchmark
 

@@ -795,6 +795,39 @@ func soConfigPath() (string, error) {
 	return filepath.Join(dir, "config.txt"), nil
 }
 
+// parseSOConfig parses the trusted config bytes with the same rules for the app
+// and release tooling: skip blank/comment lines, trim keys, drop empty or
+// overlong keys, and let the last duplicate win.
+func parseSOConfig(data []byte) map[string]string {
+	out := map[string]string{}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		f := strings.SplitN(line, "=", 2)
+		if len(f) != 2 {
+			continue
+		}
+		key := strings.TrimSpace(f[0])
+		if key == "" || len(key) > 64 {
+			continue
+		}
+		out[key] = strings.TrimSpace(f[1])
+	}
+	return out
+}
+
+// ReadSOConfigValue reads one key through the state-file trust boundary using
+// the shared config parser. Missing, unreadable or malformed config yields "".
+func ReadSOConfigValue(path, key string) string {
+	data, err := readStateFile(path)
+	if err != nil {
+		return ""
+	}
+	return parseSOConfig(data)[key]
+}
+
 // readSOConfig parses key=value lines. Malformed lines and comments are
 // ignored; a missing file is an empty config (fail-open default).
 func readSOConfig() map[string]string {
@@ -869,30 +902,14 @@ func loadSOConfigSnapshot() ([]byte, error) {
 // readSOConfigStrict is readSOConfig with the read error kept, so a mode
 // decision never mistakes "cannot read the config" for "no config".
 func readSOConfigStrict() (map[string]string, error) {
-	out := map[string]string{}
 	data, err := loadSOConfigSnapshot()
 	if err != nil {
 		// A file that exists but fails the trust boundary (symlink, wrong mode,
 		// oversized) may have declared enforcing; guessing advisory would
 		// silently downgrade it, so the caller must fail closed.
-		return out, err
+		return map[string]string{}, err
 	}
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		f := strings.SplitN(line, "=", 2)
-		if len(f) != 2 {
-			continue
-		}
-		key := strings.TrimSpace(f[0])
-		if key == "" || len(key) > 64 {
-			continue
-		}
-		out[key] = strings.TrimSpace(f[1])
-	}
-	return out, nil
+	return parseSOConfig(data), nil
 }
 
 var soConfigKeyFlatten = strings.NewReplacer("-", "", "_", "", " ", "")
@@ -980,8 +997,14 @@ func soModeStartupError() error {
 			return fmt.Errorf("so_mode=enforcing requires a named approver (WALSY_SO_APPROVER or config approver)")
 		}
 	}
+	path, _ := soConfigPath()
+	v2 := routerV2Enabled()
+	soModeStartupLatch.Store(path, mode)
+	routerV2StartupLatch.Store(path, v2)
 	return nil
 }
+
+var soModeStartupLatch sync.Map
 
 // soModeAuditLast is the last enforcing state audited by soMode, so a page
 // render does not append a duplicate approver row per request.
@@ -1017,6 +1040,14 @@ func soMode() string {
 	} else if f := strings.ToLower(strings.TrimSpace(cfg["so_mode"])); validSOMode(f) {
 		v = f
 	}
+	if v == "" {
+		v = soModeAdvisory
+	}
+	path, _ := soConfigPath()
+	if latched, ok := soModeStartupLatch.Load(path); ok && latched == soModeEnforcing && v != soModeEnforcing {
+		routerAudit("so_mode", "mode", v, "outcome", "denied", "reason", "runtime_downgrade")
+		return soModeEnforcing
+	}
 	if v == soModeEnforcing {
 		name := strings.TrimSpace(os.Getenv("WALSY_SO_APPROVER"))
 		if name == "" {
@@ -1043,9 +1074,6 @@ func soMode() string {
 		soModeAuditLast.name = ""
 		soModeAuditLast.path = ""
 		soModeAuditMu.Unlock()
-	}
-	if v == "" {
-		return soModeAdvisory
 	}
 	return v
 }
@@ -1196,8 +1224,7 @@ func saveSystemPrompt(s string) error {
 			return err
 		}
 		if err := writeStateFile(spath, []byte(s)); err != nil {
-			_ = savePromptsFileLocked(old)
-			return err
+			return promptRollbackError(err, savePromptsFileLocked(old))
 		}
 		return nil
 	})
@@ -1291,6 +1318,14 @@ func savePrompts(ps []Prompt) error {
 	})
 }
 
+// promptRollbackError keeps the original failure and any rollback failure visible.
+func promptRollbackError(cause, rollbackErr error) error {
+	if rollbackErr == nil {
+		return cause
+	}
+	return errors.Join(cause, fmt.Errorf("prompt rollback failed: %w", rollbackErr))
+}
+
 // savePromptsFileLocked writes prompts.json while the caller holds the
 // inter-process prompts.json lock.
 func savePromptsFileLocked(ps []Prompt) error {
@@ -1359,12 +1394,10 @@ func addPromptLocked(name, text string) error {
 		}
 		spath, err := systemPromptPath()
 		if err != nil {
-			_ = savePromptsFileLocked(old)
-			return err
+			return promptRollbackError(err, savePromptsFileLocked(old))
 		}
 		if err := writeStateFile(spath, []byte(ps[len(ps)-1].Text)); err != nil {
-			_ = savePromptsFileLocked(old)
-			return err
+			return promptRollbackError(err, savePromptsFileLocked(old))
 		}
 		return nil
 	})
@@ -1405,12 +1438,10 @@ func removePromptLocked(name string) error {
 		}
 		spath, err := systemPromptPath()
 		if err != nil {
-			_ = savePromptsFileLocked(old)
-			return err
+			return promptRollbackError(err, savePromptsFileLocked(old))
 		}
 		if err := removeStateFile(spath); err != nil {
-			_ = savePromptsFileLocked(old)
-			return err
+			return promptRollbackError(err, savePromptsFileLocked(old))
 		}
 		return nil
 	})

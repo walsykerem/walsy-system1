@@ -18,7 +18,14 @@ import (
 
 // routerV2Enabled gates every additive V2 path. Only the exact strings "on"
 // and "1" enable it, so a typo degrades to V1 instead of half-enabling V2.
+var routerV2StartupLatch sync.Map
+
 func routerV2Enabled() bool {
+	path, _ := soConfigPath()
+	if latched, ok := routerV2StartupLatch.Load(path); ok {
+		v, _ := latched.(bool)
+		return v
+	}
 	switch os.Getenv("WALSY_ROUTER_V2") {
 	case "on", "1":
 		return true
@@ -993,7 +1000,11 @@ func routerResponseSignal(resp []byte) RouterPostCheckSignal {
 	}
 	if len(env.Result) > 0 && string(env.Result) != "null" {
 		var res struct {
-			IsError bool `json:"isError"`
+			IsError  bool   `json:"isError"`
+			HostFlag string `json:"host_flag"`
+			Meta     struct {
+				HostFlag string `json:"host_flag"`
+			} `json:"_meta"`
 			Content []struct {
 				Text string `json:"text"`
 			} `json:"content"`
@@ -1001,6 +1012,11 @@ func routerResponseSignal(resp []byte) RouterPostCheckSignal {
 		if json.Unmarshal(env.Result, &res) == nil {
 			if res.IsError {
 				sig.ToolError = true
+			}
+			if res.HostFlag != "" {
+				sig.HostFlag = res.HostFlag
+			} else if res.Meta.HostFlag != "" {
+				sig.HostFlag = res.Meta.HostFlag
 			}
 			text := ""
 			for _, c := range res.Content {

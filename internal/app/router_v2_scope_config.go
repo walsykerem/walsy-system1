@@ -1,9 +1,11 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -67,6 +69,22 @@ func (f RouterScopeConfigFile) ForScope(scope string) RouterScopeConfig {
 	return RouterScopeConfig{Desired: RouterScopeDesired{Quota: RouterQuota{}}, Generation: f.Generation}
 }
 
+func normalizeRouterScopeConfigScopes(f *RouterScopeConfigFile) error {
+	out := make(map[string]RouterScopeConfig, len(f.Scopes))
+	for scope, cfg := range f.Scopes {
+		norm, ok := NormalizeRouterScope(scope)
+		if !ok || norm == "" {
+			return fmt.Errorf("scope config: invalid scope")
+		}
+		if _, dup := out[norm]; dup {
+			return fmt.Errorf("scope config: duplicate scope")
+		}
+		out[norm] = cfg
+	}
+	f.Scopes = out
+	return nil
+}
+
 func validateRouterScopeConfigFile(f RouterScopeConfigFile) error {
 	if f.Version != 0 && f.Version != routerScopeConfigVersion {
 		return fmt.Errorf("scope config: unsupported version")
@@ -104,7 +122,7 @@ func validateRouterScopeConfigFile(f RouterScopeConfigFile) error {
 
 func LoadRouterScopeConfig(path string) (RouterScopeConfigFile, error) {
 	if path == "" {
-		return defaultRouterScopeConfigFile(), nil
+		return RouterScopeConfigFile{}, errors.New("scope config: empty path")
 	}
 	routerScopeConfigMu.Lock()
 	defer routerScopeConfigMu.Unlock()
@@ -115,7 +133,7 @@ func loadRouterScopeConfigLocked(path string) (RouterScopeConfigFile, error) {
 	st, err := os.Lstat(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return defaultRouterScopeConfigFile(), nil
+			return RouterScopeConfigFile{}, fmt.Errorf("scope config: missing: %w", os.ErrNotExist)
 		}
 		return RouterScopeConfigFile{}, err
 	}
@@ -127,11 +145,19 @@ func loadRouterScopeConfigLocked(path string) (RouterScopeConfigFile, error) {
 		return RouterScopeConfigFile{}, err
 	}
 	if len(b) == 0 {
-		return defaultRouterScopeConfigFile(), nil
+		return RouterScopeConfigFile{}, errors.New("scope config: empty")
 	}
 	var f RouterScopeConfigFile
-	if err := json.Unmarshal(b, &f); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&f); err != nil {
 		return RouterScopeConfigFile{}, fmt.Errorf("scope config: %w", err)
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return RouterScopeConfigFile{}, errors.New("scope config: trailing data")
+	}
+	if err := normalizeRouterScopeConfigScopes(&f); err != nil {
+		return RouterScopeConfigFile{}, err
 	}
 	if err := validateRouterScopeConfigFile(f); err != nil {
 		return RouterScopeConfigFile{}, err
@@ -166,6 +192,9 @@ func SaveRouterScopeConfig(path string, f RouterScopeConfigFile) (RouterScopeCon
 	f.Generation = old.Generation + 1
 	if f.Scopes == nil {
 		f.Scopes = map[string]RouterScopeConfig{}
+	}
+	if err := normalizeRouterScopeConfigScopes(&f); err != nil {
+		return RouterScopeConfigFile{}, err
 	}
 	for scope, cfg := range f.Scopes {
 		snap := routerLocalMeter.Snapshot(scope)

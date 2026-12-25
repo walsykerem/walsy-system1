@@ -15,6 +15,8 @@ import (
 
 const comboDefaultTimeout = 1200 * time.Millisecond
 
+var comboDashboardDeadline = 10 * time.Second
+
 // ComboStep is one ordered failover entry. Base is the full URL; empty means skip.
 // Weight is a priority hint: zero or negative means 1, higher is tried first.
 // Key is the stored credential for the step; it is never copied into a result.
@@ -41,10 +43,11 @@ type ComboResult struct {
 
 // ComboOutcome is the deterministic result of the ordered failover loop.
 type ComboOutcome struct {
-	Winner string        `json:"winner"`
-	Steps  []ComboResult `json:"steps"`
-	Tried  int           `json:"tried"`
-	Rounds int           `json:"rounds"`
+	Winner   string        `json:"winner"`
+	Steps    []ComboResult `json:"steps"`
+	Tried    int           `json:"tried"`
+	Rounds   int           `json:"rounds"`
+	Canceled bool          `json:"canceled,omitempty"`
 }
 
 // comboMaxRounds bounds the failover loop: the ordered list is walked first to
@@ -59,16 +62,32 @@ const maxProbeBody = 64 << 10
 // RunCombo walks the ordered steps from first to last, wraps back to the first
 // and repeats, for at most comboMaxRounds passes or until one step answers.
 func RunCombo(steps []ComboStep, timeout time.Duration) ComboOutcome {
+	return RunComboContext(context.Background(), steps, timeout)
+}
+
+func RunComboContext(ctx context.Context, steps []ComboStep, timeout time.Duration) ComboOutcome {
 	if timeout <= 0 {
 		timeout = comboDefaultTimeout
 	}
 	out := ComboOutcome{Steps: make([]ComboResult, 0, len(steps)), Tried: len(steps)}
 	order := comboOrder(steps)
 	for round := 1; round <= comboMaxRounds && len(order) > 0; round++ {
+		if ctx.Err() != nil {
+			out.Canceled = true
+			return out
+		}
 		out.Rounds = round
 		for _, i := range order {
-			r := probeComboStep(steps[i], timeout)
+			if ctx.Err() != nil {
+				out.Canceled = true
+				return out
+			}
+			r := probeComboStepContext(ctx, steps[i], timeout)
 			out.Steps = append(out.Steps, r)
+			if r.Status == "canceled" {
+				out.Canceled = true
+				return out
+			}
 			if r.OK {
 				out.Winner = r.Name
 				return out
@@ -80,12 +99,22 @@ func RunCombo(steps []ComboStep, timeout time.Duration) ComboOutcome {
 
 // probeComboStep attempts one entry. It never carries a key into the result.
 func probeComboStep(s ComboStep, timeout time.Duration) ComboResult {
+	return probeComboStepContext(context.Background(), s, timeout)
+}
+
+func probeComboStepContext(parent context.Context, s ComboStep, timeout time.Duration) ComboResult {
 	r := ComboResult{Name: s.Name, Base: s.Base}
 	start := time.Now()
 	body := soProbeBody(comboModel(s))
 	respB := 0
 	// Every probe is an outbound call; the LOGS sheet counts them too.
 	defer func() { logCall("combo", r.Status, time.Since(start), len(body), respB, nil) }()
+	if err := parent.Err(); err != nil {
+		r.Status = "canceled"
+		r.Detail = err.Error()
+		r.LatencyMS = time.Since(start).Milliseconds()
+		return r
+	}
 	if s.Base == "" {
 		r.Status = "no_base"
 		r.Detail = "empty base"
@@ -96,7 +125,7 @@ func probeComboStep(s ComboStep, timeout time.Duration) ComboResult {
 		r.Detail = "recent failures"
 		return r
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.Base, strings.NewReader(body))
 	if err == nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -107,6 +136,12 @@ func probeComboStep(s ComboStep, timeout time.Duration) ComboResult {
 	}
 	if err != nil {
 		cancel()
+		if parent.Err() != nil {
+			r.Status = "canceled"
+			r.Detail = parent.Err().Error()
+			r.LatencyMS = time.Since(start).Milliseconds()
+			return r
+		}
 		routerRecord(s.Name, false)
 		r.Status, r.Detail = "error", "invalid base"
 		r.LatencyMS = time.Since(start).Milliseconds()
@@ -114,26 +149,37 @@ func probeComboStep(s ComboStep, timeout time.Duration) ComboResult {
 	}
 	resp, err := soClientSnapshot().Do(req)
 	if err != nil {
+		parentErr := parent.Err()
+		timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
 		cancel()
+		r.LatencyMS = time.Since(start).Milliseconds()
+		if parentErr != nil {
+			r.Status, r.Detail = "canceled", parentErr.Error()
+			return r
+		}
 		routerRecord(s.Name, false)
 		r.Status, r.Detail = "error", "request failed"
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if timedOut {
 			r.Status, r.Detail = "timeout", "timeout"
 		}
-		r.LatencyMS = time.Since(start).Milliseconds()
 		return r
 	}
 	bodyBytes, rerr := io.ReadAll(io.LimitReader(resp.Body, maxProbeBody+1))
 	if rerr != nil {
 		resp.Body.Close()
-		timeout := errors.Is(rerr, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded)
+		parentErr := parent.Err()
+		timedOut := errors.Is(rerr, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded)
 		cancel()
+		r.LatencyMS = time.Since(start).Milliseconds()
+		if parentErr != nil {
+			r.Status, r.Detail = "canceled", parentErr.Error()
+			return r
+		}
 		routerRecord(s.Name, false)
 		r.Status, r.Detail = "error", "response read failed"
-		if timeout {
+		if timedOut {
 			r.Status, r.Detail = "timeout", "timeout"
 		}
-		r.LatencyMS = time.Since(start).Milliseconds()
 		return r
 	}
 	tooLarge := len(bodyBytes) > maxProbeBody
@@ -184,7 +230,9 @@ func probeComboStep(s ComboStep, timeout time.Duration) ComboResult {
 	default:
 		r.Detail = "non-2xx response"
 	}
-	routerRecord(s.Name, r.OK)
+	if parent.Err() == nil {
+		routerRecord(s.Name, r.OK)
+	}
 	return r
 }
 

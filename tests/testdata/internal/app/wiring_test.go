@@ -34,7 +34,7 @@ func TestWiringSOFailurePassthrough(t *testing.T) {
 // TestHTTPBodyCap proves oversized JSON-RPC bodies get HTTP 413, not OOM.
 func TestHTTPBodyCap(t *testing.T) {
 	rec := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(bytes.Repeat([]byte("x"), maxHTTPFrame+1)))
+	r := authTestRequest(http.MethodPost, "/", bytes.NewReader(bytes.Repeat([]byte("x"), maxHTTPFrame+1)))
 	mcpHTTPHandler().ServeHTTP(rec, r)
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status = %d, want 413", rec.Code)
@@ -48,7 +48,7 @@ func TestHTTPNoSecretLogging(t *testing.T) {
 	t.Setenv("EVREN_API_KEY", "test-key")
 	frame := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"token":"SECRET-TOKEN","conf":0.95,"cost":918273645,"email":"a@b.com","protocolVersion":"2025-06-18","capabilities":{}}}` + "\n")
 	rec := httptest.NewRecorder()
-	mcpHTTPHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(frame)))
+	mcpHTTPHandler().ServeHTTP(rec, authTestRequest(http.MethodPost, "/", bytes.NewReader(frame)))
 	// The reply is flushed before advisory work runs, so the handler's
 	// goroutine can still be writing metric lines into buf here. Drain it
 	// first; reading the buffer while it writes is a data race.
@@ -262,8 +262,8 @@ func TestEnforcingBadJSONFailsOpen(t *testing.T) {
 	req := []byte(`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"tool-b",` + explicitCaps + `}}` + "\n")
 	var toServer, toClient bytes.Buffer
 	bridgeStdio(bytes.NewReader(req), &toClient, &toServer, bytes.NewReader(nil))
-	if !bytes.Equal(toServer.Bytes(), req) {
-		t.Fatalf("frame not forwarded: %q", toServer.Bytes())
+	if toServer.Len() != 0 || !bytes.Contains(toClient.Bytes(), []byte("so-degraded")) {
+		t.Fatalf("bad json enforcing response = upstream %q client %q, want blocked so-degraded", toServer.Bytes(), toClient.Bytes())
 	}
 
 	// FA11: an explicit no-answer is a typed abstain of its own. In enforcing

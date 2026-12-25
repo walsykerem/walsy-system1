@@ -82,170 +82,6 @@ func TestGapCommandExists(t *testing.T) {
 }
 
 // gapSOStub returns a loopback SO server plus the last x-api-key/body it saw.
-func gapSOStub(t *testing.T, status int, body, redirect string) (*httptest.Server, *string, *string) {
-	t.Helper()
-	var key, sent string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		key = r.Header.Get("x-api-key")
-		buf := make([]byte, 0)
-		tmp := make([]byte, 4096)
-		for {
-			n, err := r.Body.Read(tmp)
-			buf = append(buf, tmp[:n]...)
-			if err != nil {
-				break
-			}
-		}
-		sent = string(buf)
-		if redirect != "" {
-			http.Redirect(w, r, redirect, http.StatusFound)
-			return
-		}
-		w.WriteHeader(status)
-		if body != "" {
-			_, _ = w.Write([]byte(body))
-		}
-	}))
-	return srv, &key, &sent
-}
-
-type gapRoundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f gapRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
-func TestGapSoReleaseComplete(t *testing.T) {
-	oldEndpoint, oldClient := soEndpoint, soClient
-	t.Cleanup(func() { soEndpoint, soClient = oldEndpoint, oldClient })
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("WALSY_SO_MODE", "")
-	t.Setenv("EVREN_API_KEY", "gap-test-key")
-
-	// Empty / non-loopback plain-http all fail closed.
-	soEndpoint, soClient = "", nil
-	if soReleaseComplete() {
-		t.Fatal("empty endpoint accepted")
-	}
-	soEndpoint, soClient = "http://example.com/v1/systemone", nil
-	if soReleaseComplete() {
-		t.Fatal("plain-http remote endpoint accepted")
-	}
-
-	const complete = `{"model":"clef","answers":{"release":{"type":"choice","choice":"complete","confidence":0.9,"probabilities":{"complete":0.9,"incomplete":0.1}}}}`
-	srv, key, sent := gapSOStub(t, http.StatusOK, complete, "")
-	defer srv.Close()
-	soEndpoint, soClient = srv.URL, srv.Client()
-	if !soReleaseComplete() {
-		t.Fatal("typed complete verdict not honored")
-	}
-	if *key != "" {
-		t.Fatalf("loopback must not receive x-api-key: %q", *key)
-	}
-	var req struct {
-		Model     string `json:"model"`
-		Questions map[string]struct {
-			Criteria map[string]string `json:"criteria"`
-		} `json:"questions"`
-	}
-	if err := json.Unmarshal([]byte(*sent), &req); err != nil {
-		t.Fatalf("probe body not JSON: %v (%q)", err, *sent)
-	}
-	if req.Model != "clef" || req.Questions["release"].Criteria["complete"] == "" {
-		t.Fatalf("probe body wrong: %q", *sent)
-	}
-
-	// A non-loopback endpoint still receives its stored key.
-	const remoteBase = "https://so.example.test/v1/systemone"
-	const remoteKey = "remote-secret-key"
-	check(t, saveCustomProvider("REMOTE-SO", remoteBase, "REMOTE_KEY") == nil, "seed remote provider")
-	check(t, addKey("REMOTE-SO", remoteKey) == nil, "seed remote key")
-	var remoteSent string
-	soEndpoint = remoteBase
-	soClient = &http.Client{Transport: gapRoundTripFunc(func(r *http.Request) (*http.Response, error) {
-		remoteSent = r.Header.Get("x-api-key")
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     make(http.Header),
-			Body:       io.NopCloser(strings.NewReader(complete)),
-		}, nil
-	})}
-	if !soReleaseComplete() {
-		t.Fatal("remote complete verdict not honored")
-	}
-	if remoteSent != remoteKey {
-		t.Fatalf("remote x-api-key = %q, want stored key", remoteSent)
-	}
-
-	// Loopback works without any key and sends no x-api-key header.
-	t.Setenv("EVREN_API_KEY", "")
-	soEndpoint, soClient = srv.URL, srv.Client()
-	if !soReleaseComplete() {
-		t.Fatal("keyless loopback verdict not honored")
-	}
-	if *key != "" {
-		t.Fatalf("keyless loopback must not receive x-api-key: %q", *key)
-	}
-
-	// A nil client must fall back to the default client, not skip the probe.
-	soClient = nil
-	if !soReleaseComplete() {
-		t.Fatal("nil client path did not probe")
-	}
-
-	// Unverified confidence and a non-clef model both fail closed.
-	for _, bad := range []string{
-		`{"model":"clef","answers":{"release":{"type":"choice","choice":"complete","confidence":0.5}}}`,
-		`{"model":"clef","answers":{"release":{"type":"choice","choice":"complete","confidence":0.9,"noul":true}}}`,
-		`{"model":"clef","answers":{"release":{"type":"noul","choice":"complete","confidence":0.9}}}`,
-		`{"model":"clef","answers":{"release":{"type":"choice","choice":"complete","confidence":0.9,"probabilities":{"complete":0.9,"incomplete":0.05}}}}`,
-		`{"model":"clef","answers":{"release":{"type":"choice","choice":"complete","confidence":0.95,"probabilities":{"complete":0.52,"incomplete":0.48}}}}`,
-		`{"model":"other/model","answers":{"release":{"type":"choice","choice":"complete","confidence":0.9}}}`,
-		`{"model":"clef","answers":{}}`,
-	} {
-		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write([]byte(bad))
-		}))
-		soEndpoint, soClient = s.URL, s.Client()
-		if soReleaseComplete() {
-			t.Fatalf("bad verdict honored: %s", bad)
-		}
-		s.Close()
-	}
-
-	// An enforcing gate refuses a non-default remote override even though the
-	// advisory process accepted it; only the baked endpoint or loopback pass.
-	t.Setenv("WALSY_SO_MODE", "enforcing")
-	t.Setenv("WALSY_SO_APPROVER", "gap-test-approver")
-	remoteSent = ""
-	soEndpoint, soClient = remoteBase, &http.Client{Transport: gapRoundTripFunc(func(r *http.Request) (*http.Response, error) {
-		remoteSent = r.Header.Get("x-api-key")
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     make(http.Header),
-			Body:       io.NopCloser(strings.NewReader(complete)),
-		}, nil
-	})}
-	if soReleaseComplete() {
-		t.Fatal("enforcing accepted non-default remote endpoint")
-	}
-	if remoteSent != "" {
-		t.Fatalf("enforcing sent x-api-key to rejected endpoint: %q", remoteSent)
-	}
-	t.Setenv("WALSY_SO_MODE", "")
-	t.Setenv("WALSY_SO_APPROVER", "")
-
-	// A 30x must be refused, never replayed with the key.
-	redir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(complete))
-	}))
-	defer redir.Close()
-	hop, _, _ := gapSOStub(t, 0, "", redir.URL)
-	defer hop.Close()
-	soEndpoint, soClient = hop.URL, hop.Client()
-	if soReleaseComplete() {
-		t.Fatal("redirected SO probe accepted")
-	}
-}
-
 // b2dtHome isolates dashboard state to a temp HOME and resets the router.
 func b2dtHome(t *testing.T) {
 	t.Helper()
@@ -416,11 +252,11 @@ func TestB2DTServeDashboardRoutesAndStops(t *testing.T) {
 	}
 
 	code, body, _ = b2dtRead(t, b2dtPostJSON(t, client, base+"/api/release", `{"criteria":{}}`))
-	if code != http.StatusOK || !strings.Contains(body, `"stable_release":false`) {
-		t.Fatalf("POST /api/release = %d %q, want 200 stable_release:false", code, body)
+	if code != http.StatusNotFound || strings.Contains(body, `"stable_release":true`) {
+		t.Fatalf("POST /api/release = %d %q, want 404 and no stable_release", code, body)
 	}
 
-	req, err := http.NewRequest(http.MethodPost, base+"/api/logs/clear", strings.NewReader("{}"))
+	req, err := authHTTPNewRequest(http.MethodPost, base+"/api/logs/clear", strings.NewReader("{}"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -790,12 +626,11 @@ func TestGapMainRunHTTPEchoes(t *testing.T) {
 		<-done
 	})
 
-	client := &http.Client{Timeout: time.Second}
 	frame := `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
 	deadline := time.Now().Add(5 * time.Second)
 	var last error
 	for time.Now().Before(deadline) {
-		resp, err := client.Post("http://"+addr+"/", "application/json", strings.NewReader(frame))
+		resp, err := authHTTPPost("http://"+addr+"/", "application/json", strings.NewReader(frame))
 		if err != nil {
 			last = err
 			time.Sleep(20 * time.Millisecond)
@@ -832,7 +667,7 @@ func TestItem2APILogsFromAuditJSONL(t *testing.T) {
 
 	s := httptest.NewServer(NewDashboardHandler())
 	t.Cleanup(s.Close)
-	resp, err := http.Get(s.URL + "/api/logs")
+	resp, err := authHTTPGet(s.URL + "/api/logs")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -903,7 +738,7 @@ func TestItem3Keytest(t *testing.T) {
 
 	s := httptest.NewServer(NewDashboardHandler())
 	t.Cleanup(s.Close)
-	resp, err := http.Post(s.URL+"/api/keytest", "application/json", strings.NewReader(`{"provider":"TEST-P","model":"m1"}`))
+	resp, err := authHTTPPost(s.URL+"/api/keytest", "application/json", strings.NewReader(`{"provider":"TEST-P","model":"m1"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -927,7 +762,7 @@ func TestItem3Keytest(t *testing.T) {
 		t.Fatalf("key prefix leaked: %s", body)
 	}
 	sheet := httptest.NewRecorder()
-	uiProviderSheet(sheet, httptest.NewRequest(http.MethodGet, "/ui/providers/sheet?name=TEST-P", nil))
+	uiProviderSheet(sheet, authTestRequest(http.MethodGet, "/ui/providers/sheet?name=TEST-P", nil))
 	if !strings.Contains(sheet.Body.String(), `data-test="keytest"`) ||
 		strings.Contains(sheet.Body.String(), secret[:4]) {
 		t.Fatal("keytest button missing or key prefix leaked into DOM")
@@ -969,7 +804,7 @@ func TestItem6SystemPrompt(t *testing.T) {
 	}
 	s := httptest.NewServer(NewDashboardHandler())
 	t.Cleanup(s.Close)
-	resp, err := http.Post(s.URL+"/api/system-prompt", "application/json", strings.NewReader(`{"prompt":"`+long+`"}`))
+	resp, err := authHTTPPost(s.URL+"/api/system-prompt", "application/json", strings.NewReader(`{"prompt":"`+long+`"}`))
 	if err != nil {
 		t.Fatal(err)
 	}

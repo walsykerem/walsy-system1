@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -321,8 +322,8 @@ func TestLowMarginValidatorAndToolsReject(t *testing.T) {
 	crit := []string{"complete", "incomplete"}
 	low := SOAnswerCheck{Type: "choice", Choice: "complete", Confidence: 0.95,
 		Probabilities: map[string]float64{"complete": 0.52, "incomplete": 0.48}}
-	if _, reason, ok := ValidateSOChoiceAnswer(low, crit); ok || reason != "invalid_probabilities" {
-		t.Fatalf("low-margin export check = %q,%v, want invalid_probabilities,false", reason, ok)
+	if _, reason, ok := ValidateSOChoiceAnswer(low, crit); ok || reason != "low_margin" {
+		t.Fatalf("low-margin export check = %q,%v, want low_margin,false", reason, ok)
 	}
 	high := SOAnswerCheck{Type: "choice", Choice: "complete", Confidence: 0.95,
 		Probabilities: map[string]float64{"complete": 0.9, "incomplete": 0.1}}
@@ -333,8 +334,8 @@ func TestLowMarginValidatorAndToolsReject(t *testing.T) {
 	got := toolsDecideWithBridge("intake.intent", "classify low-margin request", "before-model", false,
 		newDecisionBridge(), soDecision{Choice: "build", Conf: 0.95, AnswerType: "choice",
 			MarginKnown: true, Margin: 0.04})
-	if got != `{"error":"invalid_probabilities"}` {
-		t.Fatalf("frame toolsDecide = %s, want invalid_probabilities error", got)
+	if got != `{"error":"low_margin"}` {
+		t.Fatalf("frame toolsDecide = %s, want low_margin error", got)
 	}
 
 	w33_Home(t)
@@ -343,8 +344,8 @@ func TestLowMarginValidatorAndToolsReject(t *testing.T) {
 	})
 	w33_Attach(t, srv)
 	routerReset()
-	if got := toolsDecide("intake.intent", "classify low-margin request", "before-model", false); got != `{"error":"invalid_probabilities"}` {
-		t.Fatalf("live toolsDecide = %s, want invalid_probabilities error", got)
+	if got := toolsDecide("intake.intent", "classify low-margin request", "before-model", false); got != `{"error":"low_margin"}` {
+		t.Fatalf("live toolsDecide = %s, want low_margin error", got)
 	}
 }
 
@@ -374,5 +375,298 @@ func TestEnvKeyDoesNotLeakToOverrideEndpoint(t *testing.T) {
 	}
 	if got := soAPIKeyFor(soEndpointDefaultBase); got != "sk-live-secret" {
 		t.Fatalf("baked endpoint lost its env key: %q", got)
+	}
+}
+
+func TestAboveLowR3H2PoolUsesEveryProviderKey(t *testing.T) {
+	resetRouterForTest(t)
+	t.Setenv("WALSY_SO_MODE", soModeAdvisory)
+	var k1Hits, k2Hits int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if atomic.AddInt32(&k1Hits, 1) == 1 {
+			http.Error(w, "revoked", http.StatusUnauthorized)
+			return
+		}
+		atomic.AddInt32(&k2Hits, 1)
+		_, _ = w.Write([]byte(`{"answers":{"gate":{"type":"choice","choice":"yes","confidence":0.9,"probabilities":{"yes":0.9,"no":0.1}}}}`))
+	}))
+	defer srv.Close()
+	if err := saveCustomProvider("p", srv.URL, "P_KEY_ENV"); err != nil {
+		t.Fatal(err)
+	}
+	if err := addKey("p", "key-one-123456"); err != nil {
+		t.Fatal(err)
+	}
+	if err := addKey("p", "key-two-123456"); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveModels(map[string][]string{"p": {"m"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveCombo([]stateStep{{Provider: "p", Model: "m"}, {Provider: "p", Model: "m"}}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := soConfig{endpoint: soEndpointDefaultBase, client: srv.Client()}
+	pool := soPoolWith(cfg)
+	var keys []string
+	for _, c := range pool {
+		if c.Base == srv.URL && c.Model == "m" {
+			keys = append(keys, c.Key)
+		}
+	}
+	if len(keys) != 2 || keys[0] != "key-one-123456" || keys[1] != "key-two-123456" {
+		t.Fatalf("pool keys = %v, want both provider keys once each", keys)
+	}
+	q := soQuestion{Type: "choice", Criteria: map[string]string{"yes": "admit", "no": "pass"}}
+	d := askSOQOnceWith(cfg, `{"prompt":"hi"}`, q)
+	if d.Choice != "yes" || atomic.LoadInt32(&k1Hits) != 2 || atomic.LoadInt32(&k2Hits) != 1 {
+		t.Fatalf("failover = choice %q hits %d/%d, want yes after 2 attempts", d.Choice, k1Hits, k2Hits)
+	}
+}
+
+func TestAboveLowR3H3PerPostAttemptsAndPinnedFailureNotMasked(t *testing.T) {
+	resetRouterForTest(t)
+	t.Setenv("WALSY_SO_MODE", soModeAdvisory)
+	var comboHits, pinnedHits int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Model string `json:"model"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Model == "combo-model" {
+			atomic.AddInt32(&comboHits, 1)
+			_, _ = w.Write([]byte(`{"answers":{"gate":{"type":"choice","choice":"maybe","confidence":0.9}}}`))
+			return
+		}
+		atomic.AddInt32(&pinnedHits, 1)
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	oldBase := soEndpointDefaultBase
+	soEndpointDefaultBase = srv.URL
+	t.Cleanup(func() { soEndpointDefaultBase = oldBase })
+	if err := saveCustomProvider("combo-provider", srv.URL, "COMBO_KEY_ENV"); err != nil {
+		t.Fatal(err)
+	}
+	if err := addKey("combo-provider", "combo-key-123456"); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveCombo([]stateStep{{Provider: "combo-provider", Model: "combo-model"}}); err != nil {
+		t.Fatal(err)
+	}
+	soAttemptMu.Lock()
+	soAttemptN = 0
+	soAttemptMu.Unlock()
+	cfg := soConfig{endpoint: srv.URL, client: srv.Client(), key: "pinned-key-123456"}
+	q := soQuestion{Type: "choice", Criteria: map[string]string{"yes": "do it", "no": "skip"}}
+	d := askSOQOnceWith(cfg, `{"prompt":"hi"}`, q)
+	if d.Reason != "invalid-response" {
+		t.Fatalf("decision = %+v, want invalid-response", d)
+	}
+	if got := soAttemptNValue(); got != 2 {
+		t.Fatalf("attempts = %d, want 2 (one per candidate)", got)
+	}
+	if atomic.LoadInt32(&comboHits) != 1 || atomic.LoadInt32(&pinnedHits) != 1 {
+		t.Fatalf("candidate hits combo=%d pinned=%d, want 1/1", comboHits, pinnedHits)
+	}
+	routerMu.Lock()
+	defer routerMu.Unlock()
+	if b := routerState.breakers["systemone"]; b.failures != 1 {
+		t.Fatalf("pinned systemone failures = %d, want 1", b.failures)
+	}
+	if b := routerState.breakers[providerBreakerKey("combo-provider", "combo-model")]; b.failures != 0 {
+		t.Fatalf("combo provider failures = %d, want 0", b.failures)
+	}
+}
+
+func soAttemptNValue() int { soAttemptMu.Lock(); defer soAttemptMu.Unlock(); return soAttemptN }
+
+func TestAboveLowR3H4SharedSOBudgetAcrossLogicalCalls(t *testing.T) {
+	resetRouterForTest(t)
+	t.Setenv("WALSY_SO_MODE", soModeAdvisory)
+	oldTimeout, oldEnf := soTimeout, soEnforcingTimeout
+	soTimeout, soEnforcingTimeout = 15*time.Millisecond, 15*time.Millisecond
+	t.Cleanup(func() { soTimeout, soEnforcingTimeout = oldTimeout, oldEnf })
+	var posts int32
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&posts, 1)
+		time.Sleep(80 * time.Millisecond)
+		_, _ = w.Write([]byte(`{"answers":{"gate":{"type":"choice","choice":"yes","confidence":0.9}}}`))
+	}))
+	defer slow.Close()
+	soAttemptMu.Lock()
+	soAttemptN = 0
+	soAttemptMu.Unlock()
+	cfg := soConfig{endpoint: slow.URL, client: slow.Client()}
+	q := soQuestion{Type: "choice", Criteria: map[string]string{"yes": "do it", "no": "skip"}}
+	budget := newSOBudget()
+	first := askSOQWithBudget(cfg, `{"prompt":"hi"}`, q, budget)
+	if !first.TimedOut {
+		t.Fatalf("first decision = %+v, want TimedOut", first)
+	}
+	second := askSOQWithBudget(cfg, `{"prompt":"hi"}`, q, budget)
+	if second.Reason != "so-budget" || atomic.LoadInt32(&posts) != 1 || soAttemptNValue() != 1 {
+		t.Fatalf("second = %+v posts=%d attempts=%d, want so-budget after 1 POST", second, posts, soAttemptNValue())
+	}
+
+	resetRouterForTest(t)
+	t.Setenv("WALSY_SO_MODE", soModeAdvisory)
+	t.Setenv("WALSY_ROUTER_TOKEN_BUDGET", "1")
+	var b1, b2 int32
+	fast := func(counter *int32, body string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			atomic.AddInt32(counter, 1)
+			_, _ = w.Write([]byte(body))
+		}))
+	}
+	s1 := fast(&b1, `{"answers":{},"usage":{"prompt_tokens":1}}`)
+	defer s1.Close()
+	s2 := fast(&b2, `{"answers":{"gate":{"type":"choice","choice":"yes","confidence":0.9}}}`)
+	defer s2.Close()
+	if err := saveCustomProvider("p1", s1.URL, "P1_KEY_ENV"); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveCustomProvider("p2", s2.URL, "P2_KEY_ENV"); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveCombo([]stateStep{{Provider: "p1", Model: "m1"}, {Provider: "p2", Model: "m2"}}); err != nil {
+		t.Fatal(err)
+	}
+	cfg2 := soConfig{endpoint: soEndpointDefaultBase, client: http.DefaultClient}
+	d := askSOQOnceWith(cfg2, `{"prompt":"hi"}`, q)
+	if d.Reason != "so-budget" || atomic.LoadInt32(&b1) != 1 || atomic.LoadInt32(&b2) != 0 {
+		t.Fatalf("token cap = %+v hits %d/%d, want so-budget after one candidate", d, b1, b2)
+	}
+}
+
+func TestAboveLowR3H5PoolBreakerPinnedOrderAndNoulSweep(t *testing.T) {
+	resetRouterForTest(t)
+	t.Setenv("WALSY_SO_MODE", soModeAdvisory)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "down", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	if err := saveCustomProvider("combo-provider", srv.URL, "C_KEY_ENV"); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveCombo([]stateStep{{Provider: "combo-provider", Model: "combo-model"}}); err != nil {
+		t.Fatal(err)
+	}
+	key := providerBreakerKey("combo-provider", "combo-model")
+	for i := 0; i < 20 && !routerBreakerOpen(key); i++ {
+		routerRecord(key, false, time.Millisecond)
+	}
+	if !routerBreakerOpen(key) {
+		t.Fatal("setup: combo-provider breaker did not open")
+	}
+	pool := soPoolWith(soConfig{endpoint: soEndpointDefaultBase})
+	for _, c := range pool {
+		if c.Name == "combo-provider" {
+			t.Fatalf("open combo-provider breaker candidate still in pool: %+v", c)
+		}
+	}
+	pool = soPoolWith(soConfig{endpoint: soEndpointDefaultBase, key: "pinned-key"})
+	if len(pool) == 0 || pool[0].Name != "systemone" || pool[0].Key != "pinned-key" {
+		t.Fatalf("pinned candidate not first: %+v", pool)
+	}
+
+	resetRouterForTest(t)
+	t.Setenv("WALSY_SO_MODE", soModeAdvisory)
+	var h1, h2 int32
+	noul := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&h1, 1)
+		_, _ = w.Write([]byte(`{"answers":{"gate":{"type":"noul","noul":0.7}}}`))
+	}))
+	defer noul.Close()
+	yes := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&h2, 1)
+		_, _ = w.Write([]byte(`{"answers":{"gate":{"type":"choice","choice":"yes","confidence":0.9,"probabilities":{"yes":0.9,"no":0.1}}}}`))
+	}))
+	defer yes.Close()
+	if err := saveCustomProvider("p1", noul.URL, "P1_KEY_ENV"); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveCustomProvider("p2", yes.URL, "P2_KEY_ENV"); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveCombo([]stateStep{{Provider: "p1", Model: "m1"}, {Provider: "p2", Model: "m2"}}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := soConfig{endpoint: soEndpointDefaultBase, client: http.DefaultClient}
+	q := soQuestion{Type: "choice", Criteria: map[string]string{"yes": "do it", "no": "skip"}}
+	d := askSOQOnceWith(cfg, `{"prompt":"hi"}`, q)
+	if d.Choice != "yes" || atomic.LoadInt32(&h1) != 1 || atomic.LoadInt32(&h2) != 1 {
+		t.Fatalf("noul sweep = %+v hits %d/%d, want later yes", d, h1, h2)
+	}
+	resetRouterForTest(t)
+	t.Setenv("WALSY_SO_MODE", soModeAdvisory)
+	if err := saveCustomProvider("p1", noul.URL, "P1_KEY_ENV"); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveCombo([]stateStep{{Provider: "p1", Model: "m1"}}); err != nil {
+		t.Fatal(err)
+	}
+	d = askSOQOnceWith(cfg, `{"prompt":"hi"}`, q)
+	if d.AnswerType != "noul" || d.Choice != "" {
+		t.Fatalf("noul-only = %+v, want noul decision", d)
+	}
+}
+
+func TestAboveLowR3J1SemaphoreRejectDoesNotRecordHealth(t *testing.T) {
+	resetRouterForTest(t)
+	soAttemptMu.Lock()
+	soAttemptN = 0
+	soAttemptMu.Unlock()
+	soSem <- struct{}{}
+	soSem <- struct{}{}
+	q := soQuestion{Type: "choice", Criteria: map[string]string{"yes": "do it", "no": "skip"}}
+	d := askSOQ(`{"prompt":"hi"}`, q)
+	<-soSem
+	<-soSem
+	if d.Reason != "so-guard" || soAttemptNValue() != 0 {
+		t.Fatalf("semaphore reject = %+v attempts=%d, want so-guard with 0 attempts", d, soAttemptNValue())
+	}
+	routerMu.Lock()
+	_, exists := routerState.breakers["systemone"]
+	routerMu.Unlock()
+	if exists {
+		t.Fatal("semaphore rejection recorded systemone health")
+	}
+	w33_Home(t)
+	t.Setenv("WALSY_SO_MODE", soModeAdvisory)
+	srv, _ := w33_SO(t, func([]byte) string {
+		return `{"answers":{"gate":{"type":"choice","choice":"yes","confidence":0.9,"probabilities":{"yes":0.9,"no":0.1}}}}`
+	})
+	w33_Attach(t, srv)
+	routerReset()
+	d = askSOQ(`{"prompt":"hi"}`, q)
+	if d.Choice != "yes" || soAttemptNValue() != 1 {
+		t.Fatalf("valid SO after drain = %+v attempts=%d, want yes/1", d, soAttemptNValue())
+	}
+}
+
+func TestAboveLowR232PoolUsesModelsRegistry(t *testing.T) {
+	resetRouterForTest(t)
+	t.Setenv("WALSY_SO_MODE", soModeAdvisory)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+	if err := saveCustomProvider("p", srv.URL, "P_KEY_ENV"); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveModels(map[string][]string{"p": {"registry-model"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveCombo([]stateStep{{Provider: "p"}}); err != nil {
+		t.Fatal(err)
+	}
+	pool := soPoolWith(soConfig{endpoint: soEndpointDefaultBase})
+	var got string
+	for _, c := range pool {
+		if c.Name == "p" {
+			got = c.Model
+		}
+	}
+	if got != "registry-model" {
+		t.Fatalf("pool model = %q, want registry-model via comboModel", got)
 	}
 }

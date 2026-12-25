@@ -33,6 +33,7 @@ type routerAdmissionMeter struct {
 	poolEvents  []routerAdmitEvent
 	inflight    map[string]int
 	poolFlight  int
+	maxWindow   time.Duration
 }
 
 // RouterAdmission is the process-local quota gate. It never blocks: a caller
@@ -126,21 +127,28 @@ func (a *RouterAdmission) Admit(scope, pin string, tokens int, q RouterQuota, no
 	if q.WindowSeconds <= 0 {
 		q.WindowSeconds = int(routerQuotaDefaultWindow / time.Second)
 	}
-	cutoff := now.Add(-time.Duration(q.WindowSeconds) * time.Second)
-	events := pruneRouterAdmitEvents(m.scopeEvents[scope], cutoff)
+	window := time.Duration(q.WindowSeconds) * time.Second
+	if window > m.maxWindow {
+		m.maxWindow = window
+	}
+	cutoff := now.Add(-window)
+	retention := now.Add(-m.maxWindow)
+	events := pruneRouterAdmitEvents(m.scopeEvents[scope], retention)
 	m.scopeEvents[scope] = events
-	m.poolEvents = pruneRouterAdmitEvents(m.poolEvents, cutoff)
+	m.poolEvents = pruneRouterAdmitEvents(m.poolEvents, retention)
+	ownRPM, ownTokens := routerAdmitWindow(events, cutoff)
+	poolRPM, poolTokens := routerAdmitWindow(m.poolEvents, cutoff)
 
-	if q.RPM > 0 && len(events) >= q.RPM {
+	if q.RPM > 0 && ownRPM >= q.RPM {
 		return nil, "rpm"
 	}
-	if q.TPM > 0 && sumRouterAdmitTokens(events)+tokens > q.TPM {
+	if q.TPM > 0 && ownTokens+tokens > q.TPM {
 		return nil, "tpm"
 	}
-	if q.PublicRPM > 0 && len(m.poolEvents) >= q.PublicRPM {
+	if q.PublicRPM > 0 && poolRPM >= q.PublicRPM {
 		return nil, "public_rpm"
 	}
-	if q.PublicTPM > 0 && sumRouterAdmitTokens(m.poolEvents)+tokens > q.PublicTPM {
+	if q.PublicTPM > 0 && poolTokens+tokens > q.PublicTPM {
 		return nil, "public_tpm"
 	}
 	if q.FairShare {
@@ -150,24 +158,16 @@ func (a *RouterAdmission) Admit(scope, pin string, tokens int, q RouterQuota, no
 		}
 		if limit > 1 {
 			active := 0
-			for name, evs := range m.scopeEvents {
-				// Prune every scope, not just the caller: idle scopes would
-				// otherwise stay "active" forever and starve the live ones.
-				evs = pruneRouterAdmitEvents(evs, cutoff)
-				if len(evs) == 0 {
-					delete(m.scopeEvents, name)
-				} else {
-					m.scopeEvents[name] = evs
-				}
-				if len(evs) > 0 {
+			for _, evs := range m.scopeEvents {
+				if c, _ := routerAdmitWindow(evs, cutoff); c > 0 {
 					active++
 				}
 			}
-			if len(events) == 0 {
+			if ownRPM == 0 {
 				active++
 			}
 			share := (limit + active - 1) / active
-			if len(events) >= share {
+			if ownRPM >= share {
 				return nil, "fairness"
 			}
 		}
@@ -190,6 +190,17 @@ func pruneRouterAdmitEvents(events []routerAdmitEvent, cutoff time.Time) []route
 		return events
 	}
 	return append([]routerAdmitEvent(nil), events[i:]...)
+}
+
+func routerAdmitWindow(events []routerAdmitEvent, cutoff time.Time) (int, int) {
+	count, tokens := 0, 0
+	for _, ev := range events {
+		if !ev.at.Before(cutoff) {
+			count++
+			tokens += ev.tokens
+		}
+	}
+	return count, tokens
 }
 
 func sumRouterAdmitTokens(events []routerAdmitEvent) int {

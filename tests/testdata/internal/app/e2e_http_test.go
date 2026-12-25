@@ -70,7 +70,7 @@ func htp_do(t *testing.T, client *http.Client, url, method string, body []byte, 
 	if body != nil {
 		rdr = bytes.NewReader(body)
 	}
-	req, err := http.NewRequest(method, url, rdr)
+	req, err := authHTTPNewRequest(method, url, rdr)
 	if err != nil {
 		t.Fatalf("build request: %v", err)
 	}
@@ -473,7 +473,7 @@ func TestHtpLatency1KiBProxyRoundTrip(t *testing.T) {
 	ttfbs := make([]time.Duration, 0, iters)
 	for i := 0; i < iters; i++ {
 		start := time.Now()
-		req, err := http.NewRequest(http.MethodPost, srv.URL, bytes.NewReader(body))
+		req, err := authHTTPNewRequest(http.MethodPost, srv.URL, bytes.NewReader(body))
 		if err != nil {
 			t.Fatalf("build request: %v", err)
 		}
@@ -515,7 +515,7 @@ func TestHtpLatency1KiBProxyRoundTrip(t *testing.T) {
 	// Same frames, fresh connection each time: includes the handler's bounded
 	// advisory wait, which the keep-alive numbers above also pay (plus the
 	// receipt append that follows every reply).
-	fresh := &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	fresh := &http.Client{Timeout: 15 * time.Second, Transport: authRoundTripper{base: &http.Transport{DisableKeepAlives: true}}}
 	defer fresh.CloseIdleConnections()
 	freshDurs := make([]time.Duration, 0, iters)
 	for i := 0; i < iters; i++ {
@@ -619,7 +619,7 @@ func TestHtpConcurrencyProbe(t *testing.T) {
 		n := conc * 4
 		client := &http.Client{
 			Timeout:   10 * time.Second,
-			Transport: &http.Transport{MaxIdleConns: 128, MaxIdleConnsPerHost: 128},
+			Transport: authRoundTripper{base: &http.Transport{MaxIdleConns: 128, MaxIdleConnsPerHost: 128}},
 		}
 		var (
 			wg     sync.WaitGroup
@@ -635,7 +635,12 @@ func TestHtpConcurrencyProbe(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				defer func() { <-sem }()
-				resp, err := client.Post(srv.URL, "application/json", bytes.NewReader(body))
+				req, err := authHTTPNewRequest(http.MethodPost, srv.URL, bytes.NewReader(body))
+				if err != nil {
+					panic(err)
+				}
+				req.Header.Set("Content-Type", "application/json")
+				resp, err := client.Do(req)
 				if err != nil {
 					mu.Lock()
 					if ne, ok := err.(net.Error); ok && ne.Timeout() {
@@ -921,7 +926,7 @@ func TestHtpRejectedRequestsConsumeNoSessionPin(t *testing.T) {
 	client := htp_client()
 
 	for i := 0; i < maxSessionPins+8; i++ {
-		req, err := http.NewRequest(http.MethodGet, srv.URL, nil)
+		req, err := authHTTPNewRequest(http.MethodGet, srv.URL, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1096,7 +1101,7 @@ func w03_frame(id int, state string) []byte {
 
 func w03_postMCP(client *http.Client, url string, frame []byte) (int, time.Duration, []byte, error) {
 	send := func() (*http.Response, error) {
-		req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(frame))
+		req, err := authHTTPNewRequest(http.MethodPost, url, bytes.NewReader(frame))
 		if err != nil {
 			return nil, err
 		}
@@ -1499,7 +1504,7 @@ func TestSimF6(t *testing.T) {
 		}
 		last = at
 	}
-	fbReq, err := http.NewRequest(http.MethodPost, base+"/api/feedback", strings.NewReader(`{"text":"sim"}`))
+	fbReq, err := authHTTPNewRequest(http.MethodPost, base+"/api/feedback", strings.NewReader(`{"text":"sim"}`))
 	if err != nil {
 		t.Fatalf("feedback request: %v", err)
 	}
@@ -1687,7 +1692,7 @@ func w25_do(t *testing.T, method, url, body, origin string) string {
 	if body != "" {
 		r = strings.NewReader(body)
 	}
-	req, err := http.NewRequest(method, url, r)
+	req, err := authHTTPNewRequest(method, url, r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2174,7 +2179,7 @@ func TestGapTransportHTTPOriginPolicy(t *testing.T) {
 		{"://bad", "", false},
 	}
 	for _, tc := range cases {
-		r := httptest.NewRequest(http.MethodPost, "/", nil)
+		r := authTestRequest(http.MethodPost, "/", nil)
 		r.Host = tc.host
 		if r.Host == "" {
 			r.Host = "127.0.0.1:8080"
@@ -2189,7 +2194,7 @@ func TestGapTransportHTTPOriginPolicy(t *testing.T) {
 
 	post := func(origin string) int {
 		t.Helper()
-		r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("not-json"))
+		r := authTestRequest(http.MethodPost, "/", strings.NewReader("not-json"))
 		r.Host = "127.0.0.1:8080"
 		if origin != "" {
 			r.Header.Set("Origin", origin)
@@ -2217,13 +2222,13 @@ func TestGapTransportHTTPOriginPolicy(t *testing.T) {
 // the Allow header on the rejected non-POST method.
 func TestGapTransportHTTPHandlerErrorEdges(t *testing.T) {
 	rec := httptest.NewRecorder()
-	mcpHTTPHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader("not-json")))
+	mcpHTTPHandler().ServeHTTP(rec, authTestRequest(http.MethodPost, "/", strings.NewReader("not-json")))
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid JSON-RPC") {
 		t.Fatalf("malformed frame = %d %q, want 400 invalid JSON-RPC", rec.Code, rec.Body.String())
 	}
 
 	frame := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x"}}`
-	r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(frame))
+	r := authTestRequest(http.MethodPost, "/", strings.NewReader(frame))
 	r.Header.Set(mcpMethodHeader, "initialize")
 	rec = httptest.NewRecorder()
 	mcpHTTPHandler().ServeHTTP(rec, r)
@@ -2232,7 +2237,7 @@ func TestGapTransportHTTPHandlerErrorEdges(t *testing.T) {
 	}
 
 	rec = httptest.NewRecorder()
-	mcpHTTPHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	mcpHTTPHandler().ServeHTTP(rec, authTestRequest(http.MethodGet, "/", nil))
 	if rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != http.MethodPost {
 		t.Fatalf("GET = %d Allow=%q, want 405 Allow=POST", rec.Code, rec.Header().Get("Allow"))
 	}
@@ -2399,7 +2404,7 @@ func TestGapTransportUnixDialFailureTransparentEOF(t *testing.T) {
 }
 
 func gapTransportDashJSONRequest(method, path, body string) *http.Request {
-	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r := authTestRequest(method, path, strings.NewReader(body))
 	r.Host = "127.0.0.1:8787"
 	r.Header.Set("Content-Type", "application/json")
 	return r
@@ -2445,7 +2450,7 @@ func TestHTTPRelayAuditBothDirections(t *testing.T) {
 	defer routerReset()
 
 	frame := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{}}}`)
-	r := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(frame))
+	r := authTestRequest(http.MethodPost, "/", bytes.NewReader(frame))
 	r.Header.Set(mcpProtocolVersionHeader, "2025-06-18")
 	rec := httptest.NewRecorder()
 	mcpHTTPHandler().ServeHTTP(rec, r)
@@ -2481,7 +2486,7 @@ func TestHTTPRelayAuditMalformed(t *testing.T) {
 	routerReset()
 	defer routerReset()
 
-	r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("{not-json"))
+	r := authTestRequest(http.MethodPost, "/", strings.NewReader("{not-json"))
 	rec := httptest.NewRecorder()
 	mcpHTTPHandler().ServeHTTP(rec, r)
 	if rec.Code != http.StatusBadRequest {
@@ -2732,7 +2737,7 @@ func w21_Call(t *testing.T, h http.Handler, frame string) (int, string) {
 	t.Helper()
 	srv := httptest.NewServer(h)
 	defer srv.Close()
-	resp, err := http.Post(srv.URL, "application/json", strings.NewReader(frame))
+	resp, err := authHTTPPost(srv.URL, "application/json", strings.NewReader(frame))
 	if err != nil {
 		t.Fatalf("POST to MCP handler: %v", err)
 	}
@@ -2919,6 +2924,13 @@ func htp_localFallback(t *testing.T, state string, soHandler http.HandlerFunc) {
 	t.Setenv("WALSY_ROUTER_V2", "on")
 	t.Setenv("WALSY_SO_MODE", "")
 	t.Setenv("EVREN_API_KEY", "htp-local-fallback")
+	scopePath, err := RouterScopeConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SaveRouterScopeConfig(scopePath, RouterScopeConfigFile{Scopes: map[string]RouterScopeConfig{}}); err != nil {
+		t.Fatal(err)
+	}
 	so := httptest.NewServer(soHandler)
 	t.Cleanup(so.Close)
 	oldEndpoint, oldTimeout := soEndpoint, soTimeout

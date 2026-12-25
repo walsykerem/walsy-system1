@@ -117,7 +117,11 @@ func testComboDecisionSharedEndpoint(t *testing.T, backstop bool) {
 	mu.Lock()
 	got := slices.Clone(order)
 	mu.Unlock()
-	if want := []string{"model-one", winner}; !slices.Equal(got, want) {
+	want := []string{"model-one", winner}
+	if backstop {
+		want = []string{winner}
+	}
+	if !slices.Equal(got, want) {
 		t.Fatalf("requested models = %v, want %v", got, want)
 	}
 	if d.Choice != "yes" || d.Conf != 0.95 {

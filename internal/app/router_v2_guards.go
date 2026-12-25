@@ -7,7 +7,20 @@ import (
 // routeV2Guarded runs the V2 guards that depend on runtime state: per-scope
 // desired config, hard input caps, quota admission, envelope score and a per-
 // call deadline. V1 callers never reach it.
+func routeV2RolloutKey(state string, e stateEnvelope) string {
+	if e.SessionID != "" {
+		return e.SessionID
+	}
+	return state
+}
+
 func routeV2Guarded(state string, e stateEnvelope, set CandidateSet, policy RouterPolicy, ask func(string, soQuestion) soDecision) (routeResult, bool) {
+	if len(set.Items) == 0 {
+		return routeResult{}, false
+	}
+	if !SelectRollout(policy.Rollout, routeV2RolloutKey(state, e)) {
+		return routeResult{}, false
+	}
 	scope, ok := NormalizeRouterScope(e.Scope)
 	if !ok {
 		return routerV2GuardResult("scope", set, policy, nil), true
@@ -39,6 +52,9 @@ func routeV2Guarded(state string, e stateEnvelope, set CandidateSet, policy Rout
 	if policy.MaxInputTokens > 0 && tokens > policy.MaxInputTokens {
 		routerLocalMeter.Observe(scope, tokens, true, false)
 		return routerV2GuardResult(routerReasonInputCap, set, policy, nil), true
+	}
+	if policy.Rollout.Mode == "shadow" {
+		return routeV2(state, e, set, policy, ask)
 	}
 	lease, reason := routerAdmission.Admit(scope, "", tokens, quota, time.Now())
 	if reason != "" {

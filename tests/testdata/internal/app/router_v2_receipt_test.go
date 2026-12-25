@@ -1,6 +1,8 @@
 package app
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -183,69 +185,44 @@ func TestRouterReceiptSymlinkRejected(t *testing.T) {
 	}
 }
 
-func TestRawJEVScanRejectsSecrets(t *testing.T) {
-	cases := []struct {
-		name string
-		rec  RawJEVRecord
-		bad  string
-	}{
-		{"bearer", RawJEVRecord{Reason: "Authorization: Bearer abcdefgh123456"}, "abcdefgh123456"},
-		{"sk key", RawJEVRecord{Choice: "sk-abcdef1234567890"}, "sk-abcdef1234567890"},
-		{"evren key", RawJEVRecord{Reason: "evren_abcdef1234567890"}, "evren_abcdef1234567890"},
-		{"gsk key", RawJEVRecord{Reason: "gsk_abcdefgh12345678"}, "gsk_abcdefgh12345678"},
-		{"private key", RawJEVRecord{Reason: "-----BEGIN RSA PRIVATE KEY-----"}, "PRIVATE KEY"},
-		{"email", RawJEVRecord{Reason: "contact user@example.com"}, "user@example.com"},
-		{"oversized", RawJEVRecord{Stage: strings.Repeat("a", routerRawTraceMaxRunes+1)}, ""},
+func TestRouterDecisionJEVHashMatchesDecisionFields(t *testing.T) {
+	d := RouterDecision{Status: RouterSelected, Selected: "tool.a", JEVChoice: "tool.a", Stage: "final"}
+	sum := sha256.Sum256([]byte("selected\x00tool.a\x00tool.a\x00final"))
+	want := hex.EncodeToString(sum[:])
+	if got := routerDecisionJEVHash(d); got != want {
+		t.Fatalf("hash = %q, want %q", got, want)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			err := ScanRawJEV(tc.rec)
-			if err == nil {
-				t.Fatalf("scan allowed %s", tc.name)
-			}
-			if tc.bad != "" && strings.Contains(err.Error(), tc.bad) {
-				t.Fatalf("error leaks rejected value: %v", err)
-			}
-		})
-	}
-	if err := ScanRawJEV(RawJEVRecord{Stage: "stage1", Choice: "tool.a", Reason: "highest score", Probabilities: map[string]float64{"tool.a": 0.9}}); err != nil {
-		t.Fatalf("clean record rejected: %v", err)
+	if len(routerDecisionJEVHash(d)) != 64 {
+		t.Fatalf("hash length = %d, want 64", len(routerDecisionJEVHash(d)))
 	}
 }
 
-func TestRawJEVWriteDisabledByDefault(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state", "raw-jev.jsonl")
-	t.Setenv(routerRawTraceEnv, "")
-	if err := WriteRawJEV(path, RawJEVRecord{Reason: "Bearer abcdefgh123456"}); err != nil {
-		t.Fatalf("disabled write returned error: %v", err)
+func TestRouterV2DoesNotWriteRawTraceFile(t *testing.T) {
+	t.Setenv("WALSY_ROUTER_RAW", "on")
+	t.Setenv("HOME", t.TempDir())
+	set := NewCandidateSet("test", []Candidate{
+		{ID: "tool.a", Kind: "tool", Name: "A", Risk: "low", Available: true, Verified: true},
+	})
+	ask := func(string, soQuestion) soDecision {
+		return soDecision{Choice: "tool.a", Conf: 0.95, Probabilities: map[string]float64{"tool.a": 0.95}}
 	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("disabled write created file: %v", err)
+	res, ok := routeV2("pick", stateEnvelope{}, set, DefaultRouterPolicy(), ask)
+	if !ok {
+		t.Fatal("routeV2 failed")
 	}
-}
-
-func TestRawJEVWriteEnabledWritesLine(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state", "raw-jev.jsonl")
-	t.Setenv(routerRawTraceEnv, "on")
-	if err := WriteRawJEV(path, RawJEVRecord{Stage: "stage1", Choice: "tool.a", Confidence: 0.9}); err != nil {
+	_ = res
+	dir := filepath.Join(os.Getenv("HOME"), routerDir)
+	if _, err := os.Stat(filepath.Join(dir, "raw-jev.jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("raw-jev.jsonl stat err = %v, want not exist", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if perm := info.Mode().Perm(); perm != 0600 {
-		t.Fatalf("file perm = %o, want 0600", perm)
-	}
-	if err := WriteRawJEV(path, RawJEVRecord{Reason: "sk-abcdef1234567890"}); err == nil {
-		t.Fatal("enabled write accepted a secret")
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Count(string(raw), "\n") != 1 {
-		t.Fatalf("secret write reached disk: %q", raw)
+	for _, e := range entries {
+		if e.Type().IsRegular() {
+			t.Fatalf("unexpected regular file %s", e.Name())
+		}
 	}
 }
 

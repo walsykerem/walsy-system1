@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -270,8 +271,8 @@ func TestLoadReceiptChainAcceptsInitialEmptyStore(t *testing.T) {
 		t.Fatalf("lock FIFO was replaced: %v %v", err, st)
 	}
 
-	// A store written by a build without the redacted evidence keys must stay
-	// verifiable and appendable after the upgrade, not be dropped as tampering.
+	// An unsigned legacy ledger is incompatible: loading fails closed and
+	// leaves every byte untouched instead of minting a replacement key.
 	t.Run("legacy lines survive the upgrade", func(t *testing.T) {
 		t.Setenv("HOME", t.TempDir())
 		path, err := receiptStorePath()
@@ -297,35 +298,26 @@ func TestLoadReceiptChainAcceptsInitialEmptyStore(t *testing.T) {
 			prev = sum[:]
 			lines = append(lines, string(body))
 		}
-		if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0600); err != nil {
+		original := []byte(strings.Join(lines, "\n") + "\n")
+		if err := os.WriteFile(path, original, 0600); err != nil {
 			t.Fatal(err)
 		}
-		hp, err := receiptHeadPath()
+		if c := loadReceiptChain(); c != nil {
+			t.Fatalf("unsigned legacy store loaded: %+v", c)
+		}
+		got, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := os.Lstat(hp); !os.IsNotExist(err) {
-			t.Fatalf("test setup: sidecar must be absent: %v", err)
+		if !bytes.Equal(got, original) {
+			t.Fatal("failed legacy load rewrote the store")
 		}
-		c := loadReceiptChain()
-		if c == nil {
-			t.Fatal("a legacy store must load after the upgrade")
-		}
-		if c.seq != 2 {
-			t.Fatalf("seq = %d, want 2", c.seq)
-		}
-		gotHead, err := os.ReadFile(hp)
+		kp, err := receiptLedgerKeyPath()
 		if err != nil {
-			t.Fatalf("legacy load did not repair sidecar: %v", err)
+			t.Fatal(err)
 		}
-		if want := hex.EncodeToString(prev) + "\n"; string(gotHead) != want {
-			t.Fatalf("repaired sidecar = %q, want %q", gotHead, want)
-		}
-		if _, err := c.appendReceipt(receipt{Event: "decision", Decision: decPin}); err != nil {
-			t.Fatalf("append after legacy lines: %v", err)
-		}
-		if got := loadReceiptChain(); got == nil || got.seq != 3 {
-			t.Fatalf("reloaded chain = %v, want seq 3", got)
+		if _, err := os.Lstat(kp); !os.IsNotExist(err) {
+			t.Fatalf("legacy load minted a replacement key: %v", err)
 		}
 	})
 }

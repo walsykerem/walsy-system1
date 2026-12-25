@@ -654,7 +654,7 @@ func c2RealClient() *http.Client {
 // does.
 func c2PostForm(t *testing.T, client *http.Client, target, origin string, form url.Values) (*http.Response, string) {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodPost, target, strings.NewReader(form.Encode()))
+	req, err := authHTTPNewRequest(http.MethodPost, target, strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatal(err)
 	}

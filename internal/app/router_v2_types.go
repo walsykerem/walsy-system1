@@ -384,14 +384,3 @@ type routerReceipt struct {
 	Escalated     bool     `json:"escalated,omitempty"`
 	NextCandidate string   `json:"next_candidate,omitempty"`
 }
-
-// RawJEVRecord is the opt-in, short-retention raw decision trace. It is never
-// written unless WALSY_ROUTER_RAW=on and the secret scan passes.
-type RawJEVRecord struct {
-	Stage         string             `json:"stage"`
-	Choice        string             `json:"choice,omitempty"`
-	Confidence    float64            `json:"confidence,omitempty"`
-	Probabilities map[string]float64 `json:"probabilities,omitempty"`
-	Reason        string             `json:"reason,omitempty"`
-	ManifestHash  string             `json:"manifest_hash,omitempty"`
-}

@@ -26,6 +26,8 @@ func setForEnvelope(e stateEnvelope) CandidateSet {
 		}
 		if pol, tool, ok := mcpPolicyForItem(e.Item); ok {
 			c.Kind, c.Name, c.MCPPolicy = CandidateMCP, tool, pol
+			c.ID = mcpCandidateID(*pol, tool)
+			c.ToolSchemaHash = schemaHashForTool(tool)
 		}
 		items = append(items, c)
 	}
@@ -111,13 +113,31 @@ func mcpPolicyForItem(item string) (*MCPPolicy, string, bool) {
 		server, tool = name, item
 	}
 	pol, ok := servers[server]
+	if !ok && tool != "" && tool != "*" {
+		if name := firstMCPServerForTool(servers, tool); name != "" {
+			server = name
+			pol, ok = servers[server]
+		}
+	}
 	if !ok {
 		return nil, "", false
 	}
+	tool = strings.TrimSpace(tool)
 	pol.Server = server
 	pol.AllowedTools = append([]string(nil), pol.AllowedTools...)
 	pol.AllowedHosts = append([]string(nil), pol.AllowedHosts...)
 	return &pol, tool, true
+}
+
+func mcpCandidateID(pol MCPPolicy, tool string) string {
+	cp := pol
+	cp.AllowedTools = append([]string(nil), pol.AllowedTools...)
+	cp.AllowedHosts = append([]string(nil), pol.AllowedHosts...)
+	sort.Strings(cp.AllowedTools)
+	sort.Strings(cp.AllowedHosts)
+	b, _ := json.Marshal(cp)
+	sum := sha256.Sum256(b)
+	return "mcp:" + pol.Server + "/" + tool + ":" + hex.EncodeToString(sum[:])
 }
 
 var routerV2Cache = NewRouterCache(256)
@@ -151,11 +171,7 @@ func routeV2(state string, e stateEnvelope, set CandidateSet, policy RouterPolic
 	if len(set.Items) == 0 {
 		return routeResult{}, false
 	}
-	rolloutKey := state
-	if e.SessionID != "" {
-		rolloutKey = e.SessionID
-	}
-	if !SelectRollout(policy.Rollout, rolloutKey) {
+	if !SelectRollout(policy.Rollout, routeV2RolloutKey(state, e)) {
 		return routeResult{}, false
 	}
 	shadow := policy.Rollout.Mode == "shadow"
@@ -215,10 +231,10 @@ func routeV2(state string, e stateEnvelope, set CandidateSet, policy RouterPolic
 	}
 	dec := routeV2Select(state, e, set, policy, ask)
 	dec = stamp(dec, policy)
-	dec.RawJEVHash = routerRawHash(dec)
+	dec.RawJEVHash = routerDecisionJEVHash(dec)
 	// Never cache a no-decision (SO timeout, local fallback): it would outlive
 	// the outage that produced it and keep replaying the fallback pick.
-	if useCache && dec.Status != RouterNoDecision && dec.Stage != "local" {
+	if useCache && dec.Status != RouterNoDecision && dec.Stage != "local" && dec.Reason != "no-decision" {
 		routerV2Cache.Put(cacheKey, dec)
 	}
 	if shadow {
@@ -247,6 +263,15 @@ func routeV2(state string, e stateEnvelope, set CandidateSet, policy RouterPolic
 // routeV2Select is the pure part of V2: filter, narrow, ask and select. It has
 // no cache, session or rollout side effects, so a shadow policy can reuse it.
 func routeV2Select(state string, e stateEnvelope, set CandidateSet, policy RouterPolicy, ask func(string, soQuestion) soDecision) RouterDecision {
+	if narrowed, ok := applyRequestOverride(policy, e.Override); !ok {
+		return RouterDecision{
+			Status: RouterNoDecision, Reason: "override_conflict",
+			SnapshotHash: set.SnapshotHash, ManifestHash: set.ManifestHash,
+			PolicyHash: policy.Hash(), Candidates: set.IDs(),
+		}
+	} else {
+		policy = narrowed
+	}
 	signals := e.Signals.Codes()
 	manifestHash := set.ManifestHash
 	// Keep the input snapshot hash: it is the identity the cache key and receipt
@@ -287,9 +312,15 @@ func routeV2Select(state string, e stateEnvelope, set CandidateSet, policy Route
 		set.SnapshotHash = snapshotHash
 	}
 	hint := routerSignalHint(e.Signals, policy.SessionSignalWindowSeconds)
-	score := routerSOScore(state, hint, ask)
-	dec, err := SelectWithFallback(set, policy, state, score)
-	if err != nil {
+	run := routerSOScore(state, hint, ask)
+	dec, err := SelectWithFallback(set, policy, state, run.score)
+	if run.terminal != nil {
+		dec = *run.terminal
+		dec.SnapshotHash = set.SnapshotHash
+		dec.ManifestHash = manifestHash
+		dec.PolicyHash = policy.Hash()
+		dec.Candidates = set.IDs()
+	} else if err != nil {
 		dec = RouterDecision{Status: RouterNoDecision, Reason: "router_error",
 			SnapshotHash: set.SnapshotHash, ManifestHash: manifestHash,
 			PolicyHash: policy.Hash(), Candidates: set.IDs()}
@@ -369,10 +400,16 @@ func auditOverride(ov requestOverride) {
 	routerAudit("override", kv...)
 }
 
+type routerSOScoreRun struct {
+	score    func([]Candidate) map[string]float64
+	terminal *RouterDecision
+}
+
 // routerSOScore asks one choice question over the group. It is the only place
 // candidate labels and the signal hint reach System One.
-func routerSOScore(state, hint string, ask func(string, soQuestion) soDecision) func([]Candidate) map[string]float64 {
-	return func(group []Candidate) map[string]float64 {
+func routerSOScore(state, hint string, ask func(string, soQuestion) soDecision) *routerSOScoreRun {
+	run := &routerSOScoreRun{}
+	run.score = func(group []Candidate) map[string]float64 {
 		criteria := make(map[string]string, len(group))
 		for _, c := range group {
 			criteria[c.ID] = c.Kind.String() + " " + c.Name + hint
@@ -382,6 +419,14 @@ func routerSOScore(state, hint string, ask func(string, soQuestion) soDecision) 
 			Instructions: "Choose the one candidate that best completes the request. Answer only with a candidate id." + hint,
 			Criteria:     criteria,
 		})
+		if d.TimedOut {
+			run.terminal = &RouterDecision{Status: RouterNoDecision, Reason: "so-timeout", Stage: "so"}
+			return nil
+		}
+		if d.AnswerType == "noul" {
+			run.terminal = &RouterDecision{Status: RouterNeedsConfirmation, Reason: "so-noul", Stage: "so"}
+			return nil
+		}
 		if d.Reason != "" {
 			return nil
 		}
@@ -393,6 +438,7 @@ func routerSOScore(state, hint string, ask func(string, soQuestion) soDecision) 
 		}
 		return map[string]float64{d.Choice: d.Conf}
 	}
+	return run
 }
 
 // routerSignalHint is the only place request signals reach the decision engine:
@@ -412,7 +458,7 @@ func routerSignalHint(s *ContentSignals, windowSeconds int) string {
 	return hint
 }
 
-func routerRawHash(d RouterDecision) string {
+func routerDecisionJEVHash(d RouterDecision) string {
 	b := []byte(d.Status.String() + "\x00" + d.Selected + "\x00" + d.JEVChoice + "\x00" + d.Stage)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])

@@ -152,8 +152,9 @@ func checkMCPInstanceSingleOwnerAndLogClear(t *testing.T) {
 	if err := loser.Start(); err != nil {
 		t.Fatal(err)
 	}
-	if err := waitExit(loser, false); err != nil {
-		t.Fatalf("second process exit: %v; stderr=%s", err, loserErr.String())
+	err = waitExit(loser, false)
+	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 1 {
+		t.Fatalf("second process exit = %v, want exit code 1; stderr=%s", err, loserErr.String())
 	}
 	if !strings.Contains(loserErr.String(), "another walsy-system1 MCP process is running") {
 		t.Fatalf("second process stderr = %q, want single-owner refusal", loserErr.String())

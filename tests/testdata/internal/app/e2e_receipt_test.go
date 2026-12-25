@@ -465,12 +465,17 @@ func rcp_writeFixedChain(t *testing.T, home string, n int) string {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
+	key := []byte("01234567890123456789012345678901")
+	if err := os.WriteFile(filepath.Join(dir, "receipt.chain.key"), key, 0600); err != nil {
+		t.Fatal(err)
+	}
 	var prev []byte
 	var buf bytes.Buffer
 	for i := 0; i < n; i++ {
 		r := receipt{Seq: i + 1, Nonce: fmt.Sprintf("n%03d", i), Prev: hex.EncodeToString(prev),
 			Event: "decision", Decision: decPin, Reason: "so-admit", Method: "tools/call",
 			Tool: fmt.Sprintf("t%03d", i), ResponseID: "none", Choice: "redacted"}
+		r.Signature = receiptSignatureWithPin(r, key)
 		body, err := canonicalJSON(r)
 		if err != nil {
 			t.Fatal(err)
@@ -809,7 +814,15 @@ func TestSimReceiptRotationPreservesChain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	vc := verifyReceiptChain(raw, true)
+	kp, err := receiptLedgerKeyPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := readReceiptLedgerKey(kp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vc := verifyReceiptChain(raw, true, key)
 	if vc == nil || vc.seq != n || hex.EncodeToString(vc.head) != head {
 		t.Fatalf("verify after rotation: got %v want seq=%d head=%s", vc, n, head)
 	}
@@ -1071,12 +1084,17 @@ func TestReceiptFix9OversizedStoreMigrates(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)
 	}
+	key := []byte("01234567890123456789012345678901")
+	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "receipt.chain.key"), key, 0600); err != nil {
+		t.Fatal(err)
+	}
 	var store []byte
 	var prev []byte
 	const n = 30
 	for i := 1; i <= n; i++ {
 		r := receipt{Seq: i, Prev: hex.EncodeToString(prev), Event: "decision",
 			FrameID: strings.Repeat("x", 100), ResponseID: "none"}
+		r.Signature = receiptSignatureWithPin(r, key)
 		body, err := canonicalJSON(r)
 		if err != nil {
 			t.Fatal(err)
@@ -1224,7 +1242,15 @@ func TestReceiptFix9RecoversSegmentHeaderLostToCrash(t *testing.T) {
 		t.Fatal("no rotation observed")
 	}
 	archive := filepath.Join(filepath.Dir(path), fmt.Sprintf("receipt.chain.%d.archive", baseSeq))
-	if archived, err := os.ReadFile(archive); err != nil || verifyReceiptChain(archived, false) == nil {
+	kp, err := receiptLedgerKeyPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := readReceiptLedgerKey(kp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if archived, err := os.ReadFile(archive); err != nil || verifyReceiptChain(archived, false, key) == nil {
 		t.Fatalf("rotation archive missing or invalid: %v", err)
 	}
 
@@ -1454,10 +1480,15 @@ func fix9WriteOverCapStore(t *testing.T, n int) (string, string, string) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)
 	}
+	key := []byte("01234567890123456789012345678901")
+	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "receipt.chain.key"), key, 0600); err != nil {
+		t.Fatal(err)
+	}
 	var store, prev []byte
 	for i := 1; i <= n; i++ {
 		r := receipt{Seq: i, Prev: hex.EncodeToString(prev), Event: "decision",
 			FrameID: strings.Repeat("x", 100), ResponseID: "none"}
+		r.Signature = receiptSignatureWithPin(r, key)
 		body, err := canonicalJSON(r)
 		if err != nil {
 			t.Fatal(err)

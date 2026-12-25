@@ -42,7 +42,7 @@ func TestHTTPPostJSONRPC(t *testing.T) {
 	defer srv.Close()
 
 	frame := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x"}}`)
-	req, err := http.NewRequest(http.MethodPost, "http://"+addr, bytes.NewReader(frame))
+	req, err := authHTTPNewRequest(http.MethodPost, "http://"+addr, bytes.NewReader(frame))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestHTTPUpstreamProxy(t *testing.T) {
 
 	frame := []byte(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"x"}}`)
 	rec := httptest.NewRecorder()
-	mcpHTTPHandlerUpstream(up.URL).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(frame)))
+	mcpHTTPHandlerUpstream(up.URL).ServeHTTP(rec, authTestRequest(http.MethodPost, "/", bytes.NewReader(frame)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d", rec.Code)
 	}
@@ -109,7 +109,7 @@ func TestHTTPSEP2243Mirror(t *testing.T) {
 	routerReset()
 	defer routerReset()
 	frame := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x"}}`)
-	r := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(frame))
+	r := authTestRequest(http.MethodPost, "/", bytes.NewReader(frame))
 	r.Header.Set(mcpMethodHeader, "tools/call")
 	r.Header.Set(mcpNameHeader, "x")
 	rec := httptest.NewRecorder()
@@ -130,7 +130,7 @@ func (failingReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
 // status (which net/http renders as a 200 with no frame).
 func TestHTTPUnreadableBodyRejected(t *testing.T) {
 	rec := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPost, "/", nil)
+	r := authTestRequest(http.MethodPost, "/", nil)
 	r.Body = io.NopCloser(failingReader{})
 	mcpHTTPHandler().ServeHTTP(rec, r)
 	if rec.Code != http.StatusBadRequest {
@@ -140,7 +140,7 @@ func TestHTTPUnreadableBodyRejected(t *testing.T) {
 
 func TestProxyHTTPFailureEchoesID(t *testing.T) {
 	body := []byte(`{"jsonrpc":"2.0","id":42,"method":"tools/list"}`)
-	r := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
+	r := authTestRequest(http.MethodPost, "/", bytes.NewReader(body))
 	res := proxyHTTP(context.Background(), "http://127.0.0.1:1/mcp", body, r)
 	if res.status != http.StatusOK {
 		t.Fatalf("want 200, got %d", res.status)
@@ -179,7 +179,7 @@ func TestProxyHTTPExactCapUpstream(t *testing.T) {
 	defer up.Close()
 
 	reqBody := []byte(`{"jsonrpc":"2.0","id":11,"method":"tools/list"}`)
-	r := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(reqBody))
+	r := authTestRequest(http.MethodPost, "/", bytes.NewReader(reqBody))
 	res := proxyHTTP(context.Background(), up.URL, reqBody, r)
 	if res.status != http.StatusOK {
 		t.Fatalf("want 200, got %d", res.status)
@@ -198,7 +198,7 @@ func TestProxyHTTPOversizedUpstream(t *testing.T) {
 	defer up.Close()
 
 	body := []byte(`{"jsonrpc":"2.0","id":11,"method":"tools/list"}`)
-	r := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
+	r := authTestRequest(http.MethodPost, "/", bytes.NewReader(body))
 	res := proxyHTTP(context.Background(), up.URL, body, r)
 	if res.status != http.StatusOK {
 		t.Fatalf("want 200, got %d", res.status)
@@ -250,7 +250,7 @@ func TestProxyHTTPMCPAuthorizationOnlyForAllowedHost(t *testing.T) {
 		"local": {AllowedTools: []string{"read_file"}, AllowedHosts: []string{u.Hostname()}, RequireAuth: true},
 	}})
 	body := []byte(`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"local/read_file"}}`)
-	r := httptest.NewRequest(http.MethodPost, "/", nil)
+	r := authTestRequest(http.MethodPost, "/", nil)
 	r.Header.Set("Authorization", "Bearer secret")
 	res := proxyHTTP(context.Background(), up.URL, body, r)
 	if res.failed {
@@ -298,6 +298,7 @@ func TestProxyHTTPMCPPolicyRequiresAuthorization(t *testing.T) {
 }
 
 func TestHTTPMCPPolicyAuthCheckedBeforeSessionPin(t *testing.T) {
+	t.Setenv("MCP_PROXY_HTTP_TOKEN", "secret")
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("WALSY_SO_MODE", "")
 	t.Setenv("EVREN_API_KEY", "")
@@ -326,7 +327,7 @@ func TestHTTPMCPPolicyAuthCheckedBeforeSessionPin(t *testing.T) {
 		h.ServeHTTP(rec, r)
 		return rec
 	}
-	if rec := post(""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "auth_required") {
+	if rec := post(""); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("missing authorization: code %d body %q", rec.Code, rec.Body.String())
 	}
 	if hits != 0 {
@@ -336,7 +337,7 @@ func TestHTTPMCPPolicyAuthCheckedBeforeSessionPin(t *testing.T) {
 	del.Header.Set(mcpSessionHeader, sid)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, del)
-	if rec.Code != http.StatusNotFound {
+	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("refused request reserved a session pin: DELETE code = %d", rec.Code)
 	}
 	if rec := post("Bearer secret"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
@@ -361,7 +362,7 @@ func TestHTTPDeleteEndsSession(t *testing.T) {
 	const sid = "delete-me"
 	frame := []byte(`{"jsonrpc":"2.0","id":12,"method":"tools/list"}`)
 	post := func() *httptest.ResponseRecorder {
-		r := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(frame))
+		r := authTestRequest(http.MethodPost, "/", bytes.NewReader(frame))
 		r.Header.Set(mcpSessionHeader, sid)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, r)
@@ -370,7 +371,7 @@ func TestHTTPDeleteEndsSession(t *testing.T) {
 	if rec := post(); rec.Code != http.StatusOK {
 		t.Fatalf("initial request: code %d body %q", rec.Code, rec.Body.String())
 	}
-	del := httptest.NewRequest(http.MethodDelete, "/", nil)
+	del := authTestRequest(http.MethodDelete, "/", nil)
 	del.Header.Set(mcpSessionHeader, sid)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, del)

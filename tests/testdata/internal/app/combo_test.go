@@ -334,3 +334,23 @@ func TestRunComboStopsAfterMaxRounds(t *testing.T) {
 		t.Fatalf("rounds=%d hits=%d winner=%q, want %d rounds and no extra probes", got.Rounds, hits, got.Winner, comboMaxRounds)
 	}
 }
+
+func TestAboveLowR3H6KeylessRemoteSOStatuses(t *testing.T) {
+	for _, status := range []int{400, 401, 403, 422} {
+		routerReset()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(status)
+		}))
+		got := probeComboStep(ComboStep{Name: "remote", Base: srv.URL + "/systemone", Model: "m", Key: ""}, time.Second)
+		if got.OK || got.Detail != "non-2xx response" {
+			t.Fatalf("status %d SO endpoint = %+v, want rejected non-2xx response", status, got)
+		}
+		if status == 401 || status == 403 {
+			nonSO := probeComboStep(ComboStep{Name: "non-so", Base: srv.URL, Model: "m", Key: ""}, time.Second)
+			if !nonSO.OK {
+				t.Fatalf("status %d non-SO endpoint = %+v, want OK", status, nonSO)
+			}
+		}
+		srv.Close()
+	}
+}

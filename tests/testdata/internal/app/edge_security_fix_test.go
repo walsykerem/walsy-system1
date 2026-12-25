@@ -94,7 +94,7 @@ func TestEdgeSecurityRouteRejectsLowMarginHighConfidence(t *testing.T) {
 	w33_Attach(t, srv)
 	routerReset()
 	r := route(w33_Envelope("classify low margin", true), &pin{})
-	if r.Decision == decPin || r.Reason != "invalid_probabilities" {
-		t.Fatalf("low margin route = %+v, want invalid_probabilities", r)
+	if r.Decision == decPin || r.Reason != "low_margin" {
+		t.Fatalf("low margin route = %+v, want low_margin", r)
 	}
 }

@@ -57,7 +57,11 @@ func RunRouterCLI(args []string, in io.Reader, out, errOut io.Writer) int {
 	}
 	set := NewCandidateSet("cli", input.Candidates)
 	if *manifestPath != "" {
-		if set, err = DiscoverCandidateManifest(*manifestPath, set); err != nil {
+		if err := validateRouterManifest(*manifestPath); err != nil {
+			fmt.Fprintf(errOut, "walsy-router: %v\n", err)
+			return 1
+		}
+		if set, err = DiscoverCandidateManifest(*manifestPath, NewCandidateSet("cli", nil)); err != nil {
 			fmt.Fprintf(errOut, "walsy-router: %v\n", err)
 			return 1
 		}
@@ -94,6 +98,7 @@ func RunRouterCLI(args []string, in io.Reader, out, errOut io.Writer) int {
 	} else if confirm := ConfirmationCandidatesWithSignals(set, policy, input.ActorPermissions, input.Signals.Codes()); len(confirm) > 0 {
 		decision.Status = RouterNeedsConfirmation
 		decision.Reason = "confirmation_required"
+		decision.Selected = confirm[0].ID
 		decision.Candidates = candidateIDs(confirm)
 	}
 	return writeRouterCLIDecision(decision, out, errOut)
@@ -203,10 +208,10 @@ func validateRouterManifest(path string) error {
 	seen := make(map[string]bool, len(man.Items))
 	for _, c := range man.Items {
 		if c.ID == "" {
-			return errors.New("manifest candidate without id")
+			return errors.New("manifest candidate empty id")
 		}
 		if seen[c.ID] {
-			return fmt.Errorf("manifest has duplicate id %q", c.ID)
+			return fmt.Errorf("manifest duplicate candidate id %q", c.ID)
 		}
 		seen[c.ID] = true
 		if c.Digest != "" {

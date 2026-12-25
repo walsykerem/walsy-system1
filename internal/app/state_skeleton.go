@@ -60,6 +60,7 @@ type StateSkeleton struct {
 	// production path.
 	Permissions []string         `json:"permissions,omitempty"`
 	Scope       string           `json:"scope,omitempty"`
+	ScopeHash   string           `json:"scope_hash,omitempty"`
 	Signals     *ContentSignals  `json:"signals,omitempty"`
 	Override    *requestOverride `json:"override,omitempty"`
 	Omitted     []string         `json:"omitted,omitempty"`

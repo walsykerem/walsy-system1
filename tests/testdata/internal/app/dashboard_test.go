@@ -38,7 +38,7 @@ func postJSONTest(t *testing.T, url string, payload any, v any) int {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := http.Post(url, "application/json", strings.NewReader(string(body)))
+	resp, err := authHTTPPost(url, "application/json", strings.NewReader(string(body)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +180,7 @@ func TestForgedHostCannotChangeFetchTarget(t *testing.T) {
 func TestCrossOriginPOSTRejected(t *testing.T) {
 	s, _ := dashboardTestServer(t)
 	for _, path := range []string{"/", "/api/system-prompt", "/api/providers", "/api/providers/sheet", "/api/combo", "/api/combo/run", "/ui/providers", "/ui/providers/endpoint", "/ui/providers/reset", "/ui/providers/sheet", "/ui/providers/keys", "/ui/providers/models", "/ui/combo", "/ui/combo/add", "/ui/combo/run", "/ui/build-target", "/ui/build"} {
-		req, err := http.NewRequest(http.MethodPost, s.URL+path, strings.NewReader(`{}`))
+		req, err := authHTTPNewRequest(http.MethodPost, s.URL+path, strings.NewReader(`{}`))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -199,7 +199,7 @@ func TestCrossOriginPOSTRejected(t *testing.T) {
 
 func TestNonJSONAndOversizedRequestsRejected(t *testing.T) {
 	s, _ := dashboardTestServer(t)
-	req, err := http.NewRequest(http.MethodPost, s.URL+"/api/providers/sheet", strings.NewReader(`{}`))
+	req, err := authHTTPNewRequest(http.MethodPost, s.URL+"/api/providers/sheet", strings.NewReader(`{}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +256,7 @@ func TestOverLimitArraysRejected(t *testing.T) {
 func TestMethodChecks(t *testing.T) {
 	s, _ := dashboardTestServer(t)
 	for _, path := range []string{"/api/providers/sheet", "/api/combo/run", "/ui/providers", "/ui/providers/endpoint", "/ui/providers/reset", "/ui/providers/keys", "/ui/providers/models", "/ui/combo", "/ui/build-target", "/ui/build"} {
-		resp, err := http.Get(s.URL + path)
+		resp, err := authHTTPGet(s.URL + path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -737,18 +737,29 @@ func TestRouterReceiptsVerifyRoute(t *testing.T) {
 	}
 }
 
-// Malformed JSON on /api/release must answer 400, not 200 empty body.
-func TestDashboardReleaseMalformedJSON(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	req := dashRequest(http.MethodPost, "/api/release", strings.NewReader(`{not json`))
+func TestDashboardReleaseEndpointRemoved(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("WALSY_SO_MODE", "advisory")
+	routerReset()
+	t.Cleanup(routerReset)
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		_, _ = io.WriteString(w, `{"answers":{"gate":{"type":"choice","choice":"yes","confidence":0.95}}}`)
+	}))
+	defer srv.Close()
+	origE, origC := soEndpoint, soClient
+	soEndpoint, soClient = srv.URL, srv.Client()
+	t.Cleanup(func() { soEndpoint, soClient = origE, origC })
+	h := NewDashboardHandler()
+	req := httptest.NewRequest(http.MethodPost, "/api/release", strings.NewReader(`{"safe":true,"reversible":true,"opt_in":true,"calibrated":true}`))
+	req.Host = "127.0.0.1:8787"
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	NewDashboardHandler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("malformed /api/release status = %d, want 400; body=%q", rec.Code, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), `"ok":false`) {
-		t.Fatalf("malformed /api/release body missing error envelope: %q", rec.Body.String())
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), `"stable_release":true`) || hits != 0 {
+		t.Fatalf("POST /api/release status=%d body=%s hits=%d, want 404, no stable_release, 0 hits", rec.Code, rec.Body.String(), hits)
 	}
 }
 
@@ -921,5 +932,109 @@ func TestRouterRouteTestEndpoint(t *testing.T) {
 	var errBody map[string]any
 	if code := postJSONTest(t, s.URL+"/api/router/v2/route-test", payload, &errBody); code != http.StatusBadRequest {
 		t.Fatalf("secret-bearing route-test status = %d, want 400", code)
+	}
+}
+
+func routeTestPayload(state string, callSO bool) map[string]any {
+	p := map[string]any{
+		"candidates": []Candidate{
+			{ID: "tool.a", Kind: CandidateTool, Name: "A", Available: true, Verified: true, Risk: "low"},
+			{ID: "tool.b", Kind: CandidateTool, Name: "B", Available: true, Verified: true, Risk: "low"},
+		},
+		"scores":  map[string]float64{"tool.a": 0.9, "tool.b": 0.1},
+		"state":   state,
+		"call_so": callSO,
+	}
+	return p
+}
+
+func TestRouterRouteTestEnforcingRefusesLiveSO(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("WALSY_SO_MODE", "enforcing")
+	routerReset()
+	t.Cleanup(routerReset)
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	defer srv.Close()
+	origE, origC := soEndpoint, soClient
+	soEndpoint, soClient = srv.URL, srv.Client()
+	t.Cleanup(func() { soEndpoint, soClient = origE, origC })
+	s, _ := dashboardTestServer(t)
+	var body map[string]any
+	if code := postJSONTest(t, s.URL+"/api/router/v2/route-test", routeTestPayload("pick one", true), &body); code != http.StatusConflict {
+		t.Fatalf("status=%d body=%v, want 409", code, body)
+	}
+	if body["error"] != "route-test live SO disabled in enforcing mode" || body["so_mode"] != "enforcing" || hits != 0 {
+		t.Fatalf("body=%v hits=%d, want fixed error, enforcing, 0 hits", body, hits)
+	}
+}
+
+func TestRouterRouteTestLabelsReplayAndPolicy(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("WALSY_SO_MODE", "advisory")
+	routerReset()
+	t.Cleanup(routerReset)
+	s, _ := dashboardTestServer(t)
+	var body map[string]any
+	if code := postJSONTest(t, s.URL+"/api/router/v2/route-test", routeTestPayload("pick one", false), &body); code != http.StatusOK {
+		t.Fatalf("status=%d body=%v, want 200", code, body)
+	}
+	if body["so_mode"] != "advisory" || body["policy_source"] != "default" || body["decision_source"] != "replay" {
+		t.Fatalf("metadata=%v, want advisory/default/replay", body)
+	}
+	payload := routeTestPayload("pick one", false)
+	payload["policy"] = DefaultRouterPolicy()
+	var withPolicy map[string]any
+	if code := postJSONTest(t, s.URL+"/api/router/v2/route-test", payload, &withPolicy); code != http.StatusOK {
+		t.Fatalf("status=%d body=%v, want 200", code, withPolicy)
+	}
+	if withPolicy["policy_source"] != "request" || withPolicy["decision_source"] != "replay" {
+		t.Fatalf("metadata=%v, want request/replay", withPolicy)
+	}
+}
+
+func TestRouterRouteTestLiveSOUsesBuiltState(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("WALSY_SO_MODE", soModeAdvisory)
+	routerReset()
+	t.Cleanup(routerReset)
+	var captured map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&captured)
+		_, _ = io.WriteString(w, `{"model":"clef","answers":{"gate":{"type":"choice","choice":"tool.a","confidence":0.95,"probabilities":{"tool.a":0.95,"tool.b":0.05}}}}`)
+	}))
+	defer srv.Close()
+	origE, origC := soEndpoint, soClient
+	soEndpoint, soClient = srv.URL, srv.Client()
+	t.Cleanup(func() { soEndpoint, soClient = origE, origC })
+	s, _ := dashboardTestServer(t)
+	rawState := "contact user@example.com"
+	var body map[string]any
+	if code := postJSONTest(t, s.URL+"/api/router/v2/route-test", routeTestPayload(rawState, true), &body); code != http.StatusOK {
+		t.Fatalf("status=%d body=%v, want 200", code, body)
+	}
+	built, err := buildSOStateDetailed(`{"state":"contact user@example.com"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, _ := captured["state"].(string)
+	var gotMap, builtMap map[string]any
+	if json.Unmarshal([]byte(wire), &gotMap) != nil || json.Unmarshal([]byte(built), &builtMap) != nil {
+		t.Fatalf("state not JSON: got=%q built=%q", wire, built)
+	}
+	delete(gotMap, "so_cache_contract")
+	gb, _ := json.Marshal(gotMap)
+	bb, _ := json.Marshal(builtMap)
+	if string(gb) != string(bb) {
+		t.Fatalf("SO state=%s, want built=%s", gb, bb)
+	}
+	if strings.Contains(wire, "user@example.com") {
+		t.Fatalf("SO body leaked email: %s", wire)
+	}
+	if body["decision_source"] != "live_so" {
+		t.Fatalf("decision_source=%v, want live_so", body["decision_source"])
 	}
 }

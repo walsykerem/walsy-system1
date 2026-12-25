@@ -49,7 +49,7 @@ func TestKeyTestReportsBadRequestInsteadOfForbidden(t *testing.T) {
 
 	s := httptest.NewServer(NewDashboardHandler())
 	defer s.Close()
-	resp, err := http.Post(s.URL+"/api/keytest", "application/json", strings.NewReader(`{"provider":"TEST-P","model":"m1"}`))
+	resp, err := authHTTPPost(s.URL+"/api/keytest", "application/json", strings.NewReader(`{"provider":"TEST-P","model":"m1"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestKeyTestBaseChangeDropsStoredKey(t *testing.T) {
 
 	s := httptest.NewServer(NewDashboardHandler())
 	defer s.Close()
-	resp, err := http.Post(s.URL+"/api/keytest", "application/json", strings.NewReader(`{"provider":"TEST-MOVE","model":"m1"}`))
+	resp, err := authHTTPPost(s.URL+"/api/keytest", "application/json", strings.NewReader(`{"provider":"TEST-MOVE","model":"m1"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,7 +322,7 @@ func checkKeytestSnapshotSurvivesInFlightRepoint(t *testing.T) {
 	}
 	respCh := make(chan result, 1)
 	go func() {
-		resp, err := http.Post(s.URL+"/api/keytest", "application/json", strings.NewReader(`{"provider":"TEST-RACE","model":"m1"}`))
+		resp, err := authHTTPPost(s.URL+"/api/keytest", "application/json", strings.NewReader(`{"provider":"TEST-RACE","model":"m1"}`))
 		if err != nil {
 			respCh <- result{}
 			return

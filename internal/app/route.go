@@ -72,6 +72,7 @@ type stateEnvelope struct {
 	// filtering. It is never treated as authority to widen a V1 decision.
 	Permissions []string `json:"permissions,omitempty"`
 	Scope       string   `json:"scope,omitempty"`
+	ScopeHash   string   `json:"scope_hash,omitempty"`
 	// Signals are deterministic request codes for V2. They carry no raw text.
 	Signals *ContentSignals `json:"signals,omitempty"`
 	// Override can only narrow tenant and region for V2 data policy.
@@ -111,7 +112,7 @@ func soStateFromEnvelope(e stateEnvelope) (string, error) {
 		Safe: e.Safe, Reversible: e.Reversible, OptIn: e.OptIn, Phase: scrubUntrustedField(e.Phase),
 		Authority: e.Authority, Calibrated: e.Calibrated, Item: e.Item,
 		Criteria: criteria, Evidence: evidence,
-		Permissions: e.Permissions, Scope: e.Scope, Signals: e.Signals,
+		Permissions: e.Permissions, Scope: e.Scope, ScopeHash: e.ScopeHash, Signals: e.Signals,
 		Override: e.Override,
 	}
 	// buildState folds a lone "request" into state; do not pay for it twice.
@@ -542,23 +543,34 @@ func ledgerValueEmpty(raw json.RawMessage) bool {
 // A non-admit answer always carries the one concrete next step, so a
 // below-0.8 verdict steers instead of sending the caller back to rediscover it.
 func route(state string, p *pin) routeResult {
-	return routeWithSession(state, p, "")
+	return routeWithSession(state, p, "", "")
 }
 
 // routeWithSession carries a pre-hashed transport session id so V2 affinity
 // can see it without putting it into the SO state string.
-func routeWithSession(state string, p *pin, sessionKey string) routeResult {
-	r := routeInner(state, p, sessionKey)
+func routeWithSession(state string, p *pin, sessionKey string, scope ...string) routeResult {
+	return routeWithSessionBudget(state, p, sessionKey, newSOBudget(), scope...)
+}
+
+func routeWithSessionBudget(state string, p *pin, sessionKey string, budget soBudget, scope ...string) routeResult {
+	r := routeInnerBudget(state, p, sessionKey, budget, scope...)
 	if r.Steer == "" && r.Decision != decPin {
 		r.Steer = SteerText(r.Reason, r.Label)
 	}
 	return r
 }
 
-func routeInner(state string, p *pin, sessionKey string) routeResult {
+func routeInner(state string, p *pin, sessionKey string, scope ...string) routeResult {
+	return routeInnerBudget(state, p, sessionKey, newSOBudget(), scope...)
+}
+
+func routeInnerBudget(state string, p *pin, sessionKey string, budget soBudget, scope ...string) routeResult {
 	var e stateEnvelope
 	if json.Unmarshal([]byte(state), &e) != nil {
 		return passResult("no-state", false)
+	}
+	if len(scope) > 0 && scope[0] != "" {
+		e.Scope = scope[0]
 	}
 	if e.SessionID == "" {
 		e.SessionID = sessionKey
@@ -621,10 +633,15 @@ func routeInner(state string, p *pin, sessionKey string) routeResult {
 	if isItem && !item.Gate {
 		return passResult("registry-local", false) // AGENTS.md:66 - the agent's own call, no model
 	}
+	// One memoized ask per request: V2 real, V2 shadow and V1 fallthrough share
+	// the same state+question cache, so duplicate calls collapse to one POST.
+	ask := memoizeRouterAsk(func(state string, q soQuestion) soDecision {
+		return askSOQWithBudget(snapshotSOConfig(), state, q, budget)
+	})
 	// V2 runs after every deterministic gate: a request V1 refuses locally, or
 	// an item the registry leaves to the agent, must never reach a router model.
 	if routerV2Enabled() {
-		if r, ok := routeV2Guarded(state, e, setForEnvelope(e), LiveRouterPolicy(), askSOQ); ok {
+		if r, ok := routeV2Guarded(state, e, setForEnvelope(e), LiveRouterPolicy(), ask); ok {
 			return r
 		}
 	}
@@ -637,9 +654,9 @@ func routeInner(state string, p *pin, sessionKey string) routeResult {
 		if !strings.HasPrefix(strings.TrimSpace(state), "{") {
 			q.Requires = nil
 		}
-		d = askSOQ(state, q)
+		d = ask(state, q)
 	} else {
-		d = askSO(state)
+		d = askSOWith(state, budget, ask)
 	}
 	var itemPtr *decisionItem
 	if isItem {
@@ -670,7 +687,10 @@ func routeDecision(d soDecision, item *decisionItem, thr float64, p *pin) routeR
 		// A local guard (open breaker, full POST cap, spent budget, unpinned
 		// endpoint) stays a refusal in enforcing: it never masquerades as an
 		// SO outage, and it never becomes a relayed pass.
-		if soMode() == soModeEnforcing && (guardReason(d.Reason) || d.Reason == "malformed_response" || d.Reason == "invalid_probabilities" || d.Reason == "input_truncated") {
+		if soMode() == soModeEnforcing && (guardReason(d.Reason) || d.Reason == "malformed_response" || d.Reason == "invalid_probabilities" || d.Reason == "input_truncated" || d.Reason == "so-degraded" || d.Reason == "invalid-response") {
+			if d.Reason == "so-degraded" {
+				return withRaw(enforcingUnavailable())
+			}
 			r := routeResult{Decision: decDeny, Reason: d.Reason, Covered: true, Abstained: true}
 			r.Steer = withSteer("blocked", SteerText(d.Reason, ""))
 			return withRaw(r)
@@ -722,12 +742,12 @@ func routeDecision(d soDecision, item *decisionItem, thr float64, p *pin) routeR
 		}
 		return withRaw(r)
 	case lowMargin(d):
-		if soMode() == soModeEnforcing {
-			r := routeResult{Decision: decDeny, Reason: "invalid_probabilities", Covered: true, Abstained: true}
-			r.Steer = withSteer("blocked", SteerText("invalid_probabilities", ""))
-			return withRaw(r)
+		r := passResult("low_margin", true)
+		r.Label = d.Choice
+		if item != nil {
+			r.Steer = item.Action[d.Choice]
 		}
-		return withRaw(passResult("invalid_probabilities", true))
+		return withRaw(r)
 	default:
 		bucket := confBucket(d.Conf)
 		if p != nil {

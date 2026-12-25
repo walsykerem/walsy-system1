@@ -2,11 +2,13 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -108,6 +110,42 @@ func TestRollbackSnapshotsReportsFailedRestore(t *testing.T) {
 	}
 }
 
+// One unparsable line must not wedge saving another provider either.
+func TestSaveCustomProviderDropsUnparsableLine(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := filepath.Join(os.Getenv("HOME"), ".walsy-system1")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := writeProviders(t, dir, "Good, http://127.0.0.1:1, K\nnot a provider line\n", 0600)
+	if err := saveCustomProvider("New", "http://127.0.0.1:2", "NEW_KEY"); err != nil {
+		t.Fatalf("save on poisoned registry: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "Good,http://127.0.0.1:1,K\nNew,http://127.0.0.1:2,NEW_KEY\n" {
+		t.Fatalf("registry not repaired: %q", data)
+	}
+	list, overrides, err := loadRegistryFromWithOverrides(path)
+	if err != nil {
+		t.Fatalf("registry still wedged: %v", err)
+	}
+	if len(overrides) != 2 || !overrides["Good"] || !overrides["New"] {
+		t.Fatalf("registry overrides = %+v, want Good and New", overrides)
+	}
+	var got []provider
+	for _, p := range list {
+		if p.Name == "Good" || p.Name == "New" {
+			got = append(got, p)
+		}
+	}
+	if len(got) != 2 || got[0].Name != "Good" || got[1].Name != "New" || got[1].Base != "http://127.0.0.1:2" || got[1].KeyEnv != "NEW_KEY" {
+		t.Fatalf("registry = %+v, want Good then New", got)
+	}
+}
+
 // One unparsable line must not wedge removing its neighbour.
 func TestRemoveRegistryEntryDropsUnparsableLine(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
@@ -132,4 +170,51 @@ func TestRemoveRegistryEntryDropsUnparsableLine(t *testing.T) {
 	if _, err := loadRegistryFrom(path); err != nil {
 		t.Fatalf("registry still wedged: %v", err)
 	}
+}
+
+func TestAboveLowN2RouteUsesSOAnswer(t *testing.T) {
+	t.Setenv("WALSY_ROUTER_V2", "off")
+	t.Setenv("WALSY_SO_MODE", "advisory")
+	var posts int32
+	withSO(t, func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&posts, 1)
+		w.Write([]byte(`{"answers":{"gate":{"type":"choice","choice":"yes","confidence":0.95}}}`))
+	})
+	r := route(scopeState("classify this request", true), newPin(bakedRegistry()))
+	if got := atomic.LoadInt32(&posts); got != 1 {
+		t.Fatalf("SO POST count = %d, want 1", got)
+	}
+	if r.Decision != decPin || !r.Covered || r.LastDecision.Choice != "yes" {
+		t.Fatalf("route result = %+v, want covered yes decision", r)
+	}
+}
+
+func TestAboveLowN3ShadowMemoizesSOAsk(t *testing.T) {
+	home := t.TempDir()
+	withGoroutineHome(home, func() {
+		t.Setenv("WALSY_ROUTER_V2", "on")
+		t.Setenv("WALSY_SO_MODE", "advisory")
+		policy := DefaultRouterPolicy()
+		policy.Rollout.Mode = "shadow"
+		raw, err := json.Marshal(policy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(home, "policy.json")
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("WALSY_ROUTER_POLICY", path)
+		InvalidateLiveRouterPolicy()
+		t.Cleanup(InvalidateLiveRouterPolicy)
+		var posts int32
+		withSO(t, func(w http.ResponseWriter, r *http.Request) {
+			atomic.AddInt32(&posts, 1)
+			w.Write([]byte(`{"answers":{"gate":{"type":"choice","choice":"yes","confidence":0.95}}}`))
+		})
+		_ = route(scopeState("classify this request", true), newPin(bakedRegistry()))
+		if got := atomic.LoadInt32(&posts); got != 1 {
+			t.Fatalf("SO POST count = %d, want 1 in shadow mode", got)
+		}
+	})
 }

@@ -613,30 +613,42 @@ func TestCchCanonicalStateExactForm(t *testing.T) {
 
 func TestFix14HysteresisAdmitSurvivesCacheHit(t *testing.T) {
 	d, stub := w28_env(t, w28_answer(0.87), 0)
+	frame := w28_frame(1, "fix14 hysteresis first", "")
+	w28_admitted(t, d.decideFrame(frame))
+	stub.setAnswer(w28_answer(0.79))
+
+	cached := d.decideFrame(frame)
+	if cached.Decision != decPin || cached.Reason != "cache-hit" || !cached.Covered || cached.Abstained {
+		t.Fatalf("cached admit = %s", w28_signature(cached))
+	}
+	if got := stub.count(); got != 1 {
+		t.Fatalf("SO POSTs = %d, want 1 (replay served from cache)", got)
+	}
+	unrelated := d.decideFrame(w28_frame(2, "fix14 hysteresis second", ""))
+	if unrelated.Decision == decPin || unrelated.Reason == "so-admit-hysteresis" {
+		t.Fatalf("unrelated low-conf request promoted: %s", w28_signature(unrelated))
+	}
+}
+
+func TestFix14HysteresisDoesNotPromoteUnrelatedRequest(t *testing.T) {
+	d, stub := w28_env(t, w28_answer(0.87), 0)
 	w28_admitted(t, d.decideFrame(w28_frame(1, "fix14 hysteresis first", "")))
 	stub.setAnswer(w28_answer(0.79))
 
 	frame := w28_frame(2, "fix14 hysteresis second", "")
 	live := d.decideFrame(frame)
-	if live.Decision != decPin || live.Reason != "so-admit-hysteresis" || !live.Covered || live.Abstained {
-		t.Fatalf("live hysteresis admit = %s", w28_signature(live))
+	if live.Decision == decPin || live.Reason == "so-admit-hysteresis" {
+		t.Fatalf("unrelated request promoted by hysteresis: %s", w28_signature(live))
 	}
-
 	cached := d.decideFrame(frame)
-	if cached.Decision != decPin || cached.Reason != live.Reason ||
+	if cached.Decision != live.Decision || cached.Reason != live.Reason ||
 		cached.Covered != live.Covered || cached.Abstained != live.Abstained ||
-		cached.ConfBucket != live.ConfBucket ||
-		cached.Label != live.Label || cached.Steer != live.Steer ||
-		cached.LastDecision.Choice != live.LastDecision.Choice ||
-		cached.LastDecision.Conf != live.LastDecision.Conf {
-		t.Fatalf("cached hysteresis admit = %s, live = %s", w28_signature(cached), w28_signature(live))
-	}
-	if cached.LastDecision.Conf == 0 || cached.ConfBucket != "" {
-		t.Fatalf("cached admit conf=%v bucket=%q, want typed sub-cut answer with honest empty bucket",
-			cached.LastDecision.Conf, cached.ConfBucket)
+		cached.ConfBucket != live.ConfBucket || cached.Label != live.Label ||
+		cached.Steer != live.Steer {
+		t.Fatalf("cached replay = %s, live = %s", w28_signature(cached), w28_signature(live))
 	}
 	if got := stub.count(); got != 2 {
-		t.Fatalf("SO POSTs = %d, want 2 (replay served from cache)", got)
+		t.Fatalf("SO POSTs = %d, want 2", got)
 	}
 }
 

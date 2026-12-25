@@ -1394,7 +1394,7 @@ func parityPostJSON(t *testing.T, s *httptest.Server, path string, payload any, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := http.Post(s.URL+path, "application/json", strings.NewReader(string(body)))
+	resp, err := authHTTPPost(s.URL+path, "application/json", strings.NewReader(string(body)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1438,7 +1438,7 @@ func parityPostPage(t *testing.T, s *httptest.Server, path string, form url.Valu
 
 func parityGet(t *testing.T, s *httptest.Server, path string) string {
 	t.Helper()
-	resp, err := http.Get(s.URL + path)
+	resp, err := authHTTPGet(s.URL + path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1640,7 +1640,7 @@ func TestJSParityUIForms(t *testing.T) {
 	}
 	parityNoSecret(t, home, runPage)
 
-	resp, err := http.Get(s.URL + "/api/providers")
+	resp, err := authHTTPGet(s.URL + "/api/providers")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1755,7 +1755,7 @@ func TestAcceptanceGap5HTTPOriginAndMethod(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(frame))
+			req := authTestRequest(http.MethodPost, "/", bytes.NewReader(frame))
 			tc.mut(req)
 			mcpHTTPHandler().ServeHTTP(rec, req)
 			if rec.Code == http.StatusOK {

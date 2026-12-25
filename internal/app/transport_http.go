@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
@@ -93,7 +94,22 @@ var advisoryWG advisoryGroup
 // listenHTTP binds loopback only. Empty addr means MCP_PROXY_PORT override,
 // else 127.0.0.1:0 (OS picks a free port). No port++ retry, no SSE, no
 // discovery file. The chosen address is reported in the existing stderr metric.
+func httpAuthToken() string { return os.Getenv("MCP_PROXY_HTTP_TOKEN") }
+
+func requireHTTPBearer(w http.ResponseWriter, r *http.Request) bool {
+	token := httpAuthToken()
+	got := r.Header.Get("Authorization")
+	if token == "" || subtle.ConstantTimeCompare([]byte(got), []byte("Bearer "+token)) != 1 {
+		writeHTTPJSONError(w, http.StatusUnauthorized, "unauthorized")
+		return false
+	}
+	return true
+}
+
 func listenHTTP(addr string) (net.Listener, error) {
+	if httpAuthToken() == "" {
+		return nil, errors.New("MCP_PROXY_HTTP_TOKEN is required")
+	}
 	if addr == "" {
 		addr = "127.0.0.1:0"
 		if p := os.Getenv("MCP_PROXY_PORT"); p != "" {
@@ -406,6 +422,7 @@ func writeHTTPJSONError(w http.ResponseWriter, status int, msg string) {
 func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 	d := newDecisionBridge()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w = &httpDeadlineWriter{ResponseWriter: w}
 		started := time.Now()
 		// A SO mode flip must reach an already-bound handler without a restart
 		// (no-restart config contract; soMode() itself is read per request). The
@@ -424,6 +441,9 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 		if r.Method == http.MethodDelete && upstream != "" {
 			if !originAllowed(r) {
 				writeHTTPJSONError(w, http.StatusForbidden, "origin forbidden")
+				return
+			}
+			if !requireHTTPBearer(w, r) {
 				return
 			}
 			sid := r.Header.Get(mcpSessionHeader)
@@ -450,6 +470,18 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 		if !originAllowed(r) {
 			writeHTTPJSONError(w, http.StatusForbidden, "origin forbidden")
 			return
+		}
+		if !requireHTTPBearer(w, r) {
+			return
+		}
+		ref, seenRef, refErr := RouterKeyRefFromHeaders(r.Header)
+		if refErr != nil {
+			writeHTTPJSONError(w, http.StatusBadRequest, "invalid key ref")
+			return
+		}
+		scope := "public"
+		if seenRef {
+			scope = ref.Scope
 		}
 		r.Body = boundTransportBody(w, r, maxHTTPFrame)
 		body, err := io.ReadAll(r.Body)
@@ -503,7 +535,7 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 		// body before a session pin or an SO call is spent on it.
 		if enforcing {
 			policy := DefaultRouterPolicy()
-			v := policy.GuardrailInjection(guardrailText(body))
+			v := policy.GuardrailCheck(guardrailText(body))
 			if !v.Refuse {
 				v = policy.GuardrailModeration(string(body), askSOQ)
 			}
@@ -527,7 +559,7 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 		// Reserve the session pin only now: a request refused above (method,
 		// origin, body, frame, protocol version, auth) must not consume one of
 		// the maxSessionPins slots that legitimate sessions need.
-		identity, pinned, fresh := d.sessionIdentityForRequest(sid)
+		identity, pinned, fresh := d.sessionIdentityForRequest(sid, scope)
 		if pinned && !identity.valid {
 			writeHTTPJSONError(w, http.StatusNotFound, "unknown session")
 			return
@@ -705,7 +737,7 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 		}
 		// Response already delivered: post-check and outcome recording are
 		// metadata only and can never rewrite the body.
-		d.routerPostCheck(out.body, time.Since(started))
+		d.routerPostCheck(identity.transportKey, out.body, time.Since(started))
 	})
 }
 
@@ -717,6 +749,6 @@ func serveHTTP(l net.Listener, upstream ...string) error {
 	if len(upstream) > 0 && upstream[0] != "" {
 		handler = mcpHTTPHandlerUpstream(upstream[0])
 	}
-	srv := newTransportServer("", handler, httpWriteTimeout)
+	srv := newTransportServer("", handler, 0)
 	return srv.Serve(l)
 }

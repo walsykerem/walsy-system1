@@ -62,7 +62,7 @@ type feResult struct {
 
 func feReq(t *testing.T, c *http.Client, method, target string, body io.Reader, ctype string) feResult {
 	t.Helper()
-	req, err := http.NewRequest(method, target, body)
+	req, err := authHTTPNewRequest(method, target, body)
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, target, err)
 	}
@@ -108,7 +108,7 @@ func feFlash(t *testing.T, r feResult, want string) {
 // feCrossOrigin proves the write endpoints reject a browser Origin mismatch.
 func feCrossOrigin(t *testing.T, c *http.Client, srv *httptest.Server, path, body string) feResult {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodPost, srv.URL+path, strings.NewReader(body))
+	req, err := authHTTPNewRequest(http.MethodPost, srv.URL+path, strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +247,7 @@ func TestE2EFrontendFeedbackWalsySystemOne(t *testing.T) {
 		if r.code != http.StatusBadRequest || !strings.Contains(r.body, "method not allowed") {
 			t.Errorf("GET %s = %d %s, want 400 method not allowed", path, r.code, r.body)
 		}
-		req, err := http.NewRequest(http.MethodPost, srv.URL+path, strings.NewReader(`{"feedback":"e2e"}`))
+		req, err := authHTTPNewRequest(http.MethodPost, srv.URL+path, strings.NewReader(`{"feedback":"e2e"}`))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -277,7 +277,6 @@ func TestE2EFrontendAPIMethodGuardsAndFavicon(t *testing.T) {
 		{http.MethodGet, "/api/keytest", "method or origin not allowed"},
 		{http.MethodGet, "/api/providers/sheet", "method not allowed"},
 		{http.MethodGet, "/api/combo/run", "method not allowed"},
-		{http.MethodGet, "/api/release", "method or origin not allowed"},
 		{http.MethodPut, "/api/feedback", "method not allowed"},
 		{http.MethodPut, "/api/system-prompt", "method not allowed"},
 		{http.MethodPut, "/api/prompts", "method not allowed"},
@@ -296,7 +295,7 @@ func TestE2EFrontendAPIMethodGuardsAndFavicon(t *testing.T) {
 	if got := r.header.Get("Cache-Control"); got != "no-store" {
 		t.Errorf("GET /favicon.ico Cache-Control = %q, want no-store", got)
 	}
-	req, err := http.NewRequest(http.MethodGet, srv.URL+"/favicon.ico", nil)
+	req, err := authHTTPNewRequest(http.MethodGet, srv.URL+"/favicon.ico", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -90,13 +90,7 @@ func (p *RouterKeyRefPool) Select(scope string, slots []string, now time.Time) (
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.cooldown > 0 {
-		for k, until := range p.burned {
-			if !now.Before(until) {
-				delete(p.burned, k)
-			}
-		}
-	}
+	p.pruneLocked(now)
 	start := p.rotation[scope]
 	if start < 0 || start >= len(slots) {
 		start = 0
@@ -114,6 +108,29 @@ func (p *RouterKeyRefPool) Select(scope string, slots []string, now time.Time) (
 		return slot, true
 	}
 	return "", false
+}
+
+func (p *RouterKeyRefPool) pruneLocked(now time.Time) {
+	if p.cooldown <= 0 {
+		return
+	}
+	for k, until := range p.burned {
+		if !now.Before(until) {
+			delete(p.burned, k)
+		}
+	}
+}
+
+func (p *RouterKeyRefPool) Usable(scope, slot string, now time.Time) bool {
+	scope, ok := NormalizeRouterScope(scope)
+	if !ok || !validRouterKeyPart(slot) {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.pruneLocked(now)
+	_, dead := p.burned[routerKeyRefBurnKey(scope, slot)]
+	return !dead
 }
 
 // Burn marks one slot in one scope unusable for the cooldown.

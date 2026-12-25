@@ -1519,9 +1519,8 @@ func TestSimFA8StickyPinStrictHit(t *testing.T) {
 		w28_admitted(t, d.decideFrame(w28_frame(1, "classify first request", "")))
 		stub.setAnswer(w28_answer(0.79))
 		r := d.decideFrame(w28_frame(2, "classify second request", ""))
-		if r.Decision != decPin || !r.Covered {
-			t.Errorf("FA8 BROKEN: no decision-level hysteresis; 0.79 re-vote on a new state drops pin: %s",
-				w28_signature(r))
+		if r.Decision != decPass || r.Abstained != true || r.Reason != "so-low-conf" {
+			t.Errorf("unrelated low-conf request promoted: %s", w28_signature(r))
 		}
 	})
 

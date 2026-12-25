@@ -11,17 +11,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
-	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 )
 
 const (
-	routerReceiptName      = "router-decisions.jsonl"
-	routerRawTraceEnv      = "WALSY_ROUTER_RAW"
-	routerRawTraceMaxRunes = 4096
+	routerReceiptName = "router-decisions.jsonl"
 )
 
 var routerReceiptMu sync.Mutex
@@ -304,87 +299,4 @@ func verifyRouterReceipts(path string) (int, string, error) {
 			return seq, prev, nil
 		}
 	}
-}
-
-func RouterRawTraceEnabled() bool {
-	switch os.Getenv(routerRawTraceEnv) {
-	case "on", "1":
-		return true
-	}
-	return false
-}
-
-var (
-	rawJEVBearerRE     = regexp.MustCompile(`(?i)\bbearer\s+[a-z0-9._~+/=-]{8,}`)
-	rawJEVKeyRE        = regexp.MustCompile(`(?i)(^|[^a-z0-9])(sk-|evren_|gsk_)[a-z0-9_-]{8,}`)
-	rawJEVPrivateKeyRE = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
-	rawJEVEmailRE      = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`)
-)
-
-// ScanRawJEV rejects the short list of unambiguous secret shapes. Errors name
-// the category only, so a rejected value never reaches a log or an error string.
-func ScanRawJEV(rec RawJEVRecord) error {
-	for _, field := range []struct{ name, value string }{
-		{"stage", rec.Stage},
-		{"choice", rec.Choice},
-		{"reason", rec.Reason},
-	} {
-		if field.value == "" {
-			continue
-		}
-		if utf8.RuneCountInString(field.value) > routerRawTraceMaxRunes {
-			return fmt.Errorf("raw jev %s rejected: oversized", field.name)
-		}
-		switch {
-		case rawJEVPrivateKeyRE.MatchString(field.value):
-			return fmt.Errorf("raw jev %s rejected: private key", field.name)
-		case rawJEVBearerRE.MatchString(field.value):
-			return fmt.Errorf("raw jev %s rejected: bearer token", field.name)
-		case rawJEVKeyRE.MatchString(field.value):
-			return fmt.Errorf("raw jev %s rejected: api key", field.name)
-		case rawJEVEmailRE.MatchString(field.value):
-			return fmt.Errorf("raw jev %s rejected: email address", field.name)
-		}
-	}
-	if strings.ContainsAny(rec.Stage+rec.Choice+rec.Reason, "\x00") {
-		return errors.New("raw jev rejected: control byte")
-	}
-	return nil
-}
-
-// WriteRawJEV is a no-op unless the operator opted in. Scan runs before any
-// directory or file is created, so a rejected record leaves no trace on disk.
-func WriteRawJEV(path string, rec RawJEVRecord) error {
-	if !RouterRawTraceEnabled() {
-		return nil
-	}
-	if path == "" {
-		return errors.New("raw jev: empty path")
-	}
-	if err := ScanRawJEV(rec); err != nil {
-		return err
-	}
-	if err := ensureRouterPrivateDir(filepath.Dir(path)); err != nil {
-		return err
-	}
-	f, err := openRouterReceiptFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if st.Mode().Perm() != 0600 {
-		if err := f.Chmod(0600); err != nil {
-			return err
-		}
-	}
-	line, err := canonicalJSON(rec)
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(append(line, '\n'))
-	return err
 }

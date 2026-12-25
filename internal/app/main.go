@@ -54,7 +54,7 @@ func Main() {
 		claim, path, err := claimMCPInstance()
 		if errors.Is(err, errMCPInstanceLive) {
 			fmt.Fprintln(os.Stderr, err)
-			return
+			os.Exit(1)
 		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "MCP instance:", err)
@@ -79,16 +79,7 @@ func Main() {
 		}
 	}()
 	if *flagDashboardIn != "" && *flagTransport != "dashboard" {
-		dashboardCtx := ctx
-		if *flagTransport == "stdio" {
-			// stdio already owns SIGTERM/SIGINT to reap its child. Other
-			// transports keep the default disposition so a signal still kills
-			// the process instead of only its dashboard goroutine.
-			var stopSignals context.CancelFunc
-			dashboardCtx, stopSignals = signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
-			defer stopSignals()
-		}
-		cleanupDashboard = startDashboardWithMCP(dashboardCtx, *flagDashboardIn)
+		cleanupDashboard = startDashboardWithMCP(ctx, *flagDashboardIn)
 	}
 
 	switch *flagTransport {
@@ -124,10 +115,12 @@ func runStdio(args []string) {
 	defer cancel()
 	// A signal cancels the same context as a vanished client stream, so one
 	// upstream lifecycle rule covers both: the child is always reaped.
-	sigCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer stopSignals()
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
+	defer signal.Stop(sigCh)
 
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+	cmd.WaitDelay = upstreamWaitDelay
 	// Upstream stderr shares the metric channel; give it a distinct prefix the
 	// upstream cannot forge as a session metric (metric lines start with '{').
 	cmd.Stderr = &prefixWriter{w: os.Stderr, prefix: []byte("upstream: ")}
@@ -157,17 +150,28 @@ func runStdio(args []string) {
 		defer close(relayed)
 		relayStdio(&notifyEOF{r: os.Stdin, gone: clientGone}, os.Stdout, upIn, outR)
 	}()
+	signaled := false
 	select {
 	case <-relayed:
-	case <-sigCtx.Done():
+	case <-sigCh:
+		signaled = true
 	case <-clientGone:
 		// stdin is half-closed: a well-behaved child flushes and exits. Only
 		// kill it if it still holds the relay after the drain window.
+		drain := upstreamDrainGrace
+		if upstreamWaitDelay > 0 && upstreamWaitDelay < drain {
+			drain = upstreamWaitDelay
+		}
 		select {
 		case <-relayed:
-		case <-sigCtx.Done():
-		case <-time.After(upstreamDrainGrace):
+		case <-sigCh:
+			signaled = true
+		case <-time.After(drain):
 		}
+	}
+	if signaled {
+		signal.Stop(sigCh)
+		signal.Reset(syscall.SIGTERM, syscall.SIGINT)
 	}
 	// No upstream may outlive the relay that spawned it. One cancel, one caller.
 	cancel()
@@ -179,6 +183,8 @@ func runStdio(args []string) {
 }
 
 const upstreamDrainGrace = 2 * time.Second
+
+var upstreamWaitDelay = 2 * time.Second
 
 // notifyEOF marks a vanished client stream without killing the upstream: the
 // relay half-closes stdin first so a child can flush its last reply.
@@ -261,7 +267,12 @@ func runHTTP(addr, upstream string) {
 		fmt.Fprintln(os.Stderr, "http listen:", err)
 		os.Exit(1)
 	}
+	serveHTTPOrExit(l, upstream)
+}
+
+func serveHTTPOrExit(l net.Listener, upstream string) {
 	if err := serveHTTP(l, upstream); err != nil {
 		fmt.Fprintln(os.Stderr, "http serve:", err)
+		os.Exit(1)
 	}
 }

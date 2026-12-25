@@ -63,7 +63,7 @@ func TestMCPDashboardReportsChosenFreePort(t *testing.T) {
 	if !ok || addr == "" || strings.HasSuffix(addr, ":0") {
 		t.Fatalf("chosen dashboard addr = %q", addr)
 	}
-	resp, err := http.Get("http://" + addr + "/")
+	resp, err := authHTTPGet("http://" + addr + "/")
 	if err != nil {
 		t.Fatalf("GET chosen addr %q: %v", addr, err)
 	}
@@ -102,7 +102,7 @@ func waitForDashboard(t *testing.T, port string) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		resp, err := http.Get("http://127.0.0.1:" + port + "/")
+		resp, err := authHTTPGet("http://127.0.0.1:" + port + "/")
 		if err == nil {
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {

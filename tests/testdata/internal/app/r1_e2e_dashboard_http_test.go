@@ -14,7 +14,7 @@ import (
 
 func r1PostJSON(t *testing.T, srv *httptest.Server, path string, body string, origin string) (int, map[string]any) {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodPost, srv.URL+path, strings.NewReader(body))
+	req, err := authHTTPNewRequest(http.MethodPost, srv.URL+path, strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,74 +181,30 @@ func TestR1KeytestBackoffFailoverAndStop(t *testing.T) {
 	})
 }
 
-func TestR1ReleaseGateHTTP(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("WALSY_SO_MODE", "")
-	oldEndpoint, oldClient := soEndpoint, soClient
-	t.Cleanup(func() { soEndpoint, soClient = oldEndpoint, oldClient })
-
-	var mu sync.Mutex
+func TestR1ReleaseEndpointRemoved(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("WALSY_SO_MODE", "advisory")
+	routerReset()
+	t.Cleanup(routerReset)
 	hits := 0
-	const complete = `{"model":"clef","answers":{"release":{"type":"choice","choice":"complete","confidence":0.9}}}`
-	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits++
-		mu.Unlock()
-		w.Write([]byte(complete))
+		_, _ = io.WriteString(w, `{"answers":{"gate":{"type":"choice","choice":"yes","confidence":0.95}}}`)
 	}))
-	t.Cleanup(stub.Close)
-	soEndpoint, soClient = stub.URL, stub.Client()
-	srv := httptest.NewServer(NewDashboardHandler())
-	t.Cleanup(srv.Close)
+	defer srv.Close()
+	origE, origC := soEndpoint, soClient
+	soEndpoint, soClient = srv.URL, srv.Client()
+	t.Cleanup(func() { soEndpoint, soClient = origE, origC })
 
-	hitCount := func() int {
-		mu.Lock()
-		defer mu.Unlock()
-		return hits
-	}
-
-	code, out := r1PostJSON(t, srv, "/api/release", `{"criteria":{"f1_build_equivalence":true,"verify_pass":true,"so_final_complete":true,"m1_approval":false}}`, srv.URL)
-	if code != http.StatusOK || out["stable_release"] != false {
-		t.Fatalf("partial criteria = %d %v", code, out)
-	}
-	if hitCount() != 0 {
-		t.Fatalf("partial criteria called SO %d times", hitCount())
-	}
-
-	code, out = r1PostJSON(t, srv, "/api/release", `{"criteria":{}}`, srv.URL)
-	if code != http.StatusOK || out["stable_release"] != false || hitCount() != 0 {
-		t.Fatalf("empty criteria = %d %v hits=%d", code, out, hitCount())
-	}
-
-	code, out = r1PostJSON(t, srv, "/api/release", `{"criteria":{"verify_pass":"yes"}}`, srv.URL)
-	if code != http.StatusBadRequest || !strings.Contains(out["error"].(string), "invalid request") || hitCount() != 0 {
-		t.Fatalf("malformed criteria = %d %v hits=%d", code, out, hitCount())
-	}
-
-	code, out = r1PostJSON(t, srv, "/api/release", `{"criteria":{"f1_build_equivalence":true,"verify_pass":true,"so_final_complete":true,"m1_approval":true}}`, srv.URL)
-	if code != http.StatusOK || out["stable_release"] != true || hitCount() != 1 {
-		t.Fatalf("all criteria = %d %v hits=%d", code, out, hitCount())
-	}
-
-	code, out = r1PostJSON(t, srv, "/api/release", `{"criteria":{}}`, srv.URL)
-	if code != http.StatusOK || out["stable_release"] != false || hitCount() != 1 {
-		t.Fatalf("repeat empty criteria changed hits: %d %v hits=%d", code, out, hitCount())
-	}
-
-	code, out = r1PostJSON(t, srv, "/api/release", `{"criteria":{"f1_build_equivalence":true,"verify_pass":true,"so_final_complete":true,"m1_approval":true}}`, "http://evil.example")
-	if code != http.StatusBadRequest || hitCount() != 1 {
-		t.Fatalf("cross-origin release = %d %v hits=%d", code, out, hitCount())
-	}
-
-	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/release", nil)
-	req.Header.Set("Origin", srv.URL)
-	resp, err := srv.Client().Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusBadRequest || hitCount() != 1 {
-		t.Fatalf("GET release = %d hits=%d", resp.StatusCode, hitCount())
+	h := NewDashboardHandler()
+	req := httptest.NewRequest(http.MethodPost, "/api/release", strings.NewReader(`{"safe":true,"reversible":true,"opt_in":true,"calibrated":true}`))
+	req.Host = "127.0.0.1:8787"
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), `"stable_release":true`) || hits != 0 {
+		t.Fatalf("POST /api/release status=%d body=%s hits=%d, want 404, no stable_release, 0 hits", rec.Code, rec.Body.String(), hits)
 	}
 }
 
@@ -258,7 +214,7 @@ func TestR1DashboardOriginHostGuardMatrix(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	do := func(method, path, origin string) int {
-		req, err := http.NewRequest(method, srv.URL+path, nil)
+		req, err := authHTTPNewRequest(method, srv.URL+path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

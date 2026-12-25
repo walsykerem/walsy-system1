@@ -592,7 +592,7 @@ func fix406Client() *http.Client { return &http.Client{Timeout: 3 * time.Second}
 
 func fix406Post(t *testing.T, url string, hdr http.Header, body []byte) *http.Response {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
+	req, err := authHTTPNewRequest(http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -645,7 +645,7 @@ func TestFix406NoStoreAndJSONContentOnAllResponses(t *testing.T) {
 		}
 	}
 
-	req, err := http.NewRequest(http.MethodGet, srv.URL, nil)
+	req, err := authHTTPNewRequest(http.MethodGet, srv.URL, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -672,7 +672,7 @@ func TestFix406NoStoreAndJSONContentOnAllResponses(t *testing.T) {
 		http.StatusBadRequest, "invalid MCP headers")
 
 	rec := httptest.NewRecorder()
-	bad := httptest.NewRequest(http.MethodPost, "/", nil)
+	bad := authTestRequest(http.MethodPost, "/", nil)
 	bad.Body = io.NopCloser(failingReader{})
 	mcpHTTPHandlerUpstream(up.URL).ServeHTTP(rec, bad)
 	checkErr(rec.Result(), http.StatusBadRequest, "request unreadable")
@@ -1700,7 +1700,7 @@ func TestFix5_07_SOStateReadersOriginGate(t *testing.T) {
 			{"no-origin", "", http.StatusOK},
 		} {
 			t.Run(p+"/"+tc.name, func(t *testing.T) {
-				req := httptest.NewRequest(http.MethodGet, p, nil)
+				req := authTestRequest(http.MethodGet, p, nil)
 				req.Host = "127.0.0.1:8787"
 				if tc.origin != "" {
 					req.Header.Set("Origin", tc.origin)
@@ -1714,7 +1714,7 @@ func TestFix5_07_SOStateReadersOriginGate(t *testing.T) {
 		}
 	}
 	for p, want := range map[string]int{"/style.css": http.StatusOK, "/favicon.ico": http.StatusNoContent} {
-		req := httptest.NewRequest(http.MethodGet, p, nil)
+		req := authTestRequest(http.MethodGet, p, nil)
 		req.Host = "127.0.0.1:8787"
 		req.Header.Set("Origin", "http://evil.example")
 		rec := httptest.NewRecorder()
@@ -1746,15 +1746,15 @@ func TestFix509ReceiptDirFsyncOnCreationAndHeadReplace(t *testing.T) {
 	if _, err := c.appendReceipt(receipt{Event: "test"}); err != nil {
 		t.Fatal(err)
 	}
-	if calls != 3 {
-		t.Fatalf("first append dir fsync calls = %d, want 3 (store, evidence, head)", calls)
+	if calls != 4 {
+		t.Fatalf("first append dir fsync calls = %d, want 4 (key, store, evidence, head)", calls)
 	}
 	head, err := c.appendReceipt(receipt{Event: "test"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if calls != 4 {
-		t.Fatalf("after second append dir fsync calls = %d, want 4 (head replacement)", calls)
+	if calls != 5 {
+		t.Fatalf("after second append dir fsync calls = %d, want 5 (head replacement)", calls)
 	}
 	if got := loadReceiptChain(); got == nil || got.seq != 2 || hex.EncodeToString(got.head) != head {
 		t.Fatalf("chain after two appends = %#v, want seq 2 and head %q", got, head)
@@ -2183,7 +2183,7 @@ func w05_Post(t *testing.T, srv *httptest.Server, frame []byte) (int, []byte, ti
 	t.Helper()
 	client := srv.Client()
 	client.Timeout = 5 * time.Second
-	req, err := http.NewRequest(http.MethodPost, srv.URL, bytes.NewReader(frame))
+	req, err := authHTTPNewRequest(http.MethodPost, srv.URL, bytes.NewReader(frame))
 	if err != nil {
 		t.Fatalf("build POST: %v", err)
 	}
@@ -2268,7 +2268,7 @@ func TestSimN2(t *testing.T) {
 	frame := w05_Frame("initialize", w05_Caps("classify this n2 shadow request", "before-model"))
 	client := srv.Client()
 	client.Timeout = 5 * time.Second
-	req, err := http.NewRequest(http.MethodPost, srv.URL, bytes.NewReader(frame))
+	req, err := authHTTPNewRequest(http.MethodPost, srv.URL, bytes.NewReader(frame))
 	if err != nil {
 		t.Fatalf("build N2 POST: %v", err)
 	}
@@ -2299,7 +2299,19 @@ func TestSimN2(t *testing.T) {
 	if stub.posts.Load() != 1 {
 		w05_Add(t, &out, "N2.3", "BROKEN", fmt.Sprintf("%d SO POSTs, want exactly 1", stub.posts.Load()))
 	} else {
-		raw, rerr := os.ReadFile(filepath.Join(home, routerDir, "receipt.chain"))
+		deadline := time.Now().Add(2 * time.Second)
+		var raw []byte
+		var rerr error
+		for {
+			raw, rerr = os.ReadFile(filepath.Join(home, routerDir, "receipt.chain"))
+			if rerr == nil && bytes.Contains(raw, []byte(`"reason":"so-admit"`)) {
+				break
+			}
+			if time.Now().After(deadline) {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 		if rerr != nil || !bytes.Contains(raw, []byte(`"reason":"so-admit"`)) {
 			w05_Add(t, &out, "N2.3", "PARTIAL", fmt.Sprintf("SO called once but receipt.chain missing so-admit (err=%v)", rerr))
 		} else {
