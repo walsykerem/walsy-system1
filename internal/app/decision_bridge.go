@@ -1158,11 +1158,37 @@ const (
 type pendingRoute struct {
 	decision RouterDecision
 	envelope stateEnvelope
+	schema   string
 	at       time.Time
 }
 
 func routerPendingKey(transport, direction, id string) string {
 	return transport + "\x00" + direction + "\x00" + id
+}
+
+// rememberToolSchema keeps the declared response schema until the matching
+// response arrives, so the stdio/unix bridge enforces the same structured
+// output guardrail as HTTP.
+func (d *decisionBridge) rememberToolSchema(id, schema string) {
+	if id == "" || schema == "" {
+		return
+	}
+	d.pendingMu.Lock()
+	defer d.pendingMu.Unlock()
+	if d.pending == nil {
+		d.pending = make(map[string]pendingRoute)
+	}
+	now := time.Now()
+	d.prunePendingLocked(now)
+	key := routerPendingKey("", "tool-schema", id)
+	if _, ok := d.pending[key]; !ok {
+		for len(d.pendingOrder) >= maxPendingRoutes {
+			delete(d.pending, d.pendingOrder[0])
+			d.pendingOrder = d.pendingOrder[1:]
+		}
+		d.pendingOrder = append(d.pendingOrder, key)
+	}
+	d.pending[key] = pendingRoute{schema: schema, at: now}
 }
 
 // observeRouterDecision emits the short V2 metric and remembers the request id
@@ -1712,6 +1738,12 @@ func (d *decisionBridge) enforcingGateLocked(guardKey string, request []byte, id
 		if guard.commit != nil {
 			guard.commit()
 		}
+		if soMode() == soModeEnforcing && len(f.ID) > 0 &&
+			!bytes.Equal(bytes.TrimSpace(f.ID), []byte("null")) {
+			if schema, ok := guardrailSchemaForArgs(toolArgs(f.Params)); ok {
+				d.rememberToolSchema(rpcIDKey(f.ID), schema)
+			}
+		}
 	} else if !d.guard.noteForward(requestKey) {
 		routerAudit("writeguard", "reason", "guard-table-full")
 		return block("blocked: write guard request table full")
@@ -2154,6 +2186,9 @@ serverLoop:
 				if v.Refuse {
 					routerAudit("guardrail", "source", "bridge-response", "reason", v.Code)
 				}
+				if resp := d.structuredGuardrailResponse(out); resp != nil {
+					out = resp
+				}
 			}
 			// Deliver before chaining the receipt, matching the HTTP path's
 			// post-flush receipt: a stalled ledger must not withhold a reply.
@@ -2212,6 +2247,26 @@ serverLoop:
 
 func (d *decisionBridge) inspectClient(frame []byte) {
 	_ = d.decideFrame(frame)
+}
+
+// structuredGuardrailResponse validates one bridge reply against the response
+// schema its request declared. A nil return means the frame is unchanged.
+func (d *decisionBridge) structuredGuardrailResponse(frame []byte) []byte {
+	p, ok := d.takePending(routerPendingKey("", "tool-schema", responseIDKey(frame)))
+	if !ok || p.schema == "" {
+		return nil
+	}
+	f, err := decodeFrame(frame)
+	if err != nil || len(f.Result) == 0 {
+		return nil
+	}
+	if sv := LiveRouterPolicy().GuardrailStructured(p.schema, guardrailResultText(f.Result)); sv.Refuse {
+		routerAudit("guardrail", "source", "bridge-response", "reason", sv.Code)
+		if len(f.ID) > 0 {
+			return rpcError(f.ID, -32001, "blocked: "+sv.Steer)
+		}
+	}
+	return nil
 }
 
 // inspectServerResponse is the outbound (server -> client) decision point.

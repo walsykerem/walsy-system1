@@ -1,9 +1,11 @@
 package app
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -610,5 +612,106 @@ func TestR9EnforcingV2ConfirmationRequiredDenies(t *testing.T) {
 	resp, blocked := d.enforcingGate(req)
 	if !blocked || !strings.Contains(string(resp), "router-v2-confirmation") {
 		t.Fatalf("enforcing gate confirmation result = blocked:%v resp:%s", blocked, resp)
+	}
+}
+
+// Round 10: route-test replay must apply policy filters and actor permissions
+// just like the production route and CLI, and return confirmation when only
+// confirmation-gated candidates remain.
+func TestR10RouteTestHonorsPolicyFilters(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	post := func(body map[string]any) RouterDecision {
+		t.Helper()
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := dashRequest(http.MethodPost, "/api/router/v2/route-test", bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		NewDashboardHandler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("route-test status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var dec RouterDecision
+		if err := json.Unmarshal(rec.Body.Bytes(), &dec); err != nil {
+			t.Fatalf("route-test decode: %v body=%s", err, rec.Body.String())
+		}
+		return dec
+	}
+	payload := map[string]any{
+		"candidates": []Candidate{{ID: "tool.a", Kind: CandidateTool, Name: "A", Available: true, Verified: true, Risk: "low"}},
+		"scores":     map[string]float64{"tool.a": 0.99},
+	}
+	policy := DefaultRouterPolicy()
+	policy.RequiredPermissions = []string{"write"}
+	payload["policy"] = policy
+	if dec := post(payload); dec.IsSelected() {
+		t.Fatalf("route-test selected candidate without required permission: %+v", dec)
+	}
+	payload["actor_permissions"] = []string{"write"}
+	if dec := post(payload); !dec.IsSelected() || dec.Selected != "tool.a" {
+		t.Fatalf("route-test did not select permitted candidate: %+v", dec)
+	}
+	policy = DefaultRouterPolicy()
+	policy.RiskAllowlist = []string{"low"}
+	policy.ConfirmRisk = []string{"low"}
+	payload["policy"] = policy
+	delete(payload, "actor_permissions")
+	if dec := post(payload); dec.Status != RouterNeedsConfirmation || dec.Reason != "confirmation_required" || dec.Selected != "tool.a" {
+		t.Fatalf("route-test confirmation result = %+v", dec)
+	}
+}
+
+// Round 10: the enforcing stdio/unix bridge must enforce the structured output
+// guardrail declared by response_format, matching HTTP.
+func TestR10EnforcingBridgeStructuredOutputGuardrail(t *testing.T) {
+	enforcingSO(t, `{"answers":{"gate":{"type":"choice","choice":"yes","confidence":0.95}}}`, nil)
+	run := func(req, resp []byte) (client, upstream []byte) {
+		t.Helper()
+		inR, inW := io.Pipe()
+		outR, outW := io.Pipe()
+		var gotUp bytes.Buffer
+		go func() {
+			line, _ := bufio.NewReader(inR).ReadBytes('\n')
+			gotUp.Write(line)
+			_, _ = outW.Write(resp)
+			_ = outW.Close()
+		}()
+		var out bytes.Buffer
+		bridgeStdio(bytes.NewReader(req), &out, inW, outR)
+		return out.Bytes(), gotUp.Bytes()
+	}
+	req := []byte(`{"jsonrpc":"2.0","id":44,"method":"tools/call","params":{"name":"tool-x","arguments":{"response_format":{"schema":{"type":"object"}}},` + explicitCaps + `}}` + "\n")
+	bad := []byte(`{"jsonrpc":"2.0","id":44,"result":{"content":[{"type":"text","text":"[]"}]}}` + "\n")
+	toClient, toServer := run(req, bad)
+	if len(toServer) == 0 {
+		t.Fatalf("request was not forwarded: %q", toClient)
+	}
+	if !bytes.Contains(toClient, []byte("blocked:")) || bytes.Contains(toClient, []byte(`"result"`)) {
+		t.Fatalf("schema-violating bridge response relayed: %q", toClient)
+	}
+	good := []byte(`{"jsonrpc":"2.0","id":44,"result":{"content":[{"type":"text","text":"{\"ok\":true}"}]}}` + "\n")
+	goodClient, _ := run(req, good)
+	if !bytes.Contains(goodClient, []byte(`\"ok\":true`)) || bytes.Contains(goodClient, []byte("blocked:")) {
+		t.Fatalf("schema-valid bridge response blocked: %q", goodClient)
+	}
+}
+
+// Round 10: empty-snapshot post-check escalation must not bypass policy
+// filters that need candidate metadata.
+func TestR10PostCheckEmptySnapshotHonorsPolicy(t *testing.T) {
+	policy := DefaultRouterPolicy()
+	policy.PostCheck = "score"
+	policy.EscalateTier = "strong"
+	policy.FallbackCandidate = "strong"
+	policy.RequiredPermissions = []string{"write"}
+	d := RouterDecision{Status: RouterSelected, Selected: "cheap"}
+	if got := PostCheckDecision(policy, CandidateSet{}, d, RouterPostCheckSignal{LowQuality: true}); got.Escalated {
+		t.Fatalf("empty-snapshot escalation ignored policy filters: %+v", got)
+	}
+	bare := RouterPolicy{PostCheck: "score", EscalateTier: "strong", FallbackCandidate: "strong"}
+	if got := PostCheckDecision(bare, CandidateSet{}, d, RouterPostCheckSignal{LowQuality: true}); !got.Escalated || got.NextCandidate != "strong" {
+		t.Fatalf("unrestricted policy fallback was not used: %+v", got)
 	}
 }

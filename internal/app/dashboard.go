@@ -1453,12 +1453,32 @@ func handleRouterRouteTest(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, "no candidates")
 		return
 	}
+	// Replay and live SO use the same hard filters as the production route.
+	allowed, _ := FilterCandidatesWithSignals(set, policy, req.ActorPermissions, req.Signals.Codes())
+	filtered := NewCandidateSet("route-test", allowed)
+	filtered.SnapshotHash = set.SnapshotHash
+	filtered.ManifestHash = set.ManifestHash
+	confirm := ConfirmationCandidatesWithSignals(set, policy, req.ActorPermissions, req.Signals.Codes())
 	var (
-		dec RouterDecision
-		err error
+		dec      RouterDecision
+		err      error
+		terminal bool
 	)
 	decisionSource := "replay"
-	if req.CallSO {
+	if len(filtered.Items) == 0 {
+		dec = RouterDecision{Status: RouterNoDecision, Reason: "no_candidates",
+			Candidates: set.IDs(), SnapshotHash: set.SnapshotHash,
+			ManifestHash: set.ManifestHash, PolicyHash: policy.Hash()}
+		if len(confirm) > 0 {
+			dec.Status = RouterNeedsConfirmation
+			dec.Reason = "confirmation_required"
+			dec.Selected = confirm[0].ID
+			dec.Candidates = candidateIDs(confirm)
+		}
+		if req.CallSO {
+			decisionSource = "live_so"
+		}
+	} else if req.CallSO {
 		stateRequest, _ := json.Marshal(map[string]string{"state": req.State})
 		state, serr := buildSOStateDetailed(string(stateRequest))
 		if serr != nil || state == "" {
@@ -1467,20 +1487,27 @@ func handleRouterRouteTest(w http.ResponseWriter, r *http.Request) {
 		}
 		decisionSource = "live_so"
 		run := routerSOScore(state, "", askSOQ)
-		dec, err = TwoStageSelect(set, policy, run.score)
+		dec, err = TwoStageSelect(filtered, policy, run.score)
 		if run.terminal != nil {
+			terminal = true
 			dec = *run.terminal
-			dec.SnapshotHash = set.SnapshotHash
-			dec.ManifestHash = set.ManifestHash
+			dec.SnapshotHash = filtered.SnapshotHash
+			dec.ManifestHash = filtered.ManifestHash
 			dec.PolicyHash = policy.Hash()
-			dec.Candidates = set.IDs()
+			dec.Candidates = filtered.IDs()
 		}
 	} else {
-		dec, err = ReplayRouterDecision(set, policy, req.Scores)
+		dec, err = ReplayRouterDecision(filtered, policy, req.Scores)
 	}
 	if err != nil {
 		writeAPIError(w, "route test failed")
 		return
+	}
+	if !terminal && !dec.IsSelected() && len(confirm) > 0 {
+		dec.Status = RouterNeedsConfirmation
+		dec.Reason = "confirmation_required"
+		dec.Selected = confirm[0].ID
+		dec.Candidates = candidateIDs(confirm)
 	}
 	policySource := "default"
 	if req.Policy != nil {

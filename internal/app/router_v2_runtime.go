@@ -948,7 +948,9 @@ func PostCheckDecision(policy RouterPolicy, set CandidateSet, d RouterDecision, 
 
 func postCheckNextCandidate(policy RouterPolicy, set CandidateSet, d RouterDecision, actor []string) string {
 	if len(set.Items) == 0 {
-		// No snapshot available: an explicit fallback is still a safe hint.
+		if !routerOpaqueFallbackAllowed(policy, actor) {
+			return ""
+		}
 		if d.Fallback != "" {
 			return d.Fallback
 		}
@@ -1001,6 +1003,33 @@ func postCheckNextCandidate(policy RouterPolicy, set CandidateSet, d RouterDecis
 		}
 	}
 	return best
+}
+
+// routerOpaqueFallbackAllowed permits an empty-snapshot fallback only when the
+// policy imposes no candidate-shape restriction that cannot be checked without
+// candidate metadata.
+func routerOpaqueFallbackAllowed(policy RouterPolicy, actor []string) bool {
+	have := make(map[string]bool, len(actor))
+	for _, a := range actor {
+		have[a] = true
+	}
+	for _, need := range policy.RequiredPermissions {
+		if !have[need] {
+			return false
+		}
+	}
+	if len(policy.RiskAllowlist) > 0 || len(policy.ConfirmRisk) > 0 ||
+		len(policy.AllowedEffectScopes) > 0 || policy.MaxCost > 0 ||
+		policy.MaxLatencyMS > 0 || policy.MaxCostMicros > 0 ||
+		policy.MaxDeadlineMS > 0 || len(policy.MCPServers) > 0 ||
+		len(policy.ContentSignals) > 0 || policy.RequiredDataPolicy != nil ||
+		policy.RequireSchemaMatch || policy.RequiredSchemaHash != "" ||
+		len(policy.ProviderAllowlist) > 0 {
+		return false
+	}
+	caps := policy.RequiredCapabilities
+	return caps.MinContextTokens == 0 && len(caps.Modalities) == 0 &&
+		!caps.Reasoning && !caps.Tools && !caps.StructuredOutput
 }
 
 // routerResponseSignal reduces a JSON-RPC response to post-check codes.
