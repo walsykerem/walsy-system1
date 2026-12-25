@@ -110,3 +110,11 @@ Round 10: 3 fix (3 medium, 0 high)
 - System One: finding fix confidence 0.936 (approved).
 - Main full verify PASS 9/10, inputs sha256 `62d907bb4dfb15af2597d85b5a399345a80d4bec0952f8d4d5a4ad14c17580e5`; FINALGATE-CURRENT 24/24 complete aggregate 0.8591 min 0.8079; scripts tests and evidencecheck pass.
 - System One main gates: coverage yes 0.969, final-report complete 0.942, stop go 0.904. FINALGATE-CURRENT regenerated after doc edit; releasegate and evidencecheck pass.
+
+## Round 14: 1 fix (0 critical, 0 high, 1 medium)
+
+- Medium: V2 decision cache identity omitted request-scoped filters and live health. `internal/app/router_v2_wire.go` `routeV2` cached by state, snapshot, policy, versions and generation only, so a decision selected under one actor's permissions or signal set could be served to another request, and a cached selection could survive a provider breaker opening. Added `routerRequestCacheKey` in `internal/app/router_v2_runtime.go` binding sorted permissions, active content signal codes, complexity and open-breaker candidate IDs into the cache key; `routeV2` now uses it. Test `TestR14CacheDoesNotBypassRequestFilters` in `tests/testdata/internal/app/fix14_test.go` covers permissions, signals and health and passes.
+- Added 1 test in `tests/testdata/internal/app/fix14_test.go` (1167 app test functions); rebuilt binary digest `1253464f81126ec8376713378e460abf3776b09db874bad0f8ae0dcfb8501bac`, size `15185730`, `pclntab:11910`; updated `walsy-system1.digest.json`, `docs/VERIFY.md`, `docs/IMPROVEMENT_MAP.md`, `scripts/finalgate/main.go`, `scripts/relay56/TRANSCRIPT.txt`, re-pinned K12/K15/FINALGATE-CURRENT.
+- System One: finding fix confidence 0.948 (approved).
+- Full verify PASS 9/10, inputs sha256 `3b4928c3b5d7d2c3ace94399e675431b90aa78193db77647300fe10b348c9796`; FINALGATE-CURRENT 24/24 complete aggregate 0.8587 min 0.8079; scripts tests and evidencecheck pass.
+- System One main gates: coverage yes 0.966, final-report complete 0.952, stop go 0.928. releasegate, finalgate and evidencecheck pass after doc edit.

@@ -209,7 +209,7 @@ func routeV2(state string, e stateEnvelope, set CandidateSet, policy RouterPolic
 		}
 	}
 	routerV2Cache.SetTTL(time.Duration(policy.CacheTTLSeconds) * time.Second)
-	cacheKey := RouterCacheKeyVersioned(state, set, policy, policy.ModelCatalogVersion,
+	cacheKey := routerRequestCacheKey(state, e, set, policy, policy.ModelCatalogVersion,
 		policy.PromptVersion, RouterCacheGeneration())
 	if useCache {
 		if cached, ok := routerV2Cache.Get(cacheKey); ok {

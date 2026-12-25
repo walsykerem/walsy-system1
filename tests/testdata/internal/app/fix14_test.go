@@ -856,3 +856,85 @@ func TestR13ConfirmationDropsOpenBreakerCandidate(t *testing.T) {
 		t.Fatalf("confirmation selected open-breaker candidate: %+v", r.Router)
 	}
 }
+
+func TestR14CacheDoesNotBypassRequestFilters(t *testing.T) {
+	t.Run("permissions", func(t *testing.T) {
+		resetRouterForTest(t)
+		routerV2Cache = NewRouterCache(8)
+		policy := DefaultRouterPolicy()
+		policy.RequiredPermissions = []string{"mcp:read_file"}
+		set := NewCandidateSet("snap", []Candidate{
+			{ID: "tool.a", Kind: CandidateTool, Name: "A", Available: true, Verified: true, Risk: "low"},
+			{ID: "tool.b", Kind: CandidateTool, Name: "B", Available: true, Verified: true, Risk: "low"},
+		})
+		ask := func(string, soQuestion) soDecision {
+			return soDecision{Probabilities: map[string]float64{"tool.a": 0.8, "tool.b": 0.2}}
+		}
+		r, ok := routeV2("same state", stateEnvelope{Permissions: []string{"mcp:read_file"}}, set, policy, ask)
+		if !ok || r.Router == nil || r.Router.Selected != "tool.a" {
+			t.Fatalf("privileged route = %+v ok=%v", r, ok)
+		}
+		r2, ok := routeV2("same state", stateEnvelope{}, set, policy, ask)
+		if !ok || r2.Router == nil {
+			t.Fatalf("unprivileged route = %+v ok=%v", r2, ok)
+		}
+		if r2.Router.Selected != "" {
+			t.Fatalf("unprivileged request reused cached selection: %+v", r2.Router)
+		}
+	})
+
+	t.Run("signals", func(t *testing.T) {
+		resetRouterForTest(t)
+		routerV2Cache = NewRouterCache(8)
+		policy := DefaultRouterPolicy()
+		policy.ContentSignals = []string{"pii"}
+		set := NewCandidateSet("snap", []Candidate{
+			{ID: "tool.a", Kind: CandidateTool, Name: "A", Available: true, Verified: true, Risk: "low"},
+		})
+		ask := func(string, soQuestion) soDecision {
+			return soDecision{Probabilities: map[string]float64{"tool.a": 0.9}}
+		}
+		r, ok := routeV2("same state", stateEnvelope{}, set, policy, ask)
+		if !ok || r.Router == nil || r.Router.Selected != "tool.a" {
+			t.Fatalf("signal-free route = %+v ok=%v", r, ok)
+		}
+		r2, ok := routeV2("same state", stateEnvelope{Signals: &ContentSignals{Safety: true}}, set, policy, ask)
+		if !ok || r2.Router == nil {
+			t.Fatalf("safety-signal route = %+v ok=%v", r2, ok)
+		}
+		if r2.Router.Selected != "" {
+			t.Fatalf("disallowed signal reused cached selection: %+v", r2.Router)
+		}
+	})
+
+	t.Run("health", func(t *testing.T) {
+		resetRouterForTest(t)
+		routerV2Cache = NewRouterCache(8)
+		policy := DefaultRouterPolicy()
+		set := NewCandidateSet("snap", []Candidate{{
+			ID: "model:prov/model", Kind: CandidateModel, Name: "prov",
+			Provider: "prov", Model: "model", Tier: "cheap", QualityTier: "cheap",
+			Available: true, Verified: true, Risk: "low",
+		}})
+		ask := func(string, soQuestion) soDecision {
+			return soDecision{Probabilities: map[string]float64{"model:prov/model": 0.9}}
+		}
+		r, ok := routeV2("same state", stateEnvelope{}, set, policy, ask)
+		if !ok || r.Router == nil || r.Router.Selected != "model:prov/model" {
+			t.Fatalf("healthy route = %+v ok=%v", r, ok)
+		}
+		for i := 0; i < routerDefaultFailures; i++ {
+			routerRecord("prov/model", false)
+		}
+		if !routerBreakerOpenReadOnly("prov/model") {
+			t.Fatal("test setup: breaker did not open")
+		}
+		r2, ok := routeV2("same state", stateEnvelope{}, set, policy, ask)
+		if !ok || r2.Router == nil {
+			t.Fatalf("open-breaker route = %+v ok=%v", r2, ok)
+		}
+		if r2.Router.Selected != "" {
+			t.Fatalf("open breaker reused cached selection: %+v", r2.Router)
+		}
+	})
+}

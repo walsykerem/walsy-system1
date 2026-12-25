@@ -45,12 +45,42 @@ func RouterCacheKey(state string, set CandidateSet, p RouterPolicy) string {
 // RouterCacheKeyVersioned also binds catalog, prompt and cache versions, so a
 // model or prompt change cannot serve a decision computed against the old set.
 func RouterCacheKeyVersioned(state string, set CandidateSet, p RouterPolicy, catalogVersion, promptVersion, generation string) string {
+	return routerCacheKeyParts(state, set.SnapshotHash, p, catalogVersion, promptVersion, generation)
+}
+
+func routerCacheKeyParts(state, snapshotHash string, p RouterPolicy, catalogVersion, promptVersion, generation string, extra ...string) string {
 	p.SessionSignalWindowSeconds = 0
 	h := sha256.New()
-	for _, part := range []string{state, set.SnapshotHash, p.Hash(), catalogVersion, promptVersion, generation} {
+	parts := []string{state, snapshotHash, p.Hash(), catalogVersion, promptVersion, generation}
+	parts = append(parts, extra...)
+	for _, part := range parts {
 		fmt.Fprintf(h, "%d:%s", len(part), part)
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// routerRequestCacheKey adds the request-scoped filters and live health state
+// to the cache identity. Without them a cached decision can bypass permissions,
+// content signals or an open breaker on the next request.
+func routerRequestCacheKey(state string, e stateEnvelope, set CandidateSet, p RouterPolicy, catalogVersion, promptVersion, generation string) string {
+	perms := append([]string(nil), e.Permissions...)
+	sort.Strings(perms)
+	complexity := ""
+	if e.Signals != nil {
+		complexity = e.Signals.Complexity
+	}
+	open := make([]string, 0)
+	for _, c := range set.Items {
+		if c.Kind == CandidateModel && c.Provider != "" && routerBreakerOpenReadOnly(providerBreakerKey(c.Provider, c.Model)) {
+			open = append(open, c.ID)
+		}
+	}
+	sort.Strings(open)
+	return routerCacheKeyParts(state, set.SnapshotHash, p, catalogVersion, promptVersion, generation,
+		"perms:"+strings.Join(perms, "\x1f"),
+		"signals:"+strings.Join(e.Signals.Codes(), "\x1f"),
+		"complexity:"+complexity,
+		"open:"+strings.Join(open, "\x1f"))
 }
 
 var routerCacheGeneration atomic.Uint64
