@@ -419,3 +419,24 @@ func TestR4RouterV2ToolGateUsesLivePolicy(t *testing.T) {
 		t.Fatalf("live policy ignored by V2 tool gate: ok=%v reason=%q", ok, reason)
 	}
 }
+
+// Round 5: redaction must cover JSON object keys, not only string values.
+func TestR5GuardrailRedactsSecretObjectKey(t *testing.T) {
+	p := DefaultRouterPolicy()
+	p.Guardrails.Redaction = true
+	secret := "sk-ant-" + strings.Repeat("a", 24)
+	frame := []byte(`{"jsonrpc":"2.0","id":1,"result":{"` + secret + `":"ok"}}`)
+	out, v := PostResponseDecision(p, frame)
+	if strings.Contains(string(out), secret) {
+		t.Fatalf("secret object key leaked: %s", out)
+	}
+	if !json.Valid(out) {
+		t.Fatalf("redacted frame is not JSON: %s", out)
+	}
+	if !strings.Contains(string(out), credentialWithheld) {
+		t.Fatalf("redaction marker missing: %s", out)
+	}
+	if !v.Refuse || v.Code != guardrailRedaction {
+		t.Fatalf("verdict = %+v, want redaction refusal", v)
+	}
+}

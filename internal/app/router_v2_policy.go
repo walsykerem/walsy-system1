@@ -662,15 +662,20 @@ func redactSecretForOutput(s string) string {
 func redactGuardrailValue(v any) (any, bool) {
 	switch x := v.(type) {
 	case map[string]any:
+		out := make(map[string]any, len(x))
 		changed := false
 		for k, val := range x {
-			out, ok := redactGuardrailValue(val)
-			if ok {
-				x[k] = out
+			nk := redactSecretForOutput(k)
+			if nk != k {
 				changed = true
 			}
+			nv, ok := redactGuardrailValue(val)
+			if ok {
+				changed = true
+			}
+			out[nk] = nv
 		}
-		return x, changed
+		return out, changed
 	case []any:
 		changed := false
 		for i, val := range x {
