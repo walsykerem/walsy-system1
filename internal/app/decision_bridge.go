@@ -1256,7 +1256,7 @@ func (d *decisionBridge) routerPostCheck(transportKey string, response []byte, e
 	if sig.code(policy) != "" {
 		set = setForEnvelope(p.envelope)
 	}
-	checked := PostCheckDecision(policy, set, p.decision, sig)
+	checked := PostCheckDecision(policy, set, p.decision, sig, p.envelope.Permissions)
 
 	success, feedback := routerPostCheckOutcome(sig)
 	RecordOutcome(RouterOutcome{

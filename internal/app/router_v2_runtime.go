@@ -925,7 +925,7 @@ func (s RouterPostCheckSignal) code(policy RouterPolicy) string {
 
 // PostCheckDecision turns a post-delivery signal into a candidate hint. It
 // never rewrites the response; the host decides whether to act on it.
-func PostCheckDecision(policy RouterPolicy, set CandidateSet, d RouterDecision, sig RouterPostCheckSignal) RouterDecision {
+func PostCheckDecision(policy RouterPolicy, set CandidateSet, d RouterDecision, sig RouterPostCheckSignal, actor ...[]string) RouterDecision {
 	if policy.PostCheck == "" || policy.PostCheck == "none" {
 		return d
 	}
@@ -935,14 +935,18 @@ func PostCheckDecision(policy RouterPolicy, set CandidateSet, d RouterDecision, 
 	}
 	d.Outcome = code
 	d.Reason = "post_check:" + code
-	if next := postCheckNextCandidate(policy, set, d); next != "" && next != d.Selected {
+	var permissions []string
+	if len(actor) > 0 {
+		permissions = actor[0]
+	}
+	if next := postCheckNextCandidate(policy, set, d, permissions); next != "" && next != d.Selected {
 		d.Escalated = true
 		d.NextCandidate = next
 	}
 	return d
 }
 
-func postCheckNextCandidate(policy RouterPolicy, set CandidateSet, d RouterDecision) string {
+func postCheckNextCandidate(policy RouterPolicy, set CandidateSet, d RouterDecision, actor []string) string {
 	if len(set.Items) == 0 {
 		// No snapshot available: an explicit fallback is still a safe hint.
 		if d.Fallback != "" {
@@ -957,12 +961,11 @@ func postCheckNextCandidate(policy RouterPolicy, set CandidateSet, d RouterDecis
 			continue
 		}
 		check := c
-		check.Verified = true
 		p := policy
 		if len(p.RiskAllowlist) == 0 && len(p.ConfirmRisk) == 0 {
 			p.RiskAllowlist = []string{check.Risk}
 		}
-		if ok, _ := p.Permits(check, nil); !ok || policy.needsConfirmation(c) {
+		if ok, _ := p.Permits(check, actor); !ok || policy.needsConfirmation(c) {
 			continue
 		}
 		if ok, _ := policy.CandidateAllowedByObjective(c); !ok {

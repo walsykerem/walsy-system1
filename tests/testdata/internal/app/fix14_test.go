@@ -522,3 +522,30 @@ func TestR6PostResponseDecisionRedactsErrorFrame(t *testing.T) {
 		t.Fatalf("error frame envelope not preserved: %q", out)
 	}
 }
+
+// Round 7: post-check escalation must not verify unverified candidates and must
+// evaluate required permissions against the caller's declared actor set.
+func TestR7PostCheckRejectsUnverifiedAndHonorsActorPermissions(t *testing.T) {
+	p := DefaultRouterPolicy()
+	p.PostCheck = "score"
+	p.EscalateTier = "strong"
+	p.RiskAllowlist = []string{"low"}
+	d := RouterDecision{Status: RouterSelected, Selected: "cheap"}
+	set := CandidateSet{Items: []Candidate{
+		{ID: "cheap", Available: true, Verified: true, Risk: "low", Tier: "cheap", QualityTier: "cheap"},
+		{ID: "unverified", Available: true, Verified: false, Risk: "low", Tier: "strong", QualityTier: "strong"},
+		{ID: "strong", Available: true, Verified: true, Risk: "low", Tier: "strong", QualityTier: "strong"},
+	}}
+	got := PostCheckDecision(p, set, d, RouterPostCheckSignal{LowQuality: true})
+	if !got.Escalated || got.NextCandidate != "strong" || got.NextCandidate == "unverified" {
+		t.Fatalf("escalation must skip unverified candidate: %+v", got)
+	}
+	p.RequiredPermissions = []string{"write"}
+	got = PostCheckDecision(p, set, d, RouterPostCheckSignal{LowQuality: true}, []string{"write"})
+	if !got.Escalated || got.NextCandidate != "strong" {
+		t.Fatalf("permissioned escalation failed: %+v", got)
+	}
+	if blocked := PostCheckDecision(p, set, d, RouterPostCheckSignal{LowQuality: true}); blocked.Escalated {
+		t.Fatalf("escalation without permission must be blocked: %+v", blocked)
+	}
+}

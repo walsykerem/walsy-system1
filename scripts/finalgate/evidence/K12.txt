@@ -5,21 +5,21 @@
 ?   	walsy-system1	[no test files]
 ?   	walsy-system1/cmd/walsy-router	[no test files]
 ?   	walsy-system1/cmd/walsy-system1	[no test files]
-ok  	walsy-system1/internal/app	280.300s
-ok  	walsy-system1/scripts	88.990s
-ok  	walsy-system1/scripts/asciiscan	3.049s
-ok  	walsy-system1/scripts/finalgate	19.809s
-ok  	walsy-system1/scripts/recondigest	2.353s
-ok  	walsy-system1/scripts/relay56	14.064s
-ok  	walsy-system1/scripts/releasegate	10.958s
-ok  	walsy-system1/scripts/routerbench	3.831s
-ok  	walsy-system1/scripts/verifykit	4.850s
-ok  	walsy-system1/scripts/verifykit/cmd/evidencecheck	3.100s
-ok  	walsy-system1/internal/app	173.874s
-app test functions: 1156
-inputs sha256: 3e5961b938f91fd27477388ce5ad8194654025e098471b1ab8e3f6651e87f234
+ok  	walsy-system1/internal/app	213.190s
+ok  	walsy-system1/scripts	63.343s
+ok  	walsy-system1/scripts/asciiscan	3.019s
+ok  	walsy-system1/scripts/finalgate	14.206s
+ok  	walsy-system1/scripts/recondigest	3.755s
+ok  	walsy-system1/scripts/relay56	10.183s
+ok  	walsy-system1/scripts/releasegate	9.768s
+ok  	walsy-system1/scripts/routerbench	3.346s
+ok  	walsy-system1/scripts/verifykit	3.055s
+ok  	walsy-system1/scripts/verifykit/cmd/evidencecheck	4.352s
+ok  	walsy-system1/internal/app	156.966s
+app test functions: 1157
+inputs sha256: 3cce35f03f282c437d101eea8173ab29b4b3767e89e8702a63e974447b87cacd
 == 5/10 artifact digest ==
-artifact digest: 59518f3cbf72017c2fcfdff3e403248d2f923f4de8b78ed843ff8709d0b90135
+artifact digest: 6ff0d34d85d6de5e3847dd6bbe9ae892cf9756b0e462325102a5bb201c3d9871
 artifact digest matches manifest
 == 6/10 non-ascii scan ==
 ascii clean: 265 files

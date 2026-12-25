@@ -403,8 +403,8 @@ func TestSessionStoreBoundedAndExpires(t *testing.T) {
 
 func TestPostCheckDecisionEscalates(t *testing.T) {
 	set := NewCandidateSet("set", []Candidate{
-		{ID: "cheap", Kind: CandidateModel, Name: "cheap", Tier: "cheap", Available: true, Cost: 1},
-		{ID: "strong", Kind: CandidateModel, Name: "strong", Tier: "strong", Available: true, Cost: 5},
+		{ID: "cheap", Kind: CandidateModel, Name: "cheap", Tier: "cheap", Available: true, Verified: true, Cost: 1},
+		{ID: "strong", Kind: CandidateModel, Name: "strong", Tier: "strong", Available: true, Verified: true, Cost: 5},
 	})
 	policy := runtimeTestPolicy()
 	policy.PostCheck = "score"
