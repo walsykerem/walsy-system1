@@ -2442,3 +2442,7 @@ Full round verification: `go build ./...`, `go vet ./...`, `gofmt -l internal/ap
 ### Round 27 (2026-12-26)
 - **R27-1 fixed:** `internal/app/router_v2_guards.go` `routeV2Guarded` now routes shadow-mode scope, scope-config, and input-cap guard failures through `routerV2ShadowGuard`, which records the shadow no-decision and returns `(routeResult{}, false)` instead of `routerV2GuardResult`; meter observation is skipped in shadow mode.
 - Regression: `TestR27ShadowGuardFailureDoesNotAlterV1` in `tests/testdata/internal/app/fix14_test.go` failed before fix and passes after; full verify PASS 9/10 EXIT=0.
+### Round 28 (2026-12-27)
+- **R28-1 fixed:** `internal/app/route.go` `soStateFromEnvelope` now applies `soBoundField` (`scrubUntrustedField`) to `Permissions`, `Scope`, and `ScopeHash` as well as the existing free-text fields, closing the SO secret-scrub bypass.
+- **R28-2 fixed:** `soBoundField` now composes `minimizePII(scrubUntrustedField(v))` so `Request`, `Criteria`, `Evidence`, `Permissions`, and all other projected free-text fields are PII-minimized before the external SO call.
+- Regressions: `TestR28SOProjectionScrubsSecrets` and `TestR28SOProjectionMinimizesPII` in `tests/testdata/internal/app/fix14_test.go`; full `go test ./internal/app -count=1` and `bash scripts/verify.sh` PASS 9/10 EXIT=0.

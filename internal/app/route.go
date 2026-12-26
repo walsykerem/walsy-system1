@@ -99,23 +99,31 @@ type requestOverride struct {
 // claim an empty omission list by omitting it from the request.
 // Over-cap state is distilled to bounded verbatim Evidence with a mechanical
 // omission marker; what cannot fit verbatim is rejected by marshalSOState.
+func soBoundField(v string) string {
+	return minimizePII(scrubUntrustedField(v))
+}
+
 func soStateFromEnvelope(e stateEnvelope) (string, error) {
-	state := scrubUntrustedField(e.State)
-	request := scrubUntrustedField(e.Request)
+	state := soBoundField(e.State)
+	request := soBoundField(e.Request)
 	criteria := make([]string, len(e.Criteria))
 	for i, v := range e.Criteria {
-		criteria[i] = scrubUntrustedField(v)
+		criteria[i] = soBoundField(v)
 	}
 	evidence := make([]string, len(e.Evidence))
 	for i, v := range e.Evidence {
-		evidence[i] = scrubUntrustedField(v)
+		evidence[i] = soBoundField(v)
+	}
+	permissions := make([]string, len(e.Permissions))
+	for i, v := range e.Permissions {
+		permissions[i] = soBoundField(v)
 	}
 	skel := StateSkeleton{
-		State: state, Method: scrubUntrustedField(e.Method), NeedLabel: e.NeedLabel, NoScratch: e.NoScratch,
-		Safe: e.Safe, Reversible: e.Reversible, OptIn: e.OptIn, Phase: scrubUntrustedField(e.Phase),
+		State: state, Method: soBoundField(e.Method), NeedLabel: e.NeedLabel, NoScratch: e.NoScratch,
+		Safe: e.Safe, Reversible: e.Reversible, OptIn: e.OptIn, Phase: soBoundField(e.Phase),
 		Authority: e.Authority, Calibrated: e.Calibrated, Item: e.Item,
 		Criteria: criteria, Evidence: evidence,
-		Permissions: e.Permissions, Scope: e.Scope, ScopeHash: e.ScopeHash, Signals: e.Signals,
+		Permissions: permissions, Scope: soBoundField(e.Scope), ScopeHash: soBoundField(e.ScopeHash), Signals: e.Signals,
 		Override: e.Override,
 	}
 	// buildState folds a lone "request" into state; do not pay for it twice.

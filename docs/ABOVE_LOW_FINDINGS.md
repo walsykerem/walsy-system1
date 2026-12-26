@@ -623,3 +623,14 @@ Toplam 75 benzersiz bulgu: 17 HIGH/MED-HIGH, 55 MEDIUM/MED, 3 LOW-MED/LOW-MEDIUM
 
 ### Round 27 (2026-12-26)
 - **R27-1 (medium):** `internal/app/router_v2_guards.go` `routeV2Guarded` ran scope normalization, scope config load, and input cap checks before the shadow rollout branch. In shadow mode a guard failure returned `handled=true`, skipping V1 in advisory and denying in enforcing (`decDeny` via `routerV2GuardResult`), so a shadow rollout could alter or block live requests. Shadow guard failures now record a shadow `RouterNoDecision` and return `handled=false` so V1 runs unchanged, without observing `routerLocalMeter`.
+### Round 28 findings (2026-12-27)
+**R28-1 [HIGH] SO wire projection leaked credentials in permissions/scope/scopeHash.**
+- **Evidence:** `internal/app/route.go` `soStateFromEnvelope` scrubbed `state`, `request`, `criteria`, `evidence`, `method`, and `phase`, but passed `Permissions`, `Scope`, and `ScopeHash` raw into `StateSkeleton`. Temporary probe with `permissions: ["Authorization: Bearer sk-perm-LEAK123", "api_key=permsecret456"]` produced SO state containing both secrets verbatim; `buildSOStateDetailed` reaches this path from caller-supplied request JSON.
+- **Impact:** Caller-controlled request fields bypassed the SO secret-scrubbing boundary and sent credential-shaped strings to the external decision provider.
+- **Fix:** Added `soBoundField` and applied it to all caller-visible string fields in `soStateFromEnvelope`, including `Permissions`, `Scope`, and `ScopeHash`.
+- **Test:** `TestR28SOProjectionScrubsSecrets` in `tests/testdata/internal/app/fix14_test.go` asserts secrets absent and plain permissions preserved.
+**R28-2 [HIGH] PII minimization missed request, criteria, evidence, and permissions.**
+- **Evidence:** `internal/app/route.go` `soStateFromEnvelope` only minimized `state` (earlier in `buildSOStateDetailed`), while `Request`, `Criteria`, `Evidence`, and `Permissions` were only secret-scrubbed; probe confirmed card, phone, and email reached SO state intact.
+- **Impact:** With V2 PII minimization enabled, callers could send PII in those fields to the external decision provider unminimized.
+- **Fix:** `soBoundField` now runs `minimizePII(scrubUntrustedField(v))` for every free-text field projected onto the SO wire state.
+- **Test:** `TestR28SOProjectionMinimizesPII` in `tests/testdata/internal/app/fix14_test.go` failed before fix and passes after, asserting `[pii:card]`, `[pii:phone]`, and `[pii:email]` markers.

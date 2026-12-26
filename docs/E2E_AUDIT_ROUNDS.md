@@ -187,3 +187,7 @@ System One gate: `go`, confidence 0.9766.
 - Fixed by recording a shadow `RouterNoDecision` and falling through to V1 for shadow guard failures, skipping `routerLocalMeter` observation in shadow mode.
 - Regression `TestR27ShadowGuardFailureDoesNotAlterV1` failed before fix (`blocked=true`, SO calls 0) and passes after (`blocked=false`, V1 SO consulted); full `bash scripts/verify.sh` PASS 9/10 EXIT=0, `go test -race ./...` pass, `go test ./internal/app -count=1` and `go test ./scripts/... -count=1` pass.
 - System One gates: finding fix `go` 0.9574; coverage `covered` 0.9273; stop `go` 0.9519; final-report `complete` 0.9281.
+### Round 28
+- Confirmed high finding R28-1: `soStateFromEnvelope` passed caller-controlled `permissions`, `scope`, and `scopeHash` to external SO unscrubbed, leaking credential-shaped strings past the secret-scrubbing boundary; fixed with `soBoundField` using `scrubUntrustedField`.
+- Confirmed high finding R28-2: PII minimization only covered `state`; `request`, `criteria`, `evidence`, and `permissions` reached external SO with card, phone, and email intact; fixed `soBoundField` to run `minimizePII(scrubUntrustedField(v))` on all projected free-text fields.
+- Regressions `TestR28SOProjectionScrubsSecrets` and `TestR28SOProjectionMinimizesPII` in `tests/testdata/internal/app/fix14_test.go` fail before fix and pass after; full `bash scripts/verify.sh` PASS 9/10 EXIT=0, full `go test ./internal/app -count=1` and `go test ./scripts/... -count=1` pass.

@@ -1419,3 +1419,47 @@ func TestR27ShadowGuardFailureDoesNotAlterV1(t *testing.T) {
 		t.Fatal("V1 SO decision was skipped in shadow mode")
 	}
 }
+
+// R28-1: caller-controlled permissions/scope/scopeHash reached SO unscrubbed.
+func TestR28SOProjectionScrubsSecrets(t *testing.T) {
+	got, err := soStateFromEnvelope(stateEnvelope{
+		State:       "classify this request",
+		Permissions: []string{"read_file", "Authorization: Bearer sk-permsecret123", "api_key=permsecret456"},
+		Scope:       "work password=scopesecret",
+		ScopeHash:   "hash api_key=hashsecret789",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, leak := range []string{"sk-permsecret123", "permsecret456", "scopesecret", "hashsecret789"} {
+		if strings.Contains(got, leak) {
+			t.Fatalf("projection leaked %q: %s", leak, got)
+		}
+	}
+	if !strings.Contains(got, `"read_file"`) {
+		t.Fatalf("plain permission lost: %s", got)
+	}
+}
+
+// R28-2: PII minimization only covered the state text; request, criteria,
+// evidence and permissions reached SO with card/phone/email intact.
+func TestR28SOProjectionMinimizesPII(t *testing.T) {
+	got, err := soStateFromEnvelope(stateEnvelope{
+		State:       "classify this request",
+		Request:     "card 5555555555554444 phone 555 123 45 67 email user@example.com",
+		Criteria:    []string{"card 5555555555554444"},
+		Evidence:    []string{"phone 555 123 45 67"},
+		Permissions: []string{"email user@example.com"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, leak := range []string{"5555555555554444", "555 123 45 67", "user@example.com"} {
+		if strings.Contains(got, leak) {
+			t.Fatalf("projection leaked PII %q: %s", leak, got)
+		}
+	}
+	if !strings.Contains(got, "[pii:card]") || !strings.Contains(got, "[pii:phone]") || !strings.Contains(got, "[pii:email]") {
+		t.Fatalf("PII markers missing: %s", got)
+	}
+}
