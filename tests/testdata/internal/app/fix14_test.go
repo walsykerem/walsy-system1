@@ -938,3 +938,90 @@ func TestR14CacheDoesNotBypassRequestFilters(t *testing.T) {
 		}
 	})
 }
+
+// Round 15: confirmation candidates must apply the objective cost/latency
+// bounds, not only auto-selection filters.
+func TestR15ConfirmationHonorsObjectiveFilters(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cand Candidate
+	}{
+		{"cost", Candidate{ID: "model:cost", Kind: CandidateModel, Name: "cost", Provider: "costprov", Model: "cost", Tier: "cheap", QualityTier: "cheap", Available: true, Verified: true, Risk: "high", Cost: 9}},
+		{"latency", Candidate{ID: "model:slow", Kind: CandidateModel, Name: "slow", Provider: "slowprov", Model: "slow", Tier: "cheap", QualityTier: "cheap", Available: true, Verified: true, Risk: "high", LatencyMS: 500}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetRouterForTest(t)
+			policy := DefaultRouterPolicy()
+			policy.RiskAllowlist = []string{"high"}
+			policy.ConfirmRisk = []string{"high"}
+			policy.MaxCost = 3
+			policy.MaxLatencyMS = 100
+			set := NewCandidateSet("snap", []Candidate{tc.cand})
+			r, ok := routeV2("confirm over objective", stateEnvelope{}, set, policy, nil)
+			if ok && r.Router != nil && (r.Router.Status == RouterNeedsConfirmation || r.Router.Selected != "") {
+				t.Fatalf("confirmation surfaced candidate over objective bound: %+v", r.Router)
+			}
+		})
+	}
+}
+
+// Round 15: post-check escalation must drop open-breaker candidates just like
+// auto-selection, CLI, route-test and confirmation.
+func TestR15PostCheckSkipsOpenBreaker(t *testing.T) {
+	p := DefaultRouterPolicy()
+	p.PostCheck = "score"
+	p.EscalateTier = "strong"
+	p.RiskAllowlist = []string{"low"}
+	d := RouterDecision{Status: RouterSelected, Selected: "cheap"}
+	cheap := Candidate{ID: "cheap", Kind: CandidateModel, Provider: "cheapprov", Model: "cheap", Available: true, Verified: true, Risk: "low", Tier: "cheap", QualityTier: "cheap"}
+	strongOpen := Candidate{ID: "model:prov/model", Kind: CandidateModel, Name: "prov", Provider: "prov", Model: "model", Available: true, Verified: true, Risk: "low", Tier: "strong", QualityTier: "strong"}
+	t.Run("only open breaker", func(t *testing.T) {
+		resetRouterForTest(t)
+		for i := 0; i < routerDefaultFailures; i++ {
+			routerRecord("prov/model", false)
+		}
+		if !routerBreakerOpenReadOnly("prov/model") {
+			t.Fatal("test setup: breaker did not open")
+		}
+		got := PostCheckDecision(p, CandidateSet{Items: []Candidate{cheap, strongOpen}}, d, RouterPostCheckSignal{LowQuality: true})
+		if got.Escalated {
+			t.Fatalf("post-check escalated to open-breaker candidate %q", got.NextCandidate)
+		}
+	})
+	t.Run("healthy alternative wins", func(t *testing.T) {
+		resetRouterForTest(t)
+		for i := 0; i < routerDefaultFailures; i++ {
+			routerRecord("prov/model", false)
+		}
+		healthy := Candidate{ID: "healthy", Kind: CandidateModel, Provider: "healthyprov", Model: "healthy", Available: true, Verified: true, Risk: "low", Tier: "strong", QualityTier: "strong"}
+		got := PostCheckDecision(p, CandidateSet{Items: []Candidate{cheap, strongOpen, healthy}}, d, RouterPostCheckSignal{LowQuality: true})
+		if !got.Escalated || got.NextCandidate != "healthy" {
+			t.Fatalf("post-check next = %+v, want healthy", got)
+		}
+	})
+}
+
+// Round 15: post-check escalation must apply request content signal filters.
+func TestR15PostCheckHonorsRequestSignals(t *testing.T) {
+	p := DefaultRouterPolicy()
+	p.PostCheck = "score"
+	p.EscalateTier = "strong"
+	p.RiskAllowlist = []string{"low"}
+	p.ContentSignals = []string{"pii", "safety"}
+	d := RouterDecision{Status: RouterSelected, Selected: "cheap"}
+	cheap := Candidate{ID: "cheap", Kind: CandidateTool, Available: true, Verified: true, Risk: "low", Tier: "cheap", QualityTier: "cheap", ContentSignals: []string{"pii"}}
+	noPII := Candidate{ID: "strong-nopii", Kind: CandidateTool, Available: true, Verified: true, Risk: "low", Tier: "strong", QualityTier: "strong", ContentSignals: []string{"safety"}}
+	pii := Candidate{ID: "strong-pii", Kind: CandidateTool, Available: true, Verified: true, Risk: "low", Tier: "strong", QualityTier: "strong", ContentSignals: []string{"pii"}}
+	t.Run("signal-incompatible skipped", func(t *testing.T) {
+		got := PostCheckDecisionWithSignals(p, CandidateSet{Items: []Candidate{cheap, noPII}}, d, RouterPostCheckSignal{LowQuality: true}, []string{"pii"})
+		if got.Escalated {
+			t.Fatalf("post-check escalated to candidate incompatible with request signal: %+v", got)
+		}
+	})
+	t.Run("compatible alternative wins", func(t *testing.T) {
+		got := PostCheckDecisionWithSignals(p, CandidateSet{Items: []Candidate{cheap, noPII, pii}}, d, RouterPostCheckSignal{LowQuality: true}, []string{"pii"})
+		if !got.Escalated || got.NextCandidate != "strong-pii" {
+			t.Fatalf("post-check next = %+v, want strong-pii", got)
+		}
+	})
+}

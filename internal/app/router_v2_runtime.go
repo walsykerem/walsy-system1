@@ -956,6 +956,12 @@ func (s RouterPostCheckSignal) code(policy RouterPolicy) string {
 // PostCheckDecision turns a post-delivery signal into a candidate hint. It
 // never rewrites the response; the host decides whether to act on it.
 func PostCheckDecision(policy RouterPolicy, set CandidateSet, d RouterDecision, sig RouterPostCheckSignal, actor ...[]string) RouterDecision {
+	return PostCheckDecisionWithSignals(policy, set, d, sig, nil, actor...)
+}
+
+// PostCheckDecisionWithSignals also applies the request's content signal codes
+// to escalation candidates, matching the initial route filters.
+func PostCheckDecisionWithSignals(policy RouterPolicy, set CandidateSet, d RouterDecision, sig RouterPostCheckSignal, signals []string, actor ...[]string) RouterDecision {
 	if policy.PostCheck == "" || policy.PostCheck == "none" {
 		return d
 	}
@@ -969,14 +975,14 @@ func PostCheckDecision(policy RouterPolicy, set CandidateSet, d RouterDecision, 
 	if len(actor) > 0 {
 		permissions = actor[0]
 	}
-	if next := postCheckNextCandidate(policy, set, d, permissions); next != "" && next != d.Selected {
+	if next := postCheckNextCandidate(policy, set, d, signals, permissions); next != "" && next != d.Selected {
 		d.Escalated = true
 		d.NextCandidate = next
 	}
 	return d
 }
 
-func postCheckNextCandidate(policy RouterPolicy, set CandidateSet, d RouterDecision, actor []string) string {
+func postCheckNextCandidate(policy RouterPolicy, set CandidateSet, d RouterDecision, signals, actor []string) string {
 	if len(set.Items) == 0 {
 		if !routerOpaqueFallbackAllowed(policy, actor) {
 			return ""
@@ -987,7 +993,6 @@ func postCheckNextCandidate(policy RouterPolicy, set CandidateSet, d RouterDecis
 		return policy.FallbackCandidate
 	}
 	allowed := make([]Candidate, 0, len(set.Items))
-	available := make(map[string]Candidate, len(set.Items))
 	for _, c := range set.Items {
 		if !c.Available {
 			continue
@@ -997,13 +1002,17 @@ func postCheckNextCandidate(policy RouterPolicy, set CandidateSet, d RouterDecis
 		if len(p.RiskAllowlist) == 0 && len(p.ConfirmRisk) == 0 {
 			p.RiskAllowlist = []string{check.Risk}
 		}
-		if ok, _ := p.Permits(check, actor); !ok || policy.needsConfirmation(c) {
+		if ok, _ := p.PermitsWithSignals(check, actor, signals); !ok || policy.needsConfirmation(c) {
 			continue
 		}
 		if ok, _ := policy.CandidateAllowedByObjective(c); !ok {
 			continue
 		}
 		allowed = append(allowed, c)
+	}
+	allowed, _ = FilterHealthy(allowed)
+	available := make(map[string]Candidate, len(allowed))
+	for _, c := range allowed {
 		available[c.ID] = c
 	}
 	if _, ok := available[d.Fallback]; ok && d.Fallback != "" {

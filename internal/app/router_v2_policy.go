@@ -1162,7 +1162,13 @@ func ConfirmationCandidatesWithSignals(set CandidateSet, p RouterPolicy, actor, 
 	out := make([]Candidate, 0)
 	for _, c := range set.Items {
 		ok, _ := p.PermitsWithSignals(c, actor, signals)
-		if ok && p.needsConfirmation(c) {
+		if !ok {
+			continue
+		}
+		if ok, _ := p.CandidateAllowedByObjective(c); !ok {
+			continue
+		}
+		if p.needsConfirmation(c) {
 			out = append(out, c)
 		}
 	}
