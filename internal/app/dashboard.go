@@ -1461,9 +1461,8 @@ func handleRouterRouteTest(w http.ResponseWriter, r *http.Request) {
 	filtered.ManifestHash = set.ManifestHash
 	confirm := ConfirmationCandidatesWithSignals(set, policy, req.ActorPermissions, req.Signals.Codes())
 	var (
-		dec      RouterDecision
-		err      error
-		terminal bool
+		dec RouterDecision
+		err error
 	)
 	decisionSource := "replay"
 	if len(filtered.Items) == 0 {
@@ -1487,16 +1486,16 @@ func handleRouterRouteTest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		decisionSource = "live_so"
-		run := routerSOScore(state, "", askSOQ)
-		dec, err = TwoStageSelect(filtered, policy, run.score)
-		if run.terminal != nil {
-			terminal = true
-			dec = *run.terminal
-			dec.SnapshotHash = filtered.SnapshotHash
-			dec.ManifestHash = filtered.ManifestHash
-			dec.PolicyHash = policy.Hash()
-			dec.Candidates = filtered.IDs()
+		var env stateEnvelope
+		if err := json.Unmarshal([]byte(state), &env); err != nil {
+			writeAPIError(w, "state unavailable")
+			return
 		}
+		env.Permissions = req.ActorPermissions
+		if req.Signals != nil {
+			env.Signals = req.Signals
+		}
+		dec = routeV2Select(state, env, set, policy, askSOQ)
 	} else {
 		dec, err = ReplayRouterDecision(filtered, policy, req.Scores)
 	}
@@ -1504,7 +1503,7 @@ func handleRouterRouteTest(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, "route test failed")
 		return
 	}
-	if !terminal && !dec.IsSelected() && len(confirm) > 0 {
+	if !req.CallSO && !dec.IsSelected() && len(confirm) > 0 {
 		dec.Status = RouterNeedsConfirmation
 		dec.Reason = "confirmation_required"
 		dec.Selected = confirm[0].ID

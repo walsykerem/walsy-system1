@@ -1195,3 +1195,48 @@ func TestR18System1DecideWorksWithRouterV2(t *testing.T) {
 		t.Fatalf("system1_decide reply = %v, want admitted build for intake.intent", reply)
 	}
 }
+
+// R19: route-test live SO delegates to the production selector, so signal hints
+// reach the SO question and SO failure uses production local fallback instead of
+// reporting no decision.
+func TestR19RouteTestLiveSOUsesProductionSelection(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("WALSY_SO_MODE", soModeAdvisory)
+	routerReset()
+	t.Cleanup(routerReset)
+	var captured map[string]any
+	fail := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&captured)
+		if fail {
+			http.Error(w, "down", http.StatusInternalServerError)
+			return
+		}
+		_, _ = io.WriteString(w, `{"model":"clef","answers":{"gate":{"type":"choice","choice":"tool.a","confidence":0.95,"probabilities":{"tool.a":0.95,"tool.b":0.05}}}}`)
+	}))
+	defer srv.Close()
+	origE, origC := soEndpoint, soClient
+	soEndpoint, soClient = srv.URL, srv.Client()
+	t.Cleanup(func() { soEndpoint, soClient = origE, origC })
+	s, _ := dashboardTestServer(t)
+
+	payload := routeTestPayload("pick one", true)
+	payload["signals"] = map[string]any{"pii": true}
+	var body map[string]any
+	if code := postJSONTest(t, s.URL+"/api/router/v2/route-test", payload, &body); code != http.StatusOK {
+		t.Fatalf("status=%d body=%v, want 200", code, body)
+	}
+	wire, _ := json.Marshal(captured["questions"])
+	if !strings.Contains(string(wire), "Request signals: pii.") {
+		t.Fatalf("live SO question missing derived signal hint: %s", wire)
+	}
+
+	fail = true
+	var fallback map[string]any
+	if code := postJSONTest(t, s.URL+"/api/router/v2/route-test", routeTestPayload("pick one", true), &fallback); code != http.StatusOK {
+		t.Fatalf("fallback status=%d body=%v, want 200", code, fallback)
+	}
+	if fallback["status"] != string(RouterSelected) || fallback["selected"] != "tool.a" || fallback["stage"] != "local" {
+		t.Fatalf("live SO failure decision=%v, want local fallback selecting tool.a", fallback)
+	}
+}

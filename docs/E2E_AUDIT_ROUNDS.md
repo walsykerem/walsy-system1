@@ -141,3 +141,8 @@ System One gate: `go`, confidence 0.9766.
 - Fixed V2 bypass for local item-question tool calls through decision bridge and route budget; retained one SO POST and frame-level receipt.
 - Regression `TestR18System1DecideWorksWithRouterV2` failed before fix, passes after.
 - Manual invocation covered by new stdio tools-server regression; automatic self-inclusion and smart router covered by full verify (V2 runtime/guard/CLI tests plus policy/receipt tests). Full `go test ./internal/app -count=1`, `go test ./scripts/... -count=1`, `bash scripts/verify.sh` PASS 9/10 EXIT=0, and evidencecheck pass; details in `docs/ABOVE_LOW_SOLUTIONS.md` Round 18. System One finding gate fix=yes 0.9692; coverage yes 0.9714; stop go 0.9571; final-report complete 0.9533.
+### Round 19
+- Confirmed high finding R19-ROUTETEST-SO at `/api/router/v2/route-test` live-SO path: manual `call_so=true` selection dropped derived signals/permissions and post-SO local override discarded live confirmation advice.
+- Fixed by routing manual live-SO selection through production `routeV2Select` and preserving live SO confirmation.
+- Regression `TestR19RouteTestLiveSOUsesProductionSelection` failed before fix and passes after.
+- Manual invocation, automatic self-inclusion and smart-router coverage reverified through full `go test ./internal/app -count=1` and `bash scripts/verify.sh` PASS 9/10 EXIT=0; System One coverage complete 0.8624 and final-report complete 0.9438.
