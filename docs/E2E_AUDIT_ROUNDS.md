@@ -152,3 +152,15 @@ System One gate: `go`, confidence 0.9766.
 - Fixed with `mergeRouterInputSignals` deriving state signals, unioning explicit flags and preserving explicit complexity across CLI and route-test filters, confirmations and live SO.
 - Regression `TestR20RouteTestDerivesSignalsFromState` passes; full `go test ./internal/app -count=1` passes.
 - System One coverage complete 0.922; final-report complete 0.942.
+### Round 21
+- Manual live E2E probe with active MCP `system1_status`, `system1_decide`, `system1_audit`, dashboard `/api/health`, `/api/providers`, `/api/keytest`, `/api/combo/run`, `/api/router/v2/route-test` (replay and enforcing live-SO refusal).
+- Confirmed high finding R21-SO-BEARER: real SO provider call path sent only `x-api-key`; Nace Drex (and Bearer-auth providers) passed keytest/combo via both headers but failed decision calls. Fixed `soAskCandidateWith` to send both `x-api-key` and `Authorization: Bearer` for non-loopback candidates.
+- Regression `TestR21SOProviderSendsBearerAuth` in `tests/testdata/internal/app/fix14_test.go` failed before fix (`Authorization = ""`) and passes after.
+- Local Nace model config also corrected from stale `nace-ai/drex-v2.0` to `drex-max-v2`; provider health remains observable from dashboard.
+
+### Round 22
+- Confirmed high finding R22-MCP-PROXY-ALLOWLIST: HTTP MCP proxy checked matched upstream host/auth but not the matched server's `AllowedTools`; enforcing gate judged tool name across all servers, so a tool allowed only on another server was forwarded to the wrong upstream.
+- Fixed by enforcing per-upstream tool allowlist in `proxyHTTP` before contacting upstream; regression `TestR22ProxyHTTPMCPToolAllowlistPerUpstream` failed before fix and passes after.
+- Confirmed medium finding R22-SO-ECHO-FIELDS: Nace Drex returned valid System One bodies with `evaluation_time_ms` and `request_id` metadata, rejected by strict allowlists in combo probe and gate ask, so combo marked the provider failed and gate calls degraded.
+- Fixed by adding both fields to the strict allowlists in `internal/app/combo.go` and `internal/app/gate.go`; regression `TestR22SOProviderEchoFieldsAccepted` failed before fix and passes after.
+- System One finding gate `yes` confidence `0.91`.

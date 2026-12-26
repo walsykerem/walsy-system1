@@ -1264,3 +1264,76 @@ func TestR20RouteTestDerivesSignalsFromState(t *testing.T) {
 		}
 	}
 }
+
+// R21: Nace Drex (and providers like it) require Authorization: Bearer; the
+// real System One call path only sent x-api-key while keytest/combo sent both.
+func TestR21SOProviderSendsBearerAuth(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	routerReset()
+	t.Cleanup(routerReset)
+	cap := &headerCapture{body: `{"answers":{"gate":{"type":"choice","choice":"yes","confidence":0.95,"probabilities":{"yes":0.95,"no":0.05}}}}`}
+	cfg := soConfig{endpoint: "https://console.nace.ai/v1/systemone", key: "nace_sk_test", client: &http.Client{Transport: cap}}
+	cand := soCandidate{Name: "Nace Drex", Base: cfg.endpoint, Key: cfg.key, Model: "drex-max-v2"}
+	q := soQuestion{Type: "choice", Instructions: "Sky is blue?", Criteria: map[string]string{"yes": "blue", "no": "not blue"}}
+	d, ok := soAskCandidateWith(cfg, context.Background(), cand, "Sky is blue.", q, map[string]soQuestion{"gate": q}, time.Second)
+	if !ok {
+		t.Fatalf("remote System One call failed: %+v", d)
+	}
+	if got := cap.header.Get("Authorization"); got != "Bearer nace_sk_test" {
+		t.Fatalf("Authorization = %q, want Bearer key", got)
+	}
+	if got := cap.header.Get("x-api-key"); got != "nace_sk_test" {
+		t.Fatalf("x-api-key = %q, want key", got)
+	}
+}
+
+// R22: HTTP MCP proxy matched upstream policy but never checked that server's
+// AllowedTools. With two servers configured, a tool allowed only on the other
+// server passed enforcingGate's union check and was forwarded to the wrong upstream.
+func TestR22ProxyHTTPMCPToolAllowlistPerUpstream(t *testing.T) {
+	var hits int
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer up.Close()
+	writeMCPPolicy(t, RouterPolicy{MCPServers: map[string]MCPPolicy{
+		"local": {AllowedTools: []string{"read_file"}, AllowedHosts: []string{"127.0.0.1"}},
+		"other": {AllowedTools: []string{"delete_repo"}, AllowedHosts: []string{"other.example"}},
+	}})
+	body := []byte(`{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"local/delete_repo"}}`)
+	res := proxyHTTP(context.Background(), up.URL, body, httptest.NewRequest(http.MethodPost, "/", nil))
+	if !res.failed || !strings.Contains(string(res.body), "mcp_policy") {
+		t.Fatalf("cross-server tool call not refused: %+v", res)
+	}
+	if hits != 0 {
+		t.Fatalf("upstream contacted %d times despite per-server tool allowlist", hits)
+	}
+}
+
+// R22b: Nace Drex returns valid SO bodies with evaluation_time_ms and
+// request_id metadata; strict allowlists must accept them for combo and gate.
+func TestR22SOProviderEchoFieldsAccepted(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	routerReset()
+	t.Cleanup(routerReset)
+	const body = `{"model":"drex-max-v2","answers":{"probe":{"type":"choice","choice":"yes","confidence":0.6077324625373275,"probabilities":{"yes":0.8038662312686637,"no":0.1961337687313362}},"gate":{"type":"choice","choice":"yes","confidence":0.95,"probabilities":{"yes":0.95,"no":0.05}}},"usage":{"input_tokens":92,"output_tokens":88},"evaluation_time_ms":141.4,"request_id":"req_61e7eb35f05161ad176fafa1e1d78fa9"}`
+	if !validSOProbeBody([]byte(body)) {
+		t.Fatal("validSOProbeBody rejected Nace Drex response with echo metadata")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, body)
+	}))
+	defer srv.Close()
+	out := RunCombo([]ComboStep{{Name: "Nace Drex", Base: srv.URL + "/v1/systemone", Key: "k", Model: "drex-max-v2"}}, time.Second)
+	if out.Winner != "Nace Drex" || len(out.Steps) == 0 || !out.Steps[0].OK {
+		t.Fatalf("combo rejected Nace Drex response: %+v", out)
+	}
+	cfg := soConfig{endpoint: srv.URL + "/v1/systemone", key: "k", client: srv.Client()}
+	q := soQuestion{Type: "choice", Instructions: "Sky is blue?", Criteria: map[string]string{"yes": "blue", "no": "not blue"}}
+	d := askSOQOnceWith(cfg, `{"prompt":"Sky is blue."}`, q)
+	if d.Reason == "so-degraded" || d.Choice != "yes" {
+		t.Fatalf("gate rejected Nace Drex response: %+v", d)
+	}
+}

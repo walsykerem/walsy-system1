@@ -260,6 +260,10 @@ func proxyHTTP(ctx context.Context, upstream string, body []byte, r *http.Reques
 	if denied := mcpAuthDenied(server, body, r); denied != nil {
 		return proxyResult{status: http.StatusOK, body: denied, failed: true}
 	}
+	if !mcpProxyToolAllowed(server, body) {
+		return proxyResult{status: http.StatusOK,
+			body: rpcErrorData(requestID(body), -32001, "blocked: mcp_policy tool_denied", "mcp_policy"), failed: true}
+	}
 	authAllowed := server.Server != "" || len(policy.MCPServers) == 0
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, upstream, bytes.NewReader(body))
 	if err != nil {
@@ -377,6 +381,34 @@ func mcpAuthDenied(server MCPPolicy, body []byte, r *http.Request) []byte {
 		return nil
 	}
 	return rpcErrorData(requestID(body), -32001, "blocked: mcp_policy auth_required", "mcp_policy")
+}
+
+// mcpProxyToolAllowed enforces the matched upstream server's AllowedTools.
+// MCPAllowed in the gate only sees a bare tool name and passes if any
+// configured server allows it, so the upstream-bound proxy must check the
+// server it is actually about to contact.
+func mcpProxyToolAllowed(server MCPPolicy, body []byte) bool {
+	if server.Server == "" {
+		return true
+	}
+	f, err := decodeFrame(body)
+	if err != nil || !strings.EqualFold(f.Method, "tools/call") {
+		return true
+	}
+	_, tool, ok := mcpCallTarget(f.Params)
+	if !ok {
+		return false
+	}
+	if server.permitsTool(tool) {
+		return true
+	}
+	for _, sep := range []string{"/", ":"} {
+		prefix := server.Server + sep
+		if strings.HasPrefix(tool, prefix) && server.permitsTool(strings.TrimSpace(tool[len(prefix):])) {
+			return true
+		}
+	}
+	return false
 }
 
 // endHTTPSession retires a Streamable HTTP session. The pin slot keeps an

@@ -971,6 +971,7 @@ func soAskCandidateWith(cfg soConfig, ctx context.Context, cand soCandidate, sta
 	// J1: a loopback judge needs no credential; keep the key on this machine.
 	if !isLoopbackBase(cand.Base) {
 		req.Header.Set("x-api-key", cand.Key)
+		req.Header.Set("Authorization", "Bearer "+cand.Key)
 	}
 
 	start := time.Now()
@@ -1049,6 +1050,7 @@ func soAskCandidateWith(cfg soConfig, ctx context.Context, cand soCandidate, sta
 		"model": true, "answers": true, "usage": true, "id": true,
 		"session_id": true, "prompt_cache_key": true, // FA8: only if echoed
 		"provider": true, "routed_model": true,
+		"evaluation_time_ms": true, "request_id": true,
 	})
 	if err != nil {
 		outcome = "bad_json"

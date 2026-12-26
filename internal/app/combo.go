@@ -250,7 +250,7 @@ func validSOProbeBody(body []byte) bool {
 	fields, err := strictObject(bytes.TrimSpace(body), maxProbeBody, map[string]bool{
 		"model": true, "answers": true, "usage": true, "id": true,
 		"session_id": true, "prompt_cache_key": true, "provider": true,
-		"routed_model": true,
+		"routed_model": true, "evaluation_time_ms": true, "request_id": true,
 	})
 	if err != nil {
 		return false
