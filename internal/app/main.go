@@ -50,21 +50,22 @@ func Main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
+	mcpOwner := true
 	if *flagTransport == "tools" {
 		claim, path, err := claimMCPInstance()
-		if errors.Is(err, errMCPInstanceLive) {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		if err != nil {
+		switch {
+		case errors.Is(err, errMCPInstanceLive):
+			mcpOwner = false
+		case err != nil:
 			fmt.Fprintln(os.Stderr, "MCP instance:", err)
 			os.Exit(1)
-		}
-		defer releaseMCPInstance(path, claim)
-		// A new MCP owner starts with a clean audit view. Earlier restarts
-		// leave no log ring or audit file behind; the claim makes this once.
-		if err := clearLogs(); err != nil {
-			fmt.Fprintln(os.Stderr, "logs: clear on restart:", err)
+		default:
+			defer releaseMCPInstance(path, claim)
+			// A new MCP owner starts with a clean audit view. Earlier restarts
+			// leave no log ring or audit file behind; the claim makes this once.
+			if err := clearLogs(); err != nil {
+				fmt.Fprintln(os.Stderr, "logs: clear on restart:", err)
+			}
 		}
 	}
 	// The dashboard rides along with the MCP server instead of a boot agent:
@@ -78,7 +79,7 @@ func Main() {
 			cleanupDashboard()
 		}
 	}()
-	if *flagDashboardIn != "" && *flagTransport != "dashboard" {
+	if *flagDashboardIn != "" && *flagTransport != "dashboard" && mcpOwner {
 		cleanupDashboard = startDashboardWithMCP(ctx, *flagDashboardIn)
 	}
 

@@ -29,22 +29,23 @@ func TestR9_1RunHTTPExitsOnServeError(t *testing.T) {
 	}
 }
 
-func TestR9_2LiveInstanceExitsNonZero(t *testing.T) {
+func TestR9_2LiveInstanceServesWithoutExit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestR9HelperProcess$")
 	cmd.Env = []string{"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH"), "WALSY_SO_MODE=advisory", "WALSY_R9_HELPER=live-instance", "WALSY_R9_CLAIM_PID=" + strconv.Itoa(os.Getpid())}
+	cmd.Stdin = strings.NewReader(`{"jsonrpc":"2.0","id":7,"method":"ping"}` + "\n")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	err := cmd.Run()
-	if err == nil {
-		t.Fatalf("duplicate tools exited 0, stderr=%q", stderr.String())
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("duplicate tools exited: %v; stderr=%q", err, stderr.String())
 	}
-	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 1 {
-		t.Fatalf("duplicate tools exit = %v, want exit code 1 (stderr=%q)", err, stderr.String())
+	if !strings.Contains(string(out), `"id":7`) {
+		t.Fatalf("duplicate tools stdout = %q, want ping reply", out)
 	}
-	if !strings.Contains(stderr.String(), errMCPInstanceLive.Error()) {
-		t.Fatalf("stderr = %q, want %q", stderr.String(), errMCPInstanceLive.Error())
+	if strings.Contains(stderr.String(), "MCP instance:") {
+		t.Fatalf("duplicate tools treated live owner as fatal: %q", stderr.String())
 	}
 }
 

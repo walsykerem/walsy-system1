@@ -40,6 +40,23 @@ func checkMCPInstanceSingleOwnerAndLogClear(t *testing.T) {
 		}
 		return string(b)
 	}
+	claimDir, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimPath := filepath.Join(claimDir, "walsy-system1", "instance.json")
+	readClaim := func() dashboardClaim {
+		t.Helper()
+		b, err := os.ReadFile(claimPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var c dashboardClaim
+		if err := json.Unmarshal(b, &c); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
 
 	root, err := os.Getwd()
 	if err != nil {
@@ -144,23 +161,26 @@ func checkMCPInstanceSingleOwnerAndLogClear(t *testing.T) {
 	}
 
 	seedAudit("old-second\n")
-	loser := exec.Command(bin, "-transport", "tools", "-dashboard-listen", "0")
-	loser.Env = env
-	loser.Stdin = strings.NewReader("")
-	var loserErr bytes.Buffer
-	loser.Stderr = &loserErr
-	if err := loser.Start(); err != nil {
+	second := startOwner()
+	waitReply(second)
+	if got := readAudit(); got != "old-second\n" {
+		t.Fatalf("audit after second start = %q, want untouched", got)
+	}
+	claim := readClaim()
+	if claim.PID != first.cmd.Process.Pid {
+		t.Fatalf("claim pid after second start = %d, want first %d", claim.PID, first.cmd.Process.Pid)
+	}
+	if err := second.stdin.Close(); err != nil {
 		t.Fatal(err)
 	}
-	err = waitExit(loser, false)
-	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 1 {
-		t.Fatalf("second process exit = %v, want exit code 1; stderr=%s", err, loserErr.String())
+	if err := waitExit(second.cmd, true); err != nil {
+		t.Fatalf("second process exit: %v; stderr=%s", err, second.stderr.String())
 	}
-	if !strings.Contains(loserErr.String(), "another walsy-system1 MCP process is running") {
-		t.Fatalf("second process stderr = %q, want single-owner refusal", loserErr.String())
+	if strings.Contains(second.stderr.String(), "listen_addr") {
+		t.Fatalf("second process started another dashboard: %s", second.stderr.String())
 	}
 	if got := readAudit(); got != "old-second\n" {
-		t.Fatalf("audit after losing start = %q, want untouched", got)
+		t.Fatalf("audit after second exit = %q, want untouched", got)
 	}
 
 	if err := first.stdin.Close(); err != nil {
@@ -169,7 +189,6 @@ func checkMCPInstanceSingleOwnerAndLogClear(t *testing.T) {
 	if err := waitExit(first.cmd, true); err != nil {
 		t.Fatalf("first process exit: %v; stderr=%s", err, first.stderr.String())
 	}
-	claimPath := filepath.Join(cache, "walsy-system1", "instance.json")
 	if _, err := os.Stat(claimPath); !os.IsNotExist(err) {
 		t.Fatalf("instance claim after shutdown = %v, want removed", err)
 	}

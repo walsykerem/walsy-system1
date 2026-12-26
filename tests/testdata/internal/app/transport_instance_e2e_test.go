@@ -131,7 +131,7 @@ func tiStart(t *testing.T, bin string, env []string, args ...string) *tiProc {
 
 // tiStartTools holds stdin open: runTools exits on EOF, which would stop the
 // dashboard before the test can query it.
-func tiStartTools(t *testing.T, bin string, env []string, args ...string) (*tiProc, io.WriteCloser) {
+func tiStartTools(t *testing.T, bin string, env []string, args ...string) (*tiProc, io.WriteCloser, *bufio.Reader) {
 	t.Helper()
 	cmd := exec.Command(bin, args...)
 	cmd.Env = env
@@ -139,7 +139,29 @@ func tiStartTools(t *testing.T, bin string, env []string, args ...string) (*tiPr
 	if err != nil {
 		t.Fatal(err)
 	}
-	return tiStartCmd(t, cmd), stdin
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tiStartCmd(t, cmd), stdin, bufio.NewReader(stdout)
+}
+
+func tiToolsPing(t *testing.T, stdin io.WriteCloser, out *bufio.Reader, id int) {
+	t.Helper()
+	if _, err := fmt.Fprintf(stdin, "{\"jsonrpc\":\"2.0\",\"id\":%d,\"method\":\"ping\"}\n", id); err != nil {
+		t.Fatal(err)
+	}
+	reply := make(chan string, 1)
+	go func() {
+		line, _ := out.ReadString('\n')
+		reply <- line
+	}()
+	select {
+	case line := <-reply:
+		tiCheck(t, strings.Contains(line, fmt.Sprintf(`"id":%d`, id)), fmt.Sprintf("ping reply = %q, want id %d", line, id))
+	case <-time.After(3 * time.Second):
+		t.Fatalf("no ping reply for id %d", id)
+	}
 }
 
 var tiListenAddrRE = regexp.MustCompile(`"listen_addr":"([^"]+)"`)
@@ -378,12 +400,20 @@ func checkTIMCPOwnerAndLogClearAPI(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(auditPath), 0700); err != nil {
 		t.Fatal(err)
 	}
+	seedAuditRow := "{\"ts\":\"1\",\"event\":\"decision\",\"method\":\"seeded-marker\",\"status\":\"ok\"}\n"
 	seedAudit := func() {
 		t.Helper()
-		row := "{\"ts\":\"1\",\"event\":\"decision\",\"method\":\"seeded-marker\",\"status\":\"ok\"}\n"
-		if err := os.WriteFile(auditPath, []byte(row), 0600); err != nil {
+		if err := os.WriteFile(auditPath, []byte(seedAuditRow), 0600); err != nil {
 			t.Fatal(err)
 		}
+	}
+	readAudit := func() string {
+		t.Helper()
+		b, err := os.ReadFile(auditPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
 	}
 	seedLogs := func(p *tiProc) string {
 		t.Helper()
@@ -411,17 +441,34 @@ func checkTIMCPOwnerAndLogClearAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	seedAudit()
-	first, firstStdin := tiStartTools(t, bin, env, "-transport", "tools", "-dashboard-listen", "0")
+	first, firstStdin, firstOut := tiStartTools(t, bin, env, "-transport", "tools", "-dashboard-listen", "0")
 	logs := seedLogs(first)
 	tiCheck(t, !strings.Contains(logs, marker), fmt.Sprintf("stale owner kept old logs: %s", logs))
 	tiCheck(t, logs == "[]\n", fmt.Sprintf("api logs = %q, want empty array", logs))
 	claim := tiReadClaim(t, claimPath)
 	tiCheck(t, claim.PID == first.cmd.Process.Pid, fmt.Sprintf("claim pid = %d, want %d", claim.PID, first.cmd.Process.Pid))
-	_ = firstStdin.Close()
-	first.stop()
+	tiToolsPing(t, firstStdin, firstOut, 10)
 
 	seedAudit()
-	second, secondStdin := tiStartTools(t, bin, env, "-transport", "tools", "-dashboard-listen", "0")
+	follower, followerStdin, followerOut := tiStartTools(t, bin, env, "-transport", "tools", "-dashboard-listen", "0")
+	tiToolsPing(t, followerStdin, followerOut, 11)
+	if got := readAudit(); !strings.Contains(got, marker) {
+		t.Fatalf("follower cleared owner audit: got %q, claim pid %d", got, tiReadClaim(t, claimPath).PID)
+	}
+	claim = tiReadClaim(t, claimPath)
+	tiCheck(t, claim.PID == first.cmd.Process.Pid, fmt.Sprintf("follower replaced owner claim: pid %d, want %d", claim.PID, first.cmd.Process.Pid))
+	_ = firstStdin.Close()
+	first.stop()
+	tiToolsPing(t, followerStdin, followerOut, 12)
+	if got := readAudit(); !strings.Contains(got, marker) {
+		t.Fatalf("follower lost owner audit marker: got %q", got)
+	}
+	_ = followerStdin.Close()
+	follower.stop()
+	tiCheck(t, !strings.Contains(follower.stderr.String(), "listen_addr"), fmt.Sprintf("follower started dashboard: %s", follower.stderr.String()))
+
+	seedAudit()
+	second, secondStdin, _ := tiStartTools(t, bin, env, "-transport", "tools", "-dashboard-listen", "0")
 	defer secondStdin.Close()
 	logs = seedLogs(second)
 	tiCheck(t, !strings.Contains(logs, marker), fmt.Sprintf("restart kept old logs: %s", logs))

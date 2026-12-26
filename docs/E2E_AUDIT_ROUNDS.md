@@ -164,3 +164,7 @@ System One gate: `go`, confidence 0.9766.
 - Confirmed medium finding R22-SO-ECHO-FIELDS: Nace Drex returned valid System One bodies with `evaluation_time_ms` and `request_id` metadata, rejected by strict allowlists in combo probe and gate ask, so combo marked the provider failed and gate calls degraded.
 - Fixed by adding both fields to the strict allowlists in `internal/app/combo.go` and `internal/app/gate.go`; regression `TestR22SOProviderEchoFieldsAccepted` failed before fix and passes after.
 - System One finding gate `yes` confidence `0.91`.
+### Round 23
+- Logs showed repeated OpenCode MCP failures `another walsy-system1 MCP process is running (pid ...)` for other workspaces while one owner lived; root cause `claimMCPInstance` fatal path in `internal/app/main.go` global singleton.
+- Fixed by treating live owner as non-fatal: later tools processes serve stdio without dashboard or log clearing; first owner keeps claim, dashboard and cleanup. Real-binary E2E covers second process reply, unchanged audit and claim, no dashboard, follower surviving owner exit, and later owner clearing logs.
+- System One gates: finding fix `go` 0.9323; coverage `covered` 0.8688; final-report `complete` 0.8553; stop `go` 0.9285.
