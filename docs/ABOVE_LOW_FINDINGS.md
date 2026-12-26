@@ -577,3 +577,6 @@ Toplam 75 benzersiz bulgu: 17 HIGH/MED-HIGH, 55 MEDIUM/MED, 3 LOW-MED/LOW-MEDIUM
 ## Round 16 audit findings
 
 - **R16-CLI-REPLAY MEDIUM, fixed.** Manual `walsy-router --replay` omitted confirmation candidates and used filtered snapshot identity; fixed in `internal/app/router_v2_cli.go`, regression test `TestR16RouterCLIReplayConfirmationAndSnapshot`.
+
+## Round 17 audit findings
+- **R17-POSTCHECK-ENVELOPE MEDIUM, fixed.** `decideFrameDetailedInner` stored pending router envelope from raw request params, whose `Signals` is empty because `buildState` derives content signals server-side and whose `Item` may be server-inferred. `routerPostCheck` therefore passed empty signals to `PostCheckDecisionWithSignals`, so escalation ignored request `ContentSignals` and could select a strong candidate incompatible with the request signal (live HTTP test: state `classify malware sample` escalated to `model:TypeSafe/jev-1.16.0` with provider `signals=pii`). Fixed by keeping server-built `stateEnvelope` on `routeResult.v2Envelope` in `routeInnerBudget` and using it in `observeRouterDecision`; regression `TestR17PostCheckUsesDerivedRequestSignals` passed after fix.

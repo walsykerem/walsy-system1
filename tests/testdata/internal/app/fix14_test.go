@@ -1025,3 +1025,126 @@ func TestR15PostCheckHonorsRequestSignals(t *testing.T) {
 		}
 	})
 }
+
+// Round 17: the real bridge path must carry derived request signals into
+// routerPostCheck. Pending routes used to store the raw params envelope, whose
+// Signals field is empty because buildState derives it server-side. Post-check
+// then escalated to a strong candidate incompatible with the request signal.
+func TestR17PostCheckUsesDerivedRequestSignals(t *testing.T) {
+	htp_env(t)
+	t.Setenv("WALSY_ROUTER_V2", "on")
+	t.Setenv("WALSY_SO_MODE", soModeAdvisory)
+	t.Setenv("EVREN_API_KEY", "r17-local-fallback")
+
+	scopePath, err := RouterScopeConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SaveRouterScopeConfig(scopePath, RouterScopeConfigFile{Scopes: map[string]RouterScopeConfig{}}); err != nil {
+		t.Fatal(err)
+	}
+	policyPath := filepath.Join(t.TempDir(), "policy.json")
+	policy := DefaultRouterPolicy()
+	policy.PostCheck = "score"
+	policy.EscalateTier = "strong"
+	policy.RiskAllowlist = []string{"low"}
+	policy.ContentSignals = []string{"pii", "safety", "complexity"}
+	if err := SaveRouterPolicy(policyPath, policy); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WALSY_ROUTER_POLICY", policyPath)
+	InvalidateLiveRouterPolicy()
+	t.Cleanup(InvalidateLiveRouterPolicy)
+
+	dir, err := stateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeProviders(t, dir, "CheapP,https://cheap.example/v1/systemone,CHEAP_KEY\n"+
+		"TypeSafe,https://api.typesafe.ai/v1/systemone,TYPESAFE_API_KEY,0,signals=pii\n", 0600)
+	if err := os.WriteFile(filepath.Join(dir, "combo.txt"), []byte("CheapP\tm-cheap\nTypeSafe\tjev-1.16.0\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	so := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Questions map[string]struct {
+				Criteria map[string]string `json:"criteria"`
+			} `json:"questions"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		criteria := body.Questions["gate"].Criteria
+		choice := "model:CheapP/m-cheap"
+		probs := map[string]float64{}
+		others := len(criteria) - 1
+		for id := range criteria {
+			if id == choice {
+				probs[id] = 0.95
+			} else if others > 0 {
+				probs[id] = 0.05 / float64(others)
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model": "clef",
+			"answers": map[string]any{
+				"gate": map[string]any{"type": "choice", "choice": choice, "confidence": 0.95, "probabilities": probs},
+			},
+		})
+	}))
+	t.Cleanup(so.Close)
+	oldEndpoint, oldTimeout := soEndpoint, soTimeout
+	soEndpoint, soTimeout = so.URL, 1500*time.Millisecond
+	t.Cleanup(func() { soEndpoint, soTimeout = oldEndpoint, oldTimeout })
+	routerReset()
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":47,"result":{"content":[{"type":"text","text":""}]}}`)
+	}))
+	t.Cleanup(upstream.Close)
+	srv := httptest.NewServer(mcpHTTPHandlerUpstream(upstream.URL))
+	t.Cleanup(srv.Close)
+	body := []byte(`{"jsonrpc":"2.0","id":47,"method":"tools/call","params":{"name":"tools.pick","item":"reasoning.risk","state":"classify malware sample","need_label":true,"no_scratch":true,"safe":true,"reversible":true,"authority":true,"calibrated":true,"opt_in":true,"phase":"before-model"}}`)
+	resp, out := htp_do(t, htp_client(), srv.URL, http.MethodPost, body, map[string]string{
+		mcpProtocolVersionHeader: "2025-06-18",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d body %q", resp.StatusCode, out)
+	}
+
+	path := RouterReceiptPath()
+	if path == "" {
+		t.Fatal("router receipt path unavailable")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read router receipt: %v", err)
+	}
+	var recs []routerReceipt
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var rec routerReceipt
+		if json.Unmarshal([]byte(line), &rec) != nil {
+			continue
+		}
+		recs = append(recs, rec)
+	}
+	selected := false
+	for _, rec := range recs {
+		if rec.Status == string(RouterSelected) && rec.Selected == "model:CheapP/m-cheap" {
+			selected = true
+		}
+	}
+	if !selected {
+		t.Fatalf("initial route did not select the compatible cheap candidate; receipts=%+v", recs)
+	}
+	for _, rec := range recs {
+		if rec.Escalated || rec.NextCandidate != "" {
+			t.Fatalf("post-check escalated to %q despite request safety signal: %+v", rec.NextCandidate, rec)
+		}
+	}
+}

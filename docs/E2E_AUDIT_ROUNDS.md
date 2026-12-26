@@ -129,3 +129,9 @@ System One gate: `go`, confidence 0.9766.
 - `gofmt -l internal/app scripts` clean.
 - Targeted CLI/route-test/router tests pass.
 - `go build ./...`, `go vet ./...`, and full `go test ./internal/app -count=1` pass (159.282s); details in `docs/ABOVE_LOW_SOLUTIONS.md` Round 16.
+
+### Round 17
+- Confirmed medium finding R17-POSTCHECK-ENVELOPE at real HTTP decision bridge path; fixed server-built envelope retention for post-check escalation.
+- Regression test `TestR17PostCheckUsesDerivedRequestSignals` failed before fix, passes after.
+- System One finding gate choice=`go` confidence=`0.9539`, fix=`yes` confidence=`0.8975`.
+- Full `go test ./internal/app -count=1` pass (157.598s).

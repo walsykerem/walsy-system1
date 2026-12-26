@@ -1028,7 +1028,11 @@ func (d *decisionBridge) decideFrameDetailedInner(raw []byte, identities ...sess
 	d.emitReceiptDetailed(receiptR, f.Method, tool, det)
 	if r.Router != nil {
 		var env stateEnvelope
-		_ = json.Unmarshal(params, &env)
+		if r.v2Envelope != nil {
+			env = *r.v2Envelope
+		} else {
+			_ = json.Unmarshal(params, &env)
+		}
 		tk := ident.transportKey
 		if tk == "" {
 			tk = "stdio"

@@ -40,6 +40,9 @@ type routeResult struct {
 	StrictPass bool
 	// Router is the additive V2 decision. It is nil unless WALSY_ROUTER_V2 is on.
 	Router *RouterDecision
+	// v2Envelope is the server-built envelope V2 routed against, kept for
+	// post-check so derived signals and inferred item survive the round trip.
+	v2Envelope *stateEnvelope
 }
 
 // stateEnvelope is buildState's output. All fields are user-sourced;
@@ -643,6 +646,7 @@ func routeInnerBudget(state string, p *pin, sessionKey string, budget soBudget, 
 	// an item the registry leaves to the agent, must never reach a router model.
 	if routerV2Enabled() {
 		if r, ok := routeV2Guarded(state, e, setForEnvelope(e), LiveRouterPolicy(), ask); ok {
+			r.v2Envelope = &e
 			return r
 		}
 	}
