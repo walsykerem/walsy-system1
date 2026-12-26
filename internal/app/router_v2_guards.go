@@ -21,12 +21,19 @@ func routeV2Guarded(state string, e stateEnvelope, set CandidateSet, policy Rout
 	if !SelectRollout(policy.Rollout, routeV2RolloutKey(state, e)) {
 		return routeResult{}, false
 	}
+	shadow := policy.Rollout.Mode == "shadow"
 	scope, ok := NormalizeRouterScope(e.Scope)
 	if !ok {
+		if shadow {
+			return routerV2ShadowGuard("scope", set, policy)
+		}
 		return routerV2GuardResult("scope", set, policy, nil), true
 	}
 	cfg, cfgErr := routerScopeConfigFor(scope)
 	if cfgErr != nil {
+		if shadow {
+			return routerV2ShadowGuard(routerReasonScopeConfig, set, policy)
+		}
 		routerLocalMeter.Observe(scope, 0, true, false)
 		return routerV2GuardResult(routerReasonScopeConfig, set, policy, nil), true
 	}
@@ -45,15 +52,21 @@ func routeV2Guarded(state string, e stateEnvelope, set CandidateSet, policy Rout
 	}
 	quota := desired.Quota
 	if policy.MaxInputBytes > 0 && len(state) > policy.MaxInputBytes {
+		if shadow {
+			return routerV2ShadowGuard(routerReasonInputCap, set, policy)
+		}
 		routerLocalMeter.Observe(scope, 0, true, false)
 		return routerV2GuardResult(routerReasonInputCap, set, policy, nil), true
 	}
 	tokens := RouterEnvelopeTokens(state)
 	if policy.MaxInputTokens > 0 && tokens > policy.MaxInputTokens {
+		if shadow {
+			return routerV2ShadowGuard(routerReasonInputCap, set, policy)
+		}
 		routerLocalMeter.Observe(scope, tokens, true, false)
 		return routerV2GuardResult(routerReasonInputCap, set, policy, nil), true
 	}
-	if policy.Rollout.Mode == "shadow" {
+	if shadow {
 		return routeV2(state, e, set, policy, ask)
 	}
 	lease, reason := routerAdmission.Admit(scope, "", tokens, quota, time.Now())
@@ -109,6 +122,19 @@ func routerScopeConfigFor(scope string) (RouterScopeConfig, error) {
 		return RouterScopeConfig{}, err
 	}
 	return f.ForScope(scope), nil
+}
+
+// routerV2ShadowGuard records a shadow guard refusal and leaves the request on
+// V1, so a shadow rollout never blocks or skips the live decision.
+func routerV2ShadowGuard(reason string, set CandidateSet, policy RouterPolicy) (routeResult, bool) {
+	recordShadowDecision(RouterDecision{
+		Status:       RouterNoDecision,
+		Reason:       reason,
+		SnapshotHash: set.SnapshotHash,
+		PolicyHash:   policy.Hash(),
+		Candidates:   set.IDs(),
+	})
+	return routeResult{}, false
 }
 
 func routerV2GuardResult(reason string, set CandidateSet, policy RouterPolicy, extra []string) routeResult {

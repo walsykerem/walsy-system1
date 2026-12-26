@@ -182,3 +182,8 @@ System One gate: `go`, confidence 0.9766.
 - Fixed `routeV2Guarded` enforcing post-check to deny every non-selected V2 outcome, preserving `so-noul` pass/steer and `router-v2-confirmation`, with default `router-v2-<status>` denial.
 - Regression `TestR26EnforcingV2NoDecisionDenies` failed before fix and passes after; full `bash scripts/verify.sh` PASS 9/10 EXIT=0, `go test ./internal/app -count=1` and `go test ./scripts/... -count=1` pass.
 - System One gates: finding fix `go` 0.9673; coverage `complete` 0.8744; stop `go` 0.9595; final-report `complete` 0.9477.
+### Round 27
+- Confirmed medium finding R27-1: shadow rollout guard failures in `routeV2Guarded` returned `handled=true` before reaching the shadow branch; with `WALSY_ROUTER_V2=on` and policy rollout `shadow`, missing `router-v2-scopes.json` or oversized input skipped V1 in advisory mode and denied the request in enforcing mode (`router-v2-scope_config`), violating shadow observation-only semantics.
+- Fixed by recording a shadow `RouterNoDecision` and falling through to V1 for shadow guard failures, skipping `routerLocalMeter` observation in shadow mode.
+- Regression `TestR27ShadowGuardFailureDoesNotAlterV1` failed before fix (`blocked=true`, SO calls 0) and passes after (`blocked=false`, V1 SO consulted); full `bash scripts/verify.sh` PASS 9/10 EXIT=0, `go test -race ./...` pass, `go test ./internal/app -count=1` and `go test ./scripts/... -count=1` pass.
+- System One gates: finding fix `go` 0.9574; coverage `covered` 0.9273; stop `go` 0.9519; final-report `complete` 0.9281.

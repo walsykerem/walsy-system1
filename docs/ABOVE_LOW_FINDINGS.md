@@ -620,3 +620,6 @@ Toplam 75 benzersiz bulgu: 17 HIGH/MED-HIGH, 55 MEDIUM/MED, 3 LOW-MED/LOW-MEDIUM
 - **Impact:** Enforcing mode's policy-refusal and explicit-no-answer contract bypassed whenever V2 router returned no candidate (content filter, invalid override, or router error); policy-filtered tool calls reached upstream unjudged.
 - **Fix:** `routeV2Guarded` enforcing post-check now denies every `!r.Router.IsSelected()` outcome; `so-noul` keeps pass/steer, `RouterNeedsConfirmation` keeps `router-v2-confirmation`, and all other non-selected statuses deny with `router-v2-<status>`.
 - **Test:** `TestR26EnforcingV2NoDecisionDenies` in `tests/testdata/internal/app/fix14_test.go` failed before fix and passes after.
+
+### Round 27 (2026-12-26)
+- **R27-1 (medium):** `internal/app/router_v2_guards.go` `routeV2Guarded` ran scope normalization, scope config load, and input cap checks before the shadow rollout branch. In shadow mode a guard failure returned `handled=true`, skipping V1 in advisory and denying in enforcing (`decDeny` via `routerV2GuardResult`), so a shadow rollout could alter or block live requests. Shadow guard failures now record a shadow `RouterNoDecision` and return `handled=false` so V1 runs unchanged, without observing `routerLocalMeter`.

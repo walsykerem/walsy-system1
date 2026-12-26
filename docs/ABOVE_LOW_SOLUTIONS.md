@@ -2438,3 +2438,7 @@ Full round verification: `go build ./...`, `go vet ./...`, `gofmt -l internal/ap
 ### Round 26 (2026-12-26)
 - **R26-1 fixed:** `internal/app/router_v2_guards.go` `routeV2Guarded` enforcing post-check now denies every non-selected V2 router outcome, not only `RouterNeedsConfirmation`. `so-noul` keeps pass/steer, `RouterNeedsConfirmation` keeps `router-v2-confirmation`, and `RouterNoDecision` denies with `router-v2-no_decision`.
 - Regression: `TestR26EnforcingV2NoDecisionDenies` in `tests/testdata/internal/app/fix14_test.go` failed before fix and passes after; full verify PASS 9/10 EXIT=0.
+
+### Round 27 (2026-12-26)
+- **R27-1 fixed:** `internal/app/router_v2_guards.go` `routeV2Guarded` now routes shadow-mode scope, scope-config, and input-cap guard failures through `routerV2ShadowGuard`, which records the shadow no-decision and returns `(routeResult{}, false)` instead of `routerV2GuardResult`; meter observation is skipped in shadow mode.
+- Regression: `TestR27ShadowGuardFailureDoesNotAlterV1` in `tests/testdata/internal/app/fix14_test.go` failed before fix and passes after; full verify PASS 9/10 EXIT=0.

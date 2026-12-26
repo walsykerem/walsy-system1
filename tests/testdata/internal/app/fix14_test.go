@@ -1393,3 +1393,29 @@ func TestR26EnforcingV2NoDecisionDenies(t *testing.T) {
 		t.Fatalf("enforcing V2 no_decision relayed: blocked=%v resp=%s", blocked, resp)
 	}
 }
+
+// R27: a shadow rollout must never take over the request. Guard failures
+// (missing scope config here) are shadow no-decisions, not live denials.
+func TestR27ShadowGuardFailureDoesNotAlterV1(t *testing.T) {
+	var calls int32
+	enforcingSO(t, `{"answers":{"gate":{"type":"choice","choice":"build","confidence":0.95,"probabilities":{"build":0.95,"answer":0.05}}}}`, &calls)
+	t.Setenv("WALSY_ROUTER_V2", "on")
+	policy := DefaultRouterPolicy()
+	policy.Rollout.Mode = "shadow"
+	policyPath := filepath.Join(t.TempDir(), "policy.json")
+	if err := SaveRouterPolicy(policyPath, policy); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WALSY_ROUTER_POLICY", policyPath)
+	InvalidateLiveRouterPolicy()
+	d := newDecisionBridge()
+	req := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"tool-a","arguments":{},` +
+		`"state":"classify this request","item":"intake.intent",` + explicitCaps + `}}`)
+	resp, blocked := d.enforcingGate(req)
+	if blocked {
+		t.Fatalf("shadow guard failure blocked request: %s", resp)
+	}
+	if got := atomic.LoadInt32(&calls); got == 0 {
+		t.Fatal("V1 SO decision was skipped in shadow mode")
+	}
+}
