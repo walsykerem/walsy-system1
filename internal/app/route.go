@@ -557,7 +557,11 @@ func routeWithSession(state string, p *pin, sessionKey string, scope ...string) 
 }
 
 func routeWithSessionBudget(state string, p *pin, sessionKey string, budget soBudget, scope ...string) routeResult {
-	r := routeInnerBudget(state, p, sessionKey, budget, scope...)
+	return routeWithSessionBudgetSkipV2(state, p, sessionKey, budget, false, scope...)
+}
+
+func routeWithSessionBudgetSkipV2(state string, p *pin, sessionKey string, budget soBudget, skipV2 bool, scope ...string) routeResult {
+	r := routeInnerBudgetSkipV2(state, p, sessionKey, budget, skipV2, scope...)
 	if r.Steer == "" && r.Decision != decPin {
 		r.Steer = SteerText(r.Reason, r.Label)
 	}
@@ -569,6 +573,10 @@ func routeInner(state string, p *pin, sessionKey string, scope ...string) routeR
 }
 
 func routeInnerBudget(state string, p *pin, sessionKey string, budget soBudget, scope ...string) routeResult {
+	return routeInnerBudgetSkipV2(state, p, sessionKey, budget, false, scope...)
+}
+
+func routeInnerBudgetSkipV2(state string, p *pin, sessionKey string, budget soBudget, skipV2 bool, scope ...string) routeResult {
 	var e stateEnvelope
 	if json.Unmarshal([]byte(state), &e) != nil {
 		return passResult("no-state", false)
@@ -644,7 +652,7 @@ func routeInnerBudget(state string, p *pin, sessionKey string, budget soBudget, 
 	})
 	// V2 runs after every deterministic gate: a request V1 refuses locally, or
 	// an item the registry leaves to the agent, must never reach a router model.
-	if routerV2Enabled() {
+	if !skipV2 && routerV2Enabled() {
 		if r, ok := routeV2Guarded(state, e, setForEnvelope(e), LiveRouterPolicy(), ask); ok {
 			r.v2Envelope = &e
 			return r

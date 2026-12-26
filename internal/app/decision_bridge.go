@@ -609,6 +609,10 @@ func (d *decisionBridge) reaskLowConfidence(state string, first routeResult, sco
 }
 
 func (d *decisionBridge) reaskLowConfidenceWithBudget(state string, first routeResult, budget soBudget, scope ...string) routeResult {
+	return d.reaskLowConfidenceWithBudgetSkipV2(state, first, budget, false, scope...)
+}
+
+func (d *decisionBridge) reaskLowConfidenceWithBudgetSkipV2(state string, first routeResult, budget soBudget, skipV2 bool, scope ...string) routeResult {
 	if first.Reason != "so-low-conf" || first.LastDecision.Choice == "" ||
 		!first.LastDecision.MarginKnown || first.LastDecision.Margin >= 0.10 {
 		return first
@@ -635,7 +639,7 @@ func (d *decisionBridge) reaskLowConfidenceWithBudget(state string, first routeR
 	if err != nil {
 		return first
 	}
-	second := routeWithSessionBudget(string(tightened), d.pin, d.routerSessionKey(), budget, scope...)
+	second := routeWithSessionBudgetSkipV2(string(tightened), d.pin, d.routerSessionKey(), budget, skipV2, scope...)
 	if second.Decision == decPin && second.LastDecision.Choice == first.LastDecision.Choice &&
 		passesKeyConfRule(second.LastDecision) {
 		return second
@@ -693,14 +697,23 @@ func cacheKeyForIdentity(base [32]byte, gen uint64, pin []byte, endpoint, scope 
 
 // decide runs buildState + route per request, keyed by request+capability.
 // No one-shot latch: a second distinct frame gets a fresh decision.
-func (d *decisionBridge) decide(request []byte) routeResult {
-	return d.decideWithKey(request, nil)
+func (d *decisionBridge) decide(req []byte) routeResult {
+	return d.decideWithKey(req, nil)
+}
+
+// decideItemV1 answers a local registry item without V2 candidate routing.
+func (d *decisionBridge) decideItemV1(req []byte) soDecision {
+	return d.decideWithKeySkipV2(req, nil, true).LastDecision
 }
 
 // decideWithKey reuses a gate key the caller already computed for this exact
 // request; gateKeyBytes reads prompts from disk, so a frame-level caller must
 // not pay for it twice.
 func (d *decisionBridge) decideWithKey(request []byte, base *[32]byte, identities ...sessionIdentity) routeResult {
+	return d.decideWithKeySkipV2(request, base, false, identities...)
+}
+
+func (d *decisionBridge) decideWithKeySkipV2(request []byte, base *[32]byte, skipV2 bool, identities ...sessionIdentity) routeResult {
 	ident := d.decisionCall(request, identities).ident
 	keySet := ident.keySet
 	if keySet {
@@ -764,8 +777,8 @@ func (d *decisionBridge) decideWithKey(request []byte, base *[32]byte, identitie
 		return r
 	}
 	r := d.flight.do(key, func() routeResult {
-		first := routeWithSessionBudget(state, d.pin, d.routerSessionKey(), budget, ident.scope)
-		result := d.reaskLowConfidenceWithBudget(state, first, budget, ident.scope)
+		first := routeWithSessionBudgetSkipV2(state, d.pin, d.routerSessionKey(), budget, skipV2, ident.scope)
+		result := d.reaskLowConfidenceWithBudgetSkipV2(state, first, budget, skipV2, ident.scope)
 		// Store before flight removal so a late caller cannot start a second POST,
 		// but never inherit an answer from a swapped-out engine generation.
 		finalGen := d.pin.generation()
@@ -944,6 +957,10 @@ func (d *decisionBridge) decideFrameDetailed(raw []byte) (routeResult, soDecisio
 	return d.callDecideFrameDetailed(raw, nil)
 }
 
+func (d *decisionBridge) decideFrameDetailedSkipV2(raw []byte) (routeResult, soDecision) {
+	return d.decideFrameDetailedInnerSkipV2(raw, true)
+}
+
 func (d *decisionBridge) decideFrameDetailedChecked(raw []byte, ident sessionIdentity) (routeResult, soDecision) {
 	return d.callDecideFrameDetailed(raw, []sessionIdentity{ident})
 }
@@ -983,6 +1000,10 @@ func decisionReceiptIdentity(ident *sessionIdentity, r routeResult) *sessionIden
 }
 
 func (d *decisionBridge) decideFrameDetailedInner(raw []byte, identities ...sessionIdentity) (routeResult, soDecision) {
+	return d.decideFrameDetailedInnerSkipV2(raw, false, identities...)
+}
+
+func (d *decisionBridge) decideFrameDetailedInnerSkipV2(raw []byte, skipV2 bool, identities ...sessionIdentity) (routeResult, soDecision) {
 	// YC8 trust boundary: refuse a frame above the transport budget before any parse or SO call.
 	if len(raw) > maxHTTPFrame {
 		return passResult("frame-too-large", false), soDecision{}
@@ -999,7 +1020,7 @@ func (d *decisionBridge) decideFrameDetailedInner(raw []byte, identities ...sess
 	ident := d.decisionCall(raw, identities).ident
 	params := unwrapParams(raw, f)
 	keyHash := gateKeyBytes(params, soCapability())
-	r := d.decideWithKey(params, &keyHash, ident)
+	r := d.decideWithKeySkipV2(params, &keyHash, skipV2, ident)
 	tool := toolName(f.Params)
 	trace, span := traceSpanFor(f, "decision")
 	det := receiptDetails{

@@ -105,7 +105,7 @@ split stands as the coverage map; the fan-out is what changed.
 - `go test -race -run 'Transport|Dashboard|HTTP|Unix' ./internal/app`: pass, 33s.
 - `go run ./scripts/verifykit/cmd/evidencecheck`: `evidence pins: OK (24 claims,
   fingerprint e9804c91…)`.
-- `go run ./scripts/finalgate`: `VERDICT COMPLETE 24/24`, aggregate 0.8591, min
+- `go run ./scripts/finalgate`: `VERDICT COMPLETE 24/24`, aggregate 0.8588, min
   0.8079, open 0.
 - `go test ./scripts/finalgate ./scripts/releasegate ./scripts/verifykit/...`: pass.
 - `./scripts/verify.sh`: `PASS 9/10, skipped:  9`, `EXIT=0`; `K12.txt` pinned from
@@ -135,3 +135,9 @@ System One gate: `go`, confidence 0.9766.
 - Regression test `TestR17PostCheckUsesDerivedRequestSignals` failed before fix, passes after.
 - System One finding gate choice=`go` confidence=`0.9539`, fix=`yes` confidence=`0.8975`.
 - Full `go test ./internal/app -count=1` pass (157.598s).
+
+### Round 18
+- Confirmed high finding R18-V2-SYSTEM1-DECIDE at real stdio MCP tools server path: `system1_decide` returned model-unavailable error under `WALSY_ROUTER_V2=on` with valid scope config because V2 candidate routing replaced the local item label question.
+- Fixed V2 bypass for local item-question tool calls through decision bridge and route budget; retained one SO POST and frame-level receipt.
+- Regression `TestR18System1DecideWorksWithRouterV2` failed before fix, passes after.
+- Manual invocation covered by new stdio tools-server regression; automatic self-inclusion and smart router covered by full verify (V2 runtime/guard/CLI tests plus policy/receipt tests). Full `go test ./internal/app -count=1`, `go test ./scripts/... -count=1`, `bash scripts/verify.sh` PASS 9/10 EXIT=0, and evidencecheck pass; details in `docs/ABOVE_LOW_SOLUTIONS.md` Round 18. System One finding gate fix=yes 0.9692; coverage yes 0.9714; stop go 0.9571; final-report complete 0.9533.

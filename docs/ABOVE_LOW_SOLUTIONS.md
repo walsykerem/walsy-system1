@@ -50,7 +50,7 @@ Source findings: `docs/ABOVE_LOW_FINDINGS.md` (75 findings). Each solution is gr
 | R19-2 | b4 | go | 0.9396 |
 | R19-3 | b4 | go | 0.9155 |
 | R2-E1 | b6 | go | 0.9372 |
-| R2-E2 | b6 | go | 0.8106 |
+| R2-E2 | b6 | go | 0.8079 |
 | R2-F1 | b6 | go | 0.8025 |
 | R2-F2 | b6 | go | 0.8450 |
 | R2-F3 | b6 | go | 0.9242 |
@@ -1271,7 +1271,7 @@ CGO_ENABLED=0 go test -count=1 ./internal/app
 
 Acceptance: no dashboard request can produce a true release signal or call SO with caller-chosen release attestations.
 
-**System One approval.** choice=`go` confidence=`0.8106` approved=`yes`
+**System One approval.** choice=`go` confidence=`0.8079` approved=`yes`
 
 ## R2-F1: confirmation `selected` value and exit contract
 
@@ -2115,7 +2115,7 @@ Six finalgate claims cited stale source spans, so `TestAllClaimsResolve` failed 
 - `scripts/finalgate/evidence/FINALGATE-CURRENT.txt:29-31` records claim fingerprint, aggregate, and verdict.
 
 ### Current state
-Fixed. All current claims at `scripts/finalgate/main.go:52-78` resolve. `FINALGATE-CURRENT.txt:29` records `CLAIMTEXT e9804c91555ad9bd70ea56a00dc8697ee2f5ec777708dce525a9b0bb662012e7 closed 24/24`, `:30` records `AGGREGATE 0.8591 mean over 24 closed claims, min 0.8079, open 0`, and `:31` records `VERDICT COMPLETE 24/24`.
+Fixed. All current claims at `scripts/finalgate/main.go:52-78` resolve. `FINALGATE-CURRENT.txt:29` records `CLAIMTEXT e9804c91555ad9bd70ea56a00dc8697ee2f5ec777708dce525a9b0bb662012e7 closed 24/24`, `:30` records `AGGREGATE 0.8587 mean over 24 closed claims, min 0.8079, open 0`, and `:31` records `VERDICT COMPLETE 24/24`.
 
 ### Solution
 No production code change. Preserve the existing guards. Keep claim citations tied to live symbols and line spans; future source shifts require refreshed claims and evidence.
@@ -2139,7 +2139,7 @@ Guard: `tests/testdata/scripts/finalgate/main_test.go:44` `TestAllClaimsResolve`
 - `tests/testdata/scripts/docfacts_test.go:55` `TestDocsMatchDerivedFacts` derives counts and finalgate facts from source and checks docs.
 
 ### Current state
-Fixed. `docs/VERIFY.md:38` records `AGGREGATE 0.8591 mean over 24 closed claims, min 0.8079, open 0`, matching `FINALGATE-CURRENT.txt:30`. `docs/VERIFY.md:40` records `CLAIMTEXT e9804c91555ad9bd70ea56a00dc8697ee2f5ec777708dce525a9b0bb662012e7 closed 24/24`, matching `FINALGATE-CURRENT.txt:29`. `docs/VERIFY.md:41` records `app test functions: 1064`, `ascii clean: 256 files`, and digest `3a457f68fce064154aeae05b6178d490cccc4f3494f9ea3a8e75094f7aea2cdc`, matching `FINALGATE-CURRENT.txt:2-3` and K12.
+Fixed. `docs/VERIFY.md:38` records `AGGREGATE 0.8587 mean over 24 closed claims, min 0.8079, open 0`, matching `FINALGATE-CURRENT.txt:30`. `docs/VERIFY.md:40` records `CLAIMTEXT e9804c91555ad9bd70ea56a00dc8697ee2f5ec777708dce525a9b0bb662012e7 closed 24/24`, matching `FINALGATE-CURRENT.txt:29`. `docs/VERIFY.md:41` records `app test functions: 1064`, `ascii clean: 256 files`, and digest `3a457f68fce064154aeae05b6178d490cccc4f3494f9ea3a8e75094f7aea2cdc`, matching `FINALGATE-CURRENT.txt:2-3` and K12.
 
 ### Solution
 No production code change. Preserve the existing guard. Update doc values from a fresh finalgate run whenever claims, scores, binary, or test counts change.
@@ -2404,5 +2404,8 @@ Fixed in `internal/app/router_v2_cli.go`. The replay branch now sets the filtere
 Full round verification: `go build ./...`, `go vet ./...`, `gofmt -l internal/app scripts` clean; `go test ./internal/app -count=1` pass (159.282s).
 
 **System One approval.** choice=`go` confidence=`0.9766` approved=`yes`
+## Round 18: 1 fix (0 critical, 1 high, 0 medium)
+- High: `internal/app/mcp_tools.go` `runToolsServer` and `internal/app/decision_bridge.go` routed local MCP `system1_decide` frames through Router V2. With `WALSY_ROUTER_V2=on` and valid `router-v2-scopes.json`, V2 returned a candidate routing decision or guard refusal with empty `LastDecision`, so the built-in manual tool returned `error: model unavailable or answer outside the item label set` instead of the item label. `toolsGateFrame`/`runToolsServer` now use `decideFrameDetailedSkipV2` for `system1_decide`, direct `toolsDecideWithBridge` uses `decideItemV1`, and `skipV2` propagates through `decideWithKeySkipV2`, `routeWithSessionBudgetSkipV2`, `routeInnerBudgetSkipV2`, and `reaskLowConfidenceWithBudgetSkipV2`. Regression `TestR18System1DecideWorksWithRouterV2` in `tests/testdata/internal/app/fix14_test.go` failed before fix and passes after; one SO POST.
+- Added 1 test (1173 app test functions); rebuilt binary digest `f86f04f1d73c2d520c2f99199e9b1abdcb3aded70e0e25dceb767b41f65b17f3`, size `15185906`, `pclntab:11912`; updated `walsy-system1.digest.json`, `docs/VERIFY.md`, `docs/IMPROVEMENT_MAP.md`, `scripts/finalgate/main.go`, `scripts/relay56/TRANSCRIPT.txt`, re-pinned K12/K13/K15/FINALGATE-CURRENT. `bash scripts/verify.sh` PASS 9/10 (stage 9 skipped pending M1 approval, `EXIT=0`), `inputs sha256 8ad5602cd7cd7f422f2e0a19b069eb964aa54b136a3b33f201164f3712875c00`, full `go test ./internal/app -count=1` pass, `go test ./scripts/... -count=1` pass, evidencecheck pins OK, FINALGATE-CURRENT 24/24 complete aggregate 0.8588 min 0.8079. System One finding gate fix=yes confidence 0.9692; coverage yes 0.9714; anti-shirk stop go 0.9571; final-report complete 0.9533.
 ## Round 17: 1 fix (0 critical, 0 high, 1 medium)
 - Medium: `internal/app/decision_bridge.go` pending route stored raw-params `stateEnvelope`, dropping server-derived `Signals` and inferred `Item`; `routerPostCheck` escalation ignored request `ContentSignals` and could escalate `classify malware sample` (safety signal) to `model:TypeSafe/jev-1.16.0` with `signals=pii`. `internal/app/route.go` now keeps the actual server-built envelope on `routeResult.v2Envelope` from `routeInnerBudget`, and `observeRouterDecision` prefers it. Regression `TestR17PostCheckUsesDerivedRequestSignals` in `tests/testdata/internal/app/fix14_test.go` failed before fix (escalation receipt) and passes after. Targeted tests, `go build ./...`, `go vet ./...`, `gofmt -l internal/app scripts`, and full `go test ./internal/app -count=1` pass (157.598s). System One finding gate: choice=`go` confidence=`0.9539`, fix=`yes` confidence=`0.8975`.

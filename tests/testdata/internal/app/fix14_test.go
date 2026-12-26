@@ -1148,3 +1148,50 @@ func TestR17PostCheckUsesDerivedRequestSignals(t *testing.T) {
 		}
 	}
 }
+
+// R18-1: system1_decide is a local item-question tool. Enabling V2 must not
+// swap its label answer for a candidate routing decision (or a guard refusal).
+func TestR18System1DecideWorksWithRouterV2(t *testing.T) {
+	stub := w25_env(t, "advisory")
+	stub.setReply(w25_buildReply)
+	t.Setenv("WALSY_ROUTER_V2", "on")
+	scopePath, err := RouterScopeConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(scopePath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(scopePath, []byte(`{"version":1,"scopes":{}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	frame := w25_frame("tools/call", 2,
+		`"name":"system1_decide","arguments":{"item":"intake.intent","state":"classify this request","phase":"before-model"}`)
+	runToolsServer(bytes.NewReader(append(frame, '\n')), &out)
+	if got := stub.count(); got != 1 {
+		t.Fatalf("SO POST count = %d, want 1", got)
+	}
+
+	var rpc struct {
+		Result struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &rpc); err != nil {
+		t.Fatalf("tools reply not JSON: %v: %s", err, out.String())
+	}
+	if len(rpc.Result.Content) == 0 {
+		t.Fatalf("tools reply content missing: %s", out.String())
+	}
+	var reply map[string]any
+	if err := json.Unmarshal([]byte(rpc.Result.Content[0].Text), &reply); err != nil {
+		t.Fatalf("tool text not JSON: %q: %v", rpc.Result.Content[0].Text, err)
+	}
+	if reply["admitted"] != true || reply["label"] != "build" || reply["item"] != "intake.intent" {
+		t.Fatalf("system1_decide reply = %v, want admitted build for intake.intent", reply)
+	}
+}

@@ -7,7 +7,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 ## Yöntem
 
 - grepika ile 312 dosya indekslendi. 64 üretim Go dosyasının sembol haritası çıkarıldı.
-- Güncel ağaçta 83 üretim Go dosyasının toplamı 33.221 satır. The current tree has 83 production Go files.
+- Güncel ağaçta 83 üretim Go dosyasının toplamı 33.257 satır. The current tree has 83 production Go files.
 - Embedding modeli `qwen/qwen3-embedding-8b`, 256 boyut.
 - Rerank modeli `qwen/qwen3-vl-reranker-8b`. Her bulgu için en yüksek rerank skoru kaydedildi.
 - System One modeli `clef`. Her madde için sınıflandırma, öncelik ve efor ayrı `choice` sorularıyla onaylandı.
@@ -19,15 +19,15 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 | Alan | Ölçek | Rol | Güç |
 |---|---:|---|---|
 | Boot ve transport | 6 dosya | `main.go`, `bootstrap.go`, stdio, unix socket, HTTP, dashboard | 4/5 |
-| Karar hattı | `decision_bridge.go` 1916 satır, 86 sembol | Frame decode, rule gate, advisory ve enforcing kararları | 4/5 |
+| Karar hattı | `decision_bridge.go` 2413 satır, 86 sembol | Frame decode, rule gate, advisory ve enforcing kararları | 4/5 |
 | SO entegrasyonu | 11 dosya | Endpoint pinning, strict decode, registry, cache, combo, flight, metrik | 4/5 |
 | Guard katmanı | 7 dosya, `write_guard.go` 4358 satır | Yazma, diff, attempt, admit rate, preflight | 4/5 güvenlik, 2/5 sadeleştirme |
 | Durum ve güvenlik | 6 dosya | 0700/0600 state, anahtar redaction, receipt zinciri | 5/5 |
 | Dashboard ve UI | 5 dosya | Web UI, süreç başlatma, tek sahiplik claim dosyası | 4/5 |
 | Doğrulama araçları | 5 CLI, 14 CI workflow, 24 finalgate claim | Digest pinleme, transcript, sürüm kapıları | 5/5 disiplin, 3/5 maliyet |
-| Testler | 181 dosya, 58.740 satır | 1349 test fonksiyonu, 1172 app testi | 4/5 kapsam, 2/5 bakım |
+| Testler | 181 dosya, 58.787 satır | 1350 test fonksiyonu, 1173 app testi | 4/5 kapsam, 2/5 bakım |
 
-Üretim kodu 33.221 satır. Test kodu 58.740 satır. Oran 1,7 test satırı karşılığı 1 üretim satırı.
+Üretim kodu 33.257 satır. Test kodu 58.787 satır. Oran 1,7 test satırı karşılığı 1 üretim satırı.
 
 ## Güçlü yönler
 
@@ -61,7 +61,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 
 ### F01 Test accretion dominates the tree
 
-- Kanıt: 181 Go test files and 58.740 test LOC versus 83 production Go files and 33.213 LOC. 2 sim_* files are 100 LOC and 8 fix* files are 1611 LOC.
+- Kanıt: 181 Go test files and 58.787 test LOC versus 83 production Go files and 33.257 LOC. 2 sim_* files are 100 LOC and 8 fix* files are 1658 LOC.
 - Sınıf: overengineering (`answer_confidence=0.8440`, `confidence=0.3754`, `p=0.8440`)
 - Öncelik: P1 (`answer_confidence=0.8266`, `confidence=0.3345`, `p=0.8266`)
 - Efor: medium (`answer_confidence=0.9556`, `confidence=0.7380`, `p=0.9556`)
@@ -77,7 +77,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 
 ### F03 decision_bridge has near-duplicate decision paths
 
-- Kanıt: internal/app/decision_bridge.go has 1825 lines and 86 symbols, including LegacyFn, CheckedFn, DetailedInner, safe variants and Full.
+- Kanıt: internal/app/decision_bridge.go has 2413 lines and 86 symbols, including LegacyFn, CheckedFn, DetailedInner, safe variants and Full.
 - Sınıf: overengineering (`answer_confidence=0.9048`, `confidence=0.5465`, `p=0.9048`)
 - Öncelik: P1 (`answer_confidence=0.8125`, `confidence=0.4544`, `p=0.8125`)
 - Efor: high (`answer_confidence=0.9650`, `confidence=0.7809`, `p=0.9650`)
@@ -104,7 +104,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 - Kanıt: git worktree list returns 50 worktrees. Four walsy-system1.pre-* backup binaries are untracked at repo root. .codegraph is 13 MB.
 - Sınıf: improvement (`answer_confidence=0.9371`, `confidence=0.6610`, `p=0.9371`)
 - Öncelik: P2 (`answer_confidence=0.8663`, `confidence=0.4325`, `p=0.8663`)
-- Efor: low (`answer_confidence=0.9704`, `confidence=0.8106`, `p=0.9704`)
+- Efor: low (`answer_confidence=0.9704`, `confidence=0.8079`, `p=0.9704`)
 - Eylem: Prune merged worktrees and remove four local backup files.
 
 ### F07 Documentation ledger is exhaustive
@@ -173,7 +173,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 
 ### F15 Weakest finalgate claim is close to the floor
 
-- Kanıt: FINALGATE-CURRENT.txt reports 24/24 closed claims, aggregate 0.8590 and minimum score 0.8079.
+- Kanıt: FINALGATE-CURRENT.txt reports 24/24 closed claims, aggregate 0.8588 and minimum score 0.8079.
 - Sınıf: improvement (`answer_confidence=0.8933`, `confidence=0.5101`, `p=0.8933`)
 - Öncelik: P2 (`answer_confidence=0.9344`, `confidence=0.6505`, `p=0.9344`)
 - Efor: low (`answer_confidence=0.9299`, `confidence=0.6339`, `p=0.9299`)

@@ -71,7 +71,14 @@ func runToolsServer(in io.Reader, out io.Writer) {
 				return
 			}
 		}
-		r, dec := d.decideFrameDetailed(toolsGateFrame(line, req))
+		gated := toolsGateFrame(line, req)
+		var r routeResult
+		var dec soDecision
+		if toolName(req.Params) == "system1_decide" {
+			r, dec = d.decideFrameDetailedSkipV2(gated)
+		} else {
+			r, dec = d.decideFrameDetailed(gated)
+		}
 		if r.Reason == "no-applicable-question" && dec.Reason == "" {
 			// Bucket-only route results carry no decision; pass the typed reason
 			// so the tool can name the local refusal instead of a model failure.
@@ -500,7 +507,7 @@ func toolsDecideWithBridge(item, state, phase string, strict bool, bridge *decis
 			"need_label": true, "no_scratch": true, "safe": true, "reversible": true,
 			"authority": true, "calibrated": true, "opt_in": true,
 		})
-		_, d = bridge.decideFull(req)
+		d = bridge.decideItemV1(req)
 	}
 	if d.TimedOut {
 		return toolsError("model timeout")
