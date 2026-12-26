@@ -177,3 +177,8 @@ System One gate: `go`, confidence 0.9766.
 - Confirmed high finding R25-1: enforcing mode with V2 enabled forwarded a `tools/call` unjudged after the V2 router choice probe returned an explicit `noul` no-answer, because the enforcing post-check only refused `confirmation_required`.
 - Fixed `routeV2Guarded` to refuse every enforcing-mode `RouterNeedsConfirmation`, preserving the `so-noul` reason/steer and the existing `router-v2-confirmation` refusal.
 - Regression `TestR25EnforcingV2NoulDenies` failed before fix (`blocked=false`) and passes after.
+### Round 26
+- Confirmed high finding R26-1: enforcing V2 enabled forwarded `initialize` and `tools/call` unjudged when `router_v2` returned `RouterNoDecision` after policy content filter (content signal `pii`); audit logged `router_v2 no_decision`, no SO call occurred, upstream returned `UPSTREAM_EXECUTED`.
+- Fixed `routeV2Guarded` enforcing post-check to deny every non-selected V2 outcome, preserving `so-noul` pass/steer and `router-v2-confirmation`, with default `router-v2-<status>` denial.
+- Regression `TestR26EnforcingV2NoDecisionDenies` failed before fix and passes after; full `bash scripts/verify.sh` PASS 9/10 EXIT=0, `go test ./internal/app -count=1` and `go test ./scripts/... -count=1` pass.
+- System One gates: finding fix `go` 0.9673; coverage `complete` 0.8744; stop `go` 0.9595; final-report `complete` 0.9477.

@@ -613,3 +613,10 @@ Toplam 75 benzersiz bulgu: 17 HIGH/MED-HIGH, 55 MEDIUM/MED, 3 LOW-MED/LOW-MEDIUM
 - **Impact:** Enforcing mode's explicit no-answer refusal contract (V1 `so-noul`) is bypassed when router V2 is enabled; a frame the decision model explicitly abstained on reaches the upstream tool.
 - **Fix:** `routeV2Guarded` now denies every `RouterNeedsConfirmation` in enforcing mode; `so-noul` records the degraded reason and carries the `so-noul` steer so the bridge refuses it, while `confirmation_required` keeps the `router-v2-confirmation` refusal.
 - **Test:** `TestR25EnforcingV2NoulDenies` in `tests/testdata/internal/app/fix14_test.go` failed before fix (`blocked=false`) and passes after.
+
+### Round 26 findings (2026-12-26)
+**R26-1 [HIGH] Enforcing-mode V2 router relays unjudged frames on RouterNoDecision.**
+- **Evidence:** `WALSY_SO_MODE=enforcing`, `WALSY_ROUTER_V2=on`, policy content signals `feedback`/`complexity`, request state `classify email address request` derived PII signal, item `intake.intent`, capability fields. Isolated HTTP proxy stub observed `initialize` and `tools/call` forwarded upstream with `UPSTREAM_EXECUTED` while audit logged `router_v2 no_decision` and no SO call happened. `internal/app/router_v2_guards.go:79-90` enforcing post-check only handled `RouterNeedsConfirmation`; `internal/app/router_v2_wire.go:289-290` left `RouterNoDecision` as `decPass` with empty steer, and `internal/app/decision_bridge.go:1716-1719` relayed `decPass`.
+- **Impact:** Enforcing mode's policy-refusal and explicit-no-answer contract bypassed whenever V2 router returned no candidate (content filter, invalid override, or router error); policy-filtered tool calls reached upstream unjudged.
+- **Fix:** `routeV2Guarded` enforcing post-check now denies every `!r.Router.IsSelected()` outcome; `so-noul` keeps pass/steer, `RouterNeedsConfirmation` keeps `router-v2-confirmation`, and all other non-selected statuses deny with `router-v2-<status>`.
+- **Test:** `TestR26EnforcingV2NoDecisionDenies` in `tests/testdata/internal/app/fix14_test.go` failed before fix and passes after.

@@ -1364,3 +1364,32 @@ func TestR25EnforcingV2NoulDenies(t *testing.T) {
 		t.Fatalf("enforcing V2 noul relayed: blocked=%v resp=%s", blocked, resp)
 	}
 }
+
+// R26: enforcing V2 must also refuse router no_decision outcomes, not just
+// noul/confirmation, or policy-filtered tools/call relays unjudged.
+func TestR26EnforcingV2NoDecisionDenies(t *testing.T) {
+	enforcingSO(t, `{"answers":{"gate":{"type":"choice","choice":"yes","confidence":0.95}}}`, nil)
+	t.Setenv("WALSY_ROUTER_V2", "on")
+	scopePath, err := RouterScopeConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SaveRouterScopeConfig(scopePath, RouterScopeConfigFile{Scopes: map[string]RouterScopeConfig{}}); err != nil {
+		t.Fatal(err)
+	}
+	policy := DefaultRouterPolicy()
+	policy.ContentSignals = []string{"pii"}
+	policyPath := filepath.Join(t.TempDir(), "policy.json")
+	if err := SaveRouterPolicy(policyPath, policy); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WALSY_ROUTER_POLICY", policyPath)
+	InvalidateLiveRouterPolicy()
+	d := newDecisionBridge()
+	req := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"tool-a","arguments":{},` +
+		`"state":"classify email address request","item":"intake.intent",` + explicitCaps + `}}`)
+	resp, blocked := d.enforcingGate(req)
+	if !blocked || !strings.Contains(string(resp), "router-v2-no_decision") {
+		t.Fatalf("enforcing V2 no_decision relayed: blocked=%v resp=%s", blocked, resp)
+	}
+}
