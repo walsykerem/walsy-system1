@@ -146,3 +146,9 @@ System One gate: `go`, confidence 0.9766.
 - Fixed by routing manual live-SO selection through production `routeV2Select` and preserving live SO confirmation.
 - Regression `TestR19RouteTestLiveSOUsesProductionSelection` failed before fix and passes after.
 - Manual invocation, automatic self-inclusion and smart-router coverage reverified through full `go test ./internal/app -count=1` and `bash scripts/verify.sh` PASS 9/10 EXIT=0; System One coverage complete 0.8624 and final-report complete 0.9438.
+
+### Round 20
+- Confirmed high finding R20-MANUAL-SIGNALS: manual `walsy-router` and dashboard route-test trusted only explicit request `signals`, bypassing deterministic signal derivation from state text and allowing restricted candidates.
+- Fixed with `mergeRouterInputSignals` deriving state signals, unioning explicit flags and preserving explicit complexity across CLI and route-test filters, confirmations and live SO.
+- Regression `TestR20RouteTestDerivesSignalsFromState` passes; full `go test ./internal/app -count=1` passes.
+- System One coverage complete 0.922; final-report complete 0.942.

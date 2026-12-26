@@ -24,6 +24,29 @@ type routerCLIInput struct {
 
 // RunRouterCLI is the offline router entry point. It only emits a typed
 // decision; receipts and raw traces are written by callers that opt in.
+// mergeRouterInputSignals keeps production signal parity for offline callers:
+// explicit flags may add signals, but cannot erase the deterministic codes
+// derived from the supplied state text.
+func mergeRouterInputSignals(state string, explicit *ContentSignals) *ContentSignals {
+	if state == "" && explicit == nil {
+		return nil
+	}
+	out := &ContentSignals{}
+	if state != "" {
+		out = deriveContentSignals(state)
+	}
+	if explicit != nil {
+		out.PII = out.PII || explicit.PII
+		out.Safety = out.Safety || explicit.Safety
+		out.Jailbreak = out.Jailbreak || explicit.Jailbreak
+		out.Feedback = out.Feedback || explicit.Feedback
+		if explicit.Complexity != "" {
+			out.Complexity = explicit.Complexity
+		}
+	}
+	return out
+}
+
 func RunRouterCLI(args []string, in io.Reader, out, errOut io.Writer) int {
 	fs := flag.NewFlagSet("walsy-router", flag.ContinueOnError)
 	fs.SetOutput(errOut)
@@ -66,7 +89,8 @@ func RunRouterCLI(args []string, in io.Reader, out, errOut io.Writer) int {
 			return 1
 		}
 	}
-	allowed, _ := FilterCandidatesWithSignals(set, policy, input.ActorPermissions, input.Signals.Codes())
+	signals := mergeRouterInputSignals(input.State, input.Signals)
+	allowed, _ := FilterCandidatesWithSignals(set, policy, input.ActorPermissions, signals.Codes())
 	allowed, _ = FilterHealthy(allowed)
 	if *replay {
 		filtered := NewCandidateSet("cli-replay", allowed)
@@ -78,7 +102,7 @@ func RunRouterCLI(args []string, in io.Reader, out, errOut io.Writer) int {
 			return 1
 		}
 		if !decision.IsSelected() {
-			if confirm := ConfirmationCandidatesWithSignals(set, policy, input.ActorPermissions, input.Signals.Codes()); len(confirm) > 0 {
+			if confirm := ConfirmationCandidatesWithSignals(set, policy, input.ActorPermissions, signals.Codes()); len(confirm) > 0 {
 				decision.Status = RouterNeedsConfirmation
 				decision.Reason = "confirmation_required"
 				decision.Selected = confirm[0].ID
@@ -107,7 +131,7 @@ func RunRouterCLI(args []string, in io.Reader, out, errOut io.Writer) int {
 		decision.Selected = best.ID
 		decision.Confidence = score
 		decision.Reason = "highest score at or above min_confidence"
-	} else if confirm := ConfirmationCandidatesWithSignals(set, policy, input.ActorPermissions, input.Signals.Codes()); len(confirm) > 0 {
+	} else if confirm := ConfirmationCandidatesWithSignals(set, policy, input.ActorPermissions, signals.Codes()); len(confirm) > 0 {
 		decision.Status = RouterNeedsConfirmation
 		decision.Reason = "confirmation_required"
 		decision.Selected = confirm[0].ID

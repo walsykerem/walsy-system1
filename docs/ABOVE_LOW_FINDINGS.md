@@ -586,3 +586,6 @@ Toplam 75 benzersiz bulgu: 17 HIGH/MED-HIGH, 55 MEDIUM/MED, 3 LOW-MED/LOW-MEDIUM
 
 ## Round 19 audit findings
 - **R19-ROUTETEST-SO HIGH, fixed.** `/api/router/v2/route-test` with `call_so=true` ran `TwoStageSelect` directly with candidate inputs only, dropping server-derived request `Signals` and `Permissions` from the SO prompt and bypassing `routeV2Select` fallback. After SO returned confirmation-required output, local rescore override with `!req.CallSO` replaced it. Fixed by delegating live SO selection to production `routeV2Select` on full candidate sets and preserving live SO confirmation. Regression `TestR19RouteTestLiveSOUsesProductionSelection` failed before fix and passes after; System One finding fix gate go 0.9751.
+
+## Round 20 audit findings
+- **R20-MANUAL-SIGNALS HIGH, fixed.** Manual `walsy-router` and dashboard `/api/router/v2/route-test` used only request-provided `signals`, ignoring deterministic PII/safety/complexity signals derived from state. Callers could bypass production signal filters and select restricted candidates. Fixed with `mergeRouterInputSignals` applied in CLI and route-test filters, confirmations and live SO. Regression `TestR20RouteTestDerivesSignalsFromState` passes; System One finding gate go 0.976.

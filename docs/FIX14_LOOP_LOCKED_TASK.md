@@ -143,3 +143,9 @@ Round 10: 3 fix (3 medium, 0 high)
 - Added 1 test (1174 app test functions); rebuilt binary digest `75749c599efda4e0ba739e891e9a27e317a01ba4f56bf69a7f8b95db5c620d55`, size `15185826`, `pclntab:11911`; updated `walsy-system1.digest.json`, `docs/VERIFY.md`, `docs/IMPROVEMENT_MAP.md`, `scripts/finalgate/main.go`, `scripts/relay56/TRANSCRIPT.txt`, re-pinned K12/K15/FINALGATE-CURRENT.
 - `bash scripts/verify.sh` PASS 9/10 (stage 9 skipped pending M1 approval, `EXIT=0`), `inputs sha256 6ef62dcfda25f53a3fc0e7d2f3126e59102629f8b64fbec5c755e048f7e79475`; FINALGATE-CURRENT 24/24 complete aggregate 0.8583 min 0.8079; evidencecheck pins OK.
 - System One: finding fix gate go 0.9751; local fallback covered 0.922; coverage complete 0.8624; final-report complete 0.9438; stop go 0.9647.
+
+## Round 20: 1 fix (0 critical, 1 high, 0 medium)
+- High: manual `walsy-router` and dashboard `/api/router/v2/route-test` used only explicit request `signals`, so callers supplying state text without repeating derived PII/safety/complexity flags bypassed production signal filters and escalation restrictions. Added `mergeRouterInputSignals` in `internal/app/router_v2_cli.go` to derive signals from state, union explicit flags and allow explicit complexity override; wired CLI and route-test replay/filter/confirmation/live SO paths. Test `TestR20RouteTestDerivesSignalsFromState` and updated R19 hint coverage pass.
+- Added 1 test (1175 app test functions); rebuilt binary digest `fa185378844a796fa7d7c971364c0e163b7e1bdd69d0d4bc9c699716851430dd`, size `15185890`, `pclntab:11912`; updated digest manifest, `docs/VERIFY.md`, `docs/IMPROVEMENT_MAP.md`, `scripts/finalgate/main.go`, `scripts/relay56/TRANSCRIPT.txt`, re-pinned K12/K15/FINALGATE-CURRENT.
+- System One: finding fix gate go 0.976; coverage complete 0.922; final-report complete 0.942; stop go 0.951.
+- Full verify PASS 9/10 pending M1 stage 9 skip; FINALGATE-CURRENT 24/24 complete; inputs sha256 recorded in K12.

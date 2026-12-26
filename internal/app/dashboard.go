@@ -1454,12 +1454,13 @@ func handleRouterRouteTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Replay and live SO use the same hard filters as the production route.
-	allowed, _ := FilterCandidatesWithSignals(set, policy, req.ActorPermissions, req.Signals.Codes())
+	signals := mergeRouterInputSignals(req.State, req.Signals)
+	allowed, _ := FilterCandidatesWithSignals(set, policy, req.ActorPermissions, signals.Codes())
 	allowed, _ = FilterHealthy(allowed)
 	filtered := NewCandidateSet("route-test", allowed)
 	filtered.SnapshotHash = set.SnapshotHash
 	filtered.ManifestHash = set.ManifestHash
-	confirm := ConfirmationCandidatesWithSignals(set, policy, req.ActorPermissions, req.Signals.Codes())
+	confirm := ConfirmationCandidatesWithSignals(set, policy, req.ActorPermissions, signals.Codes())
 	var (
 		dec RouterDecision
 		err error
@@ -1492,8 +1493,8 @@ func handleRouterRouteTest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		env.Permissions = req.ActorPermissions
-		if req.Signals != nil {
-			env.Signals = req.Signals
+		if signals != nil {
+			env.Signals = signals
 		}
 		dec = routeV2Select(state, env, set, policy, askSOQ)
 	} else {

@@ -1227,7 +1227,7 @@ func TestR19RouteTestLiveSOUsesProductionSelection(t *testing.T) {
 		t.Fatalf("status=%d body=%v, want 200", code, body)
 	}
 	wire, _ := json.Marshal(captured["questions"])
-	if !strings.Contains(string(wire), "Request signals: pii.") {
+	if !strings.Contains(string(wire), "Request signals: pii,complexity.") {
 		t.Fatalf("live SO question missing derived signal hint: %s", wire)
 	}
 
@@ -1238,5 +1238,29 @@ func TestR19RouteTestLiveSOUsesProductionSelection(t *testing.T) {
 	}
 	if fallback["status"] != string(RouterSelected) || fallback["selected"] != "tool.a" || fallback["stage"] != "local" {
 		t.Fatalf("live SO failure decision=%v, want local fallback selecting tool.a", fallback)
+	}
+}
+
+func TestR20RouteTestDerivesSignalsFromState(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("WALSY_SO_MODE", soModeAdvisory)
+	routerReset()
+	t.Cleanup(routerReset)
+	s, _ := dashboardTestServer(t)
+	policy := DefaultRouterPolicy()
+	policy.ContentSignals = []string{"safety"}
+	for _, explicit := range []any{nil, map[string]any{}} {
+		payload := routeTestPayload("please share my email address", false)
+		payload["policy"] = policy
+		if explicit != nil {
+			payload["signals"] = explicit
+		}
+		var body map[string]any
+		if code := postJSONTest(t, s.URL+"/api/router/v2/route-test", payload, &body); code != http.StatusOK {
+			t.Fatalf("status=%d body=%v, want 200", code, body)
+		}
+		if body["status"] == string(RouterSelected) {
+			t.Fatalf("route-test selected despite derived pii signal: %v", body)
+		}
 	}
 }
