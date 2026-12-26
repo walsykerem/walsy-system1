@@ -1337,3 +1337,30 @@ func TestR22SOProviderEchoFieldsAccepted(t *testing.T) {
 		t.Fatalf("gate rejected Nace Drex response: %+v", d)
 	}
 }
+
+// R25: an explicit SO no-answer on the V2 router choice probe must be refused
+// in enforcing mode instead of relaying tools/call unjudged.
+func TestR25EnforcingV2NoulDenies(t *testing.T) {
+	enforcingSO(t, `{"answers":{"gate":{"type":"noul","noul":1}}}`, nil)
+	t.Setenv("WALSY_ROUTER_V2", "on")
+	scopePath, err := RouterScopeConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SaveRouterScopeConfig(scopePath, RouterScopeConfigFile{Scopes: map[string]RouterScopeConfig{}}); err != nil {
+		t.Fatal(err)
+	}
+	policyPath := filepath.Join(t.TempDir(), "policy.json")
+	if err := SaveRouterPolicy(policyPath, DefaultRouterPolicy()); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WALSY_ROUTER_POLICY", policyPath)
+	InvalidateLiveRouterPolicy()
+	d := newDecisionBridge()
+	req := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"tool-a","arguments":{},` +
+		`"state":"classify this request","item":"intake.intent",` + explicitCaps + `}}`)
+	resp, blocked := d.enforcingGate(req)
+	if !blocked || !strings.Contains(string(resp), "no label at all") {
+		t.Fatalf("enforcing V2 noul relayed: blocked=%v resp=%s", blocked, resp)
+	}
+}

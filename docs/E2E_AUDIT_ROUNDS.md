@@ -173,3 +173,7 @@ System One gate: `go`, confidence 0.9766.
 - Fixed `mcpHTTPHandlerUpstream` DELETE path to forward upstream `DELETE` with policy/auth and session/protocol headers, map policy denial to `403`, upstream failure to `502`, and end local pin only after upstream succeeds.
 - Regression `TestHTTPDeleteEndsSession` now asserts upstream received `DELETE` with matching `Mcp-Session-Id`; full `go test ./internal/app -count=1` and verify pass.
 - System One gates: finding fix `go` 0.9609; coverage `covered` 0.9499; stop `go` 0.8521; final-report re-gated after commit/push.
+### Round 25
+- Confirmed high finding R25-1: enforcing mode with V2 enabled forwarded a `tools/call` unjudged after the V2 router choice probe returned an explicit `noul` no-answer, because the enforcing post-check only refused `confirmation_required`.
+- Fixed `routeV2Guarded` to refuse every enforcing-mode `RouterNeedsConfirmation`, preserving the `so-noul` reason/steer and the existing `router-v2-confirmation` refusal.
+- Regression `TestR25EnforcingV2NoulDenies` failed before fix (`blocked=false`) and passes after.

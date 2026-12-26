@@ -2431,3 +2431,6 @@ Full round verification: `go build ./...`, `go vet ./...`, `gofmt -l internal/ap
 ### Round 24 (2026-12-26)
 - **R24-1 fixed:** `internal/app/transport_http.go` `mcpHTTPHandlerUpstream` DELETE path now checks `sessionActive`, calls `proxyHTTPDelete` to forward termination upstream, returns `403` on policy/auth denial or `502` on upstream failure without ending local pin, and ends local pin after upstream success.
 - Regression: `TestHTTPDeleteEndsSession` now asserts upstream `DELETE` hit count `1` and matching `Mcp-Session-Id`; `go test ./internal/app -count=1` passes.
+### Round 25 (2026-12-26)
+- **R25-1 fixed:** `internal/app/router_v2_guards.go` `routeV2Guarded` now handles every enforcing-mode `RouterNeedsConfirmation`: `so-noul` records the no-answer reason and sets the `so-noul` steer so `enforcingGate` blocks the frame; `confirmation_required` keeps the existing `router-v2-confirmation` denial.
+- Regression: `TestR25EnforcingV2NoulDenies` in `tests/testdata/internal/app/fix14_test.go` failed before fix and passes after.

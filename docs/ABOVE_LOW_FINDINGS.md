@@ -605,3 +605,11 @@ Toplam 75 benzersiz bulgu: 17 HIGH/MED-HIGH, 55 MEDIUM/MED, 3 LOW-MED/LOW-MEDIUM
 - **Impact:** Client believes session terminated while upstream retains state and resources; repeated sessions accumulate orphaned upstream sessions.
 - **Fix:** Forward `DELETE` upstream in `proxyHTTPDelete` with policy/auth checks and session/protocol headers; reject policy denial `403` and upstream failure `502` before ending local pin; end local pin only after upstream succeeds.
 - **Test:** `TestHTTPDeleteEndsSession` extended to assert upstream receives `DELETE` with `Mcp-Session-Id`.
+
+### Round 25 findings (2026-12-26)
+
+**R25-1 [HIGH] Enforcing-mode V2 router relays `tools/call` after an explicit SO no-answer.**
+- **Evidence:** With `WALSY_SO_MODE=enforcing` and `WALSY_ROUTER_V2=on`, the V2 router's choice probe returned an explicit `noul` no-answer. `routeV2Select` mapped it to `RouterNeedsConfirmation` with reason `so-noul`, and `routeV2Guarded` only converted `confirmation_required` to a refusal. The result stayed a `decPass` with empty steer, so `enforcingGate` forwarded the `tools/call` upstream unjudged.
+- **Impact:** Enforcing mode's explicit no-answer refusal contract (V1 `so-noul`) is bypassed when router V2 is enabled; a frame the decision model explicitly abstained on reaches the upstream tool.
+- **Fix:** `routeV2Guarded` now denies every `RouterNeedsConfirmation` in enforcing mode; `so-noul` records the degraded reason and carries the `so-noul` steer so the bridge refuses it, while `confirmation_required` keeps the `router-v2-confirmation` refusal.
+- **Test:** `TestR25EnforcingV2NoulDenies` in `tests/testdata/internal/app/fix14_test.go` failed before fix (`blocked=false`) and passes after.

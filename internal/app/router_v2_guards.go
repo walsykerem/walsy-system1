@@ -77,9 +77,16 @@ func routeV2Guarded(state string, e stateEnvelope, set CandidateSet, policy Rout
 		return r, false
 	}
 	if soMode() == soModeEnforcing && r.Router != nil &&
-		r.Router.Status == RouterNeedsConfirmation && r.Router.Reason == "confirmation_required" {
-		r.Decision = decDeny
-		r.Reason = "router-v2-" + routerReasonConfirmation
+		r.Router.Status == RouterNeedsConfirmation {
+		if r.Router.Reason == "so-noul" {
+			recordDecisionReason("so-noul")
+			r.Decision = decPass
+			r.Reason = "so-noul"
+			r.Steer = withSteer("blocked", SteerText("so-noul", ""))
+		} else {
+			r.Decision = decDeny
+			r.Reason = "router-v2-" + routerReasonConfirmation
+		}
 	}
 	selected := r.Router != nil && r.Router.IsSelected()
 	routerLocalMeter.Observe(scope, tokens, !selected, selected)

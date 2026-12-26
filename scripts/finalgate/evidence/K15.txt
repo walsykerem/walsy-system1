@@ -1,7 +1,7 @@
 === RUN   TestEveryDecisionPointSteers
     e2e_bridge_gate_test.go:705: points: 3 local, 55 admitted, 52 refused, 55 low-conf steered, 52 low-confidence non-proceed still refused, 3 with no non-proceed label
---- PASS: TestEveryDecisionPointSteers (0.10s)
+--- PASS: TestEveryDecisionPointSteers (0.11s)
 PASS
-ok  	walsy-system1/internal/app	0.516s
+ok  	walsy-system1/internal/app	0.562s
 
-inputs sha256: c534e430677912447758502e65c4f2544b3f251236cd7d502beaf6b2bc0bd978
+inputs sha256: 376297b3af12a2aacb1834a3dd348b8199bb7ca87d81b793bc70543b972b4637
