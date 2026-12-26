@@ -429,6 +429,18 @@ func (d *decisionBridge) endHTTPSession(sid string) bool {
 	return true
 }
 
+func (d *decisionBridge) sessionActive(sid string) bool {
+	if sid == "" {
+		return false
+	}
+	now := time.Now()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.pruneSessionPins(now)
+	p, ok := d.sessionPins[sid]
+	return ok && p.identity.valid
+}
+
 func (d *decisionBridge) sessionEnded(sid string) bool {
 	if sid == "" {
 		return false
@@ -439,6 +451,41 @@ func (d *decisionBridge) sessionEnded(sid string) bool {
 	d.pruneSessionPins(now)
 	p, ok := d.sessionPins[sid]
 	return ok && !p.identity.valid
+}
+
+var errMCPDeleteBlocked = errors.New("mcp_policy")
+
+// proxyHTTPDelete forwards the client's session termination upstream so the
+// upstream session does not outlive the local pin.
+func proxyHTTPDelete(ctx context.Context, upstream string, r *http.Request) error {
+	policy := LiveRouterPolicy()
+	server, allowed := policy.MCPUpstreamAllowed(upstream)
+	if !allowed || (server.RequireAuth && r.Header.Get("Authorization") == "") {
+		return errMCPDeleteBlocked
+	}
+	authAllowed := server.Server != "" || len(policy.MCPServers) == 0
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, upstream, nil)
+	if err != nil {
+		return err
+	}
+	for _, h := range []string{mcpProtocolVersionHeader, mcpSessionHeader, "Authorization", "Accept"} {
+		if h == "Authorization" && !authAllowed {
+			continue
+		}
+		if v := r.Header.Get(h); v != "" {
+			req.Header.Set(h, v)
+		}
+	}
+	resp, err := upstreamHTTPClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxHTTPFrame+1))
+	if resp.StatusCode >= 500 {
+		return errors.New("upstream delete failed")
+	}
+	return nil
 }
 
 // writeHTTPJSONError keeps the JSON-RPC endpoint's content type and no-store
@@ -483,10 +530,19 @@ func mcpHTTPHandlerUpstream(upstream string) http.Handler {
 				writeHTTPJSONError(w, http.StatusBadRequest, "invalid session")
 				return
 			}
-			if !d.endHTTPSession(sid) {
+			if !d.sessionActive(sid) {
 				writeHTTPJSONError(w, http.StatusNotFound, "unknown session")
 				return
 			}
+			if err := proxyHTTPDelete(r.Context(), upstream, r); err != nil {
+				if errors.Is(err, errMCPDeleteBlocked) {
+					writeHTTPJSONError(w, http.StatusForbidden, "blocked: mcp_policy")
+					return
+				}
+				writeHTTPJSONError(w, http.StatusBadGateway, "upstream delete failed")
+				return
+			}
+			d.endHTTPSession(sid)
 			w.WriteHeader(http.StatusOK)
 			return
 		}

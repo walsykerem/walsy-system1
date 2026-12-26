@@ -597,3 +597,11 @@ Toplam 75 benzersiz bulgu: 17 HIGH/MED-HIGH, 55 MEDIUM/MED, 3 LOW-MED/LOW-MEDIUM
 - **R22-SO-ECHO-FIELDS MEDIUM, fixed.** Nace Drex returned valid System One bodies containing `evaluation_time_ms` and `request_id` echo metadata. Strict field allowlists in `internal/app/combo.go validSOProbeBody` and `internal/app/gate.go soAskCandidateWith` rejected them, so combo marked the provider failed and gate calls degraded. Added both fields to both allowlists; regression `TestR22SOProviderEchoFieldsAccepted` in `tests/testdata/internal/app/fix14_test.go` failed before fix and passes after.
 ## Round 23 audit findings
 - **R23-MCP-SINGLETON HIGH, fixed.** `internal/app/main.go` treated a live MCP owner claim as fatal for every later `-transport tools` process, so concurrent OpenCode workspaces/subagents failed to start with `another walsy-system1 MCP process is running`. Later processes now stay alive and serve stdio tools without dashboard or log clearing; first live owner keeps claim, dashboard and restart log cleanup. Regressions updated in `mcp_instance_e2e_test.go`, `r9_transport_order_test.go` and `transport_instance_e2e_test.go` pass; System One finding gate go 0.9323.
+
+### Round 24 findings (2026-12-26)
+
+**R24-1 [MEDIUM] MCP proxy DELETE never terminates upstream session.**
+- **Evidence:** `mcpHTTPHandlerUpstream` handled `DELETE` by ending only local session pin and returning `200`; upstream HTTP endpoint received no `DELETE`, so upstream session stayed alive after client termination.
+- **Impact:** Client believes session terminated while upstream retains state and resources; repeated sessions accumulate orphaned upstream sessions.
+- **Fix:** Forward `DELETE` upstream in `proxyHTTPDelete` with policy/auth checks and session/protocol headers; reject policy denial `403` and upstream failure `502` before ending local pin; end local pin only after upstream succeeds.
+- **Test:** `TestHTTPDeleteEndsSession` extended to assert upstream receives `DELETE` with `Mcp-Session-Id`.

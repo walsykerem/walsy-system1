@@ -354,7 +354,14 @@ func TestHTTPDeleteEndsSession(t *testing.T) {
 	t.Setenv("EVREN_API_KEY", "")
 	routerReset()
 	defer routerReset()
+	upstreamDeletes := 0
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			if r.Header.Get(mcpSessionHeader) != "delete-me" {
+				t.Errorf("upstream DELETE session = %q", r.Header.Get(mcpSessionHeader))
+			}
+			upstreamDeletes++
+		}
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
 	defer up.Close()
@@ -377,6 +384,9 @@ func TestHTTPDeleteEndsSession(t *testing.T) {
 	h.ServeHTTP(rec, del)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("DELETE: code %d body %q", rec.Code, rec.Body.String())
+	}
+	if upstreamDeletes != 1 {
+		t.Fatalf("upstream DELETE hits = %d, want 1", upstreamDeletes)
 	}
 	if rec := post(); rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "unknown session") {
 		t.Fatalf("request after DELETE: code %d body %q", rec.Code, rec.Body.String())

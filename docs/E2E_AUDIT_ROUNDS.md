@@ -168,3 +168,8 @@ System One gate: `go`, confidence 0.9766.
 - Logs showed repeated OpenCode MCP failures `another walsy-system1 MCP process is running (pid ...)` for other workspaces while one owner lived; root cause `claimMCPInstance` fatal path in `internal/app/main.go` global singleton.
 - Fixed by treating live owner as non-fatal: later tools processes serve stdio without dashboard or log clearing; first owner keeps claim, dashboard and cleanup. Real-binary E2E covers second process reply, unchanged audit and claim, no dashboard, follower surviving owner exit, and later owner clearing logs.
 - System One gates: finding fix `go` 0.9323; coverage `covered` 0.8688; final-report `complete` 0.8553; stop `go` 0.9285.
+### Round 24
+- Confirmed medium finding R24-1: HTTP MCP proxy `DELETE` ended only local session pin and returned `200`, never sending `DELETE` upstream; upstream session survived client termination.
+- Fixed `mcpHTTPHandlerUpstream` DELETE path to forward upstream `DELETE` with policy/auth and session/protocol headers, map policy denial to `403`, upstream failure to `502`, and end local pin only after upstream succeeds.
+- Regression `TestHTTPDeleteEndsSession` now asserts upstream received `DELETE` with matching `Mcp-Session-Id`; full `go test ./internal/app -count=1` and verify pass.
+- System One gates: finding fix `go` 0.9609; coverage `covered` 0.9499; stop `go` 0.8521; final-report re-gated after commit/push.
