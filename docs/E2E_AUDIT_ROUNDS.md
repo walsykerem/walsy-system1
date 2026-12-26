@@ -110,3 +110,22 @@ split stands as the coverage map; the fan-out is what changed.
 - `go test ./scripts/finalgate ./scripts/releasegate ./scripts/verifykit/...`: pass.
 - `./scripts/verify.sh`: `PASS 9/10, skipped:  9`, `EXIT=0`; `K12.txt` pinned from
   that passing transcript.
+
+## Round 16
+
+Focus: manual router CLI and route-test invocation, automatic tool/route inclusion, smart-router decision/cache/health/policy paths, dashboard/proxy auth and state mutation, and E2E evidence drift.
+
+Coverage map: `grepika` indexed 358 files and searched manual invocation, self-inclusion, combo health, router post-check/cache, and dashboard origin auth. The embedding map embedded 328 production Go chunks with `qwen/qwen3-embedding-8b` (256 dims) and reranked the top 20 per query with `qwen/qwen3-vl-reranker-8b`. `agent-lsp` reported no diagnostics for changed files. Candidate R16-1 bridge-cache suspicion was rejected after a live regression probe passed: V2-handled decisions are not stored by the V1 bridge cache.
+
+System One gate: `go`, confidence 0.9766.
+
+### Findings and outcomes
+
+- **R16-CLI-REPLAY medium, fixed.** `walsy-router --replay` filtered away confirmation-risk candidates and called `ReplayRouterDecision` on that reduced set, so a high-risk-only input returned `no_decision` instead of `needs_confirmation`. It also recorded the filtered set's snapshot hash instead of the input snapshot. `internal/app/router_v2_cli.go` now preserves the original snapshot and manifest hashes on replay and falls back to `ConfirmationCandidatesWithSignals` when replay does not select. `TestR16RouterCLIReplayConfirmationAndSnapshot` in `tests/testdata/internal/app/router_v2_cli_test.go` failed before the fix and passes after it.
+- No other confirmed above-LOW finding.
+
+### Verification
+
+- `gofmt -l internal/app scripts` clean.
+- Targeted CLI/route-test/router tests pass.
+- `go build ./...`, `go vet ./...`, and full `go test ./internal/app -count=1` pass (159.282s); details in `docs/ABOVE_LOW_SOLUTIONS.md` Round 16.

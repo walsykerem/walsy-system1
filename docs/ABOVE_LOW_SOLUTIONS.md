@@ -2386,3 +2386,21 @@ In `internal/app/router_v2_wire.go`, compute the snapshot hash from the original
 `go test ./internal/app -run 'TestR15SnapshotHashOriginalState' -count=1`
 
 **System One approval.** choice=`go` confidence=`0.9351` approved=`yes`
+
+## Round 16 audit — R16-CLI-REPLAY
+
+### Finding
+`walsy-router --replay` returned `no_decision` for a high-risk-only candidate set instead of `needs_confirmation`, and its `snapshot_hash` hashed the filtered candidate subset rather than the original input snapshot.
+
+### Current state
+Fixed in `internal/app/router_v2_cli.go`. The replay branch now sets the filtered set's snapshot and manifest hashes from the original set, and when replay is not selected it applies `ConfirmationCandidatesWithSignals`, matching the default CLI and route-test paths.
+
+### Test
+`TestR16RouterCLIReplayConfirmationAndSnapshot` in `tests/testdata/internal/app/router_v2_cli_test.go` asserts exit code 2, `needs_confirmation`, selected candidate, candidate list, and original snapshot hash for replay.
+
+### Verify
+`go test ./internal/app -run '^TestR16RouterCLIReplayConfirmationAndSnapshot$' -count=1`
+
+Full round verification: `go build ./...`, `go vet ./...`, `gofmt -l internal/app scripts` clean; `go test ./internal/app -count=1` pass (159.282s).
+
+**System One approval.** choice=`go` confidence=`0.9766` approved=`yes`

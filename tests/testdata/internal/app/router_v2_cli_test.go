@@ -327,3 +327,41 @@ func TestRouterCLIManifestIgnoresInputOnlyMetadata(t *testing.T) {
 		t.Fatalf("selected=%q, want empty", d.Selected)
 	}
 }
+
+// Round 16: --replay must surface confirmation candidates and preserve the
+// original snapshot identity, matching the default CLI path.
+func TestR16RouterCLIReplayConfirmationAndSnapshot(t *testing.T) {
+	policy := `{"version":2,"min_confidence":0.8,"top_k":5,"single_stage_max_candidates":8,"risk_allowlist":["low"],"confirm_risk":["high"]}`
+	input := `{"candidates":[{"id":"tool.x","kind":"tool","name":"X","risk":"high","available":true,"verified":true}],` +
+		`"policy":` + policy + `,"actor_permissions":[],"scores":{"tool.x":0.99}}`
+	run := func(replay bool) (int, RouterDecision, string) {
+		t.Helper()
+		var out, errOut bytes.Buffer
+		args := []string{"--input", "-"}
+		if replay {
+			args = append([]string{"--replay"}, args...)
+		}
+		code := RunRouterCLI(args, strings.NewReader(input), &out, &errOut)
+		var d RouterDecision
+		if out.Len() > 0 {
+			if err := json.Unmarshal(out.Bytes(), &d); err != nil {
+				t.Fatalf("decision JSON: %v in %q", err, out.String())
+			}
+		}
+		return code, d, errOut.String()
+	}
+	plainCode, plain, plainErr := run(false)
+	if plainCode != 2 || plain.Status != RouterNeedsConfirmation || plain.Selected != "tool.x" {
+		t.Fatalf("plain decision = code:%d %+v stderr:%q", plainCode, plain, plainErr)
+	}
+	replayCode, replay, replayErr := run(true)
+	if replayCode != 2 || replay.Status != RouterNeedsConfirmation || replay.Selected != "tool.x" {
+		t.Fatalf("replay decision = code:%d %+v stderr:%q", replayCode, replay, replayErr)
+	}
+	if replay.SnapshotHash != plain.SnapshotHash {
+		t.Fatalf("replay snapshot_hash = %q, want original %q", replay.SnapshotHash, plain.SnapshotHash)
+	}
+	if len(replay.Candidates) != 1 || replay.Candidates[0] != "tool.x" {
+		t.Fatalf("replay candidates = %v, want [tool.x]", replay.Candidates)
+	}
+}

@@ -69,10 +69,21 @@ func RunRouterCLI(args []string, in io.Reader, out, errOut io.Writer) int {
 	allowed, _ := FilterCandidatesWithSignals(set, policy, input.ActorPermissions, input.Signals.Codes())
 	allowed, _ = FilterHealthy(allowed)
 	if *replay {
-		decision, err := ReplayRouterDecision(NewCandidateSet("cli-replay", allowed), policy, input.Scores)
+		filtered := NewCandidateSet("cli-replay", allowed)
+		filtered.SnapshotHash = set.SnapshotHash
+		filtered.ManifestHash = set.ManifestHash
+		decision, err := ReplayRouterDecision(filtered, policy, input.Scores)
 		if err != nil {
 			fmt.Fprintf(errOut, "walsy-router: %v\n", err)
 			return 1
+		}
+		if !decision.IsSelected() {
+			if confirm := ConfirmationCandidatesWithSignals(set, policy, input.ActorPermissions, input.Signals.Codes()); len(confirm) > 0 {
+				decision.Status = RouterNeedsConfirmation
+				decision.Reason = "confirmation_required"
+				decision.Selected = confirm[0].ID
+				decision.Candidates = candidateIDs(confirm)
+			}
 		}
 		return writeRouterCLIDecision(decision, out, errOut)
 	}

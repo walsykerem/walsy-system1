@@ -573,3 +573,7 @@ Toplam 75 benzersiz bulgu: 17 HIGH/MED-HIGH, 55 MEDIUM/MED, 3 LOW-MED/LOW-MEDIUM
 
 - R15-5 LOW-MED. `Decision.snapshot_hash` hashes the filtered subset, not the input snapshot, so it can never equal the cache-key hash, while the no-allowed branch uses the original set's hash. `internal/app/router_v2_wire.go:241-246`.
 
+
+## Round 16 audit findings
+
+- **R16-CLI-REPLAY MEDIUM, fixed.** Manual `walsy-router --replay` omitted confirmation candidates and used filtered snapshot identity; fixed in `internal/app/router_v2_cli.go`, regression test `TestR16RouterCLIReplayConfirmationAndSnapshot`.
