@@ -321,7 +321,7 @@ func toolsGateFrame(raw []byte, req struct {
 			return raw
 		}
 	}
-	for _, k := range []string{"item", "state"} {
+	for _, k := range []string{"item", "state", "untrusted_text", "tool_output"} {
 		if v, ok := args[k]; ok && len(v) > 0 {
 			params[k] = v
 		}
@@ -413,10 +413,12 @@ var toolDecideDef = map[string]any{
 	"name":        "system1_decide",
 	"description": "Ask the decision engine one registry item (decision_items.json id) with a state text. Returns the typed label, confidence, admission, the item's proceed labels and the action the caller must take. gate:false items answer locally with no model call; irreversible items admit only a proceed label. Never returns key material or the raw state. Release aliases: " + releaseAliases + ".",
 	"inputSchema": map[string]any{"type": "object", "required": []any{"item", "state"}, "properties": map[string]any{
-		"item":   map[string]any{"type": "string", "description": "decision_items.json item id, e.g. intake.intent"},
-		"state":  map[string]any{"type": "string", "description": "decision state text"},
-		"phase":  map[string]any{"type": "string"},
-		"strict": map[string]any{"type": "boolean", "description": "require confidence strictly above the item threshold (default: at or above)"},
+		"item":           map[string]any{"type": "string", "description": "decision_items.json item id, e.g. intake.intent"},
+		"state":          map[string]any{"type": "string", "description": "decision state text"},
+		"phase":          map[string]any{"type": "string"},
+		"strict":         map[string]any{"type": "boolean", "description": "require confidence strictly above the item threshold (default: at or above)"},
+		"untrusted_text": map[string]any{"type": "string", "description": "untrusted text for items whose state_fields require untrusted_text"},
+		"tool_output":    map[string]any{"type": "string", "description": "tool output for items whose state_fields require tool_output"},
 	}},
 }
 
