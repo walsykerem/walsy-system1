@@ -4,4 +4,4 @@
 PASS
 ok  	walsy-system1/internal/app	0.540s
 
-inputs sha256: 09786f9e771b272198ea6f1abd7df7b7cac18092029a86009da011aa16566529
+inputs sha256: 1911cf9f4df019115f40f0899964c76d552d80d5385ab8ef1fe035c870d5a0e9

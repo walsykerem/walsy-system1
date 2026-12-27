@@ -35,72 +35,84 @@ func runToolsServer(in io.Reader, out io.Writer) {
 	// replayed too, so a retry never reapplies the same client id. Full
 	// reset at 1024 keys or 32 MiB of encoded replies.
 	replies := newReplayCache()
-	serve := func(line []byte) {
-		var req struct {
-			ID     json.RawMessage `json:"id"`
-			Method string          `json:"method"`
-			Params json.RawMessage `json:"params"`
-		}
-		// A malformed frame, a non-object frame and a notification are all
-		// skipped without a reply; none of them ends the session.
-		if _, err := strictObject(line, maxStdioFrame, nil); err != nil {
-			return
-		}
-		if json.Unmarshal(line, &req) != nil || len(req.ID) == 0 {
-			return
-		}
-		if req.Method == "tools/call" {
-			if server, tool, ok := mcpCallTarget(req.Params); ok {
-				if allowed, reason := LiveRouterPolicy().MCPAllowed(server, tool); !allowed {
-					routerAudit("gate", "reason", reason, "mcp_server", server, "tool", tool)
-					_ = enc.Encode(map[string]any{
-						"jsonrpc": "2.0", "id": req.ID,
-						"error": rpcFailure(-32001, "blocked: "+reason, reason),
-					})
-					return
-				}
-			}
-		}
-		var idemKey [32]byte
-		cacheable := false
-		if req.Method == "tools/call" && replayableTool(req.Params) {
-			idemKey = d.replayKey(req.ID, req.Params)
-			cacheable = true
-			if cached, ok := replies.get(idemKey); ok {
-				_ = enc.Encode(cached)
-				return
-			}
-		}
-		gated := toolsGateFrame(line, req)
-		var r routeResult
-		var dec soDecision
-		if toolName(req.Params) == "system1_decide" {
-			r, dec = d.decideFrameDetailedSkipV2(gated)
-		} else {
-			r, dec = d.decideFrameDetailed(gated)
-		}
-		if r.Reason == "no-applicable-question" && dec.Reason == "" {
-			// Bucket-only route results carry no decision; pass the typed reason
-			// so the tool can name the local refusal instead of a model failure.
-			dec.Reason = r.Reason
-		}
-		reply := toolsReply(req.ID, req.Method, req.Params, d, dec)
-		if cacheable {
-			if encoded, err := json.Marshal(reply); err == nil {
-				replies.put(idemKey, reply, len(encoded))
-			}
-		}
-		_ = enc.Encode(reply)
-	}
 	for {
 		line, err := readFrame(br)
 		if len(line) > 0 {
-			serve(line)
+			serveToolsFrame(d, replies, enc, line)
 		}
 		if err != nil {
+			if errors.Is(err, errFrameTooLarge) {
+				continue
+			}
 			return
 		}
 	}
+}
+
+func serveToolsFrame(d *decisionBridge, replies *replayCache, enc *json.Encoder, line []byte) {
+	var req struct {
+		ID     json.RawMessage `json:"id"`
+		Method string          `json:"method"`
+		Params json.RawMessage `json:"params"`
+	}
+	defer func() {
+		if recover() != nil {
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"error": rpcFailure(-32603, "internal error", "internal_error"),
+			})
+		}
+	}()
+	// A malformed frame, a non-object frame and a notification are all
+	// skipped without a reply; none of them ends the session.
+	if _, err := strictObject(line, maxStdioFrame, nil); err != nil {
+		return
+	}
+	if json.Unmarshal(line, &req) != nil || len(req.ID) == 0 {
+		return
+	}
+	if req.Method == "tools/call" {
+		if server, tool, ok := mcpCallTarget(req.Params); ok {
+			if allowed, reason := LiveRouterPolicy().MCPAllowed(server, tool); !allowed {
+				routerAudit("gate", "reason", reason, "mcp_server", server, "tool", tool)
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0", "id": req.ID,
+					"error": rpcFailure(-32001, "blocked: "+reason, reason),
+				})
+				return
+			}
+		}
+	}
+	var idemKey [32]byte
+	cacheable := false
+	if req.Method == "tools/call" && replayableTool(req.Params) {
+		idemKey = d.replayKey(req.ID, req.Params)
+		cacheable = true
+		if cached, ok := replies.get(idemKey); ok {
+			_ = enc.Encode(cached)
+			return
+		}
+	}
+	gated := toolsGateFrame(line, req)
+	var r routeResult
+	var dec soDecision
+	if toolName(req.Params) == "system1_decide" {
+		r, dec = d.decideFrameDetailedSkipV2(gated)
+	} else {
+		r, dec = d.decideFrameDetailed(gated)
+	}
+	if r.Reason == "no-applicable-question" && dec.Reason == "" {
+		// Bucket-only route results carry no decision; pass the typed reason
+		// so the tool can name the local refusal instead of a model failure.
+		dec.Reason = r.Reason
+	}
+	reply := toolsReply(req.ID, req.Method, req.Params, d, dec)
+	if cacheable {
+		if encoded, err := json.Marshal(reply); err == nil {
+			replies.put(idemKey, reply, len(encoded))
+		}
+	}
+	_ = enc.Encode(reply)
 }
 
 // replayKey binds a cached tool reply to the request, engine generation and
