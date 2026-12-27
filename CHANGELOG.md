@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.1 (2026-12-27) - unreleased (M1 approval pending)
+
+- Synced the npm package source with the fix15 gate and MCP trust-boundary forwarding changes.
+- Version bumped to 1.0.1 for the npm package and release metadata.
+
 ## 1.0.0 (2026-12-27) - unreleased (M1 approval pending)
 
 - Version bumped to 1.0.0 for the npm package and release metadata.

@@ -128,7 +128,10 @@ func TestR1MCPFramesToolsListSchemaShape(t *testing.T) {
 	}
 	decideSchema := defs["system1_decide"]["inputSchema"].(map[string]any)
 	decideProps := decideSchema["properties"].(map[string]any)
-	wantTypes := map[string]string{"item": "string", "state": "string", "phase": "string", "strict": "boolean"}
+	wantTypes := map[string]string{
+		"item": "string", "state": "string", "phase": "string", "strict": "boolean",
+		"untrusted_text": "string", "tool_output": "string",
+	}
 	if len(decideProps) != len(wantTypes) {
 		t.Fatalf("system1_decide properties = %v, want keys %v", decideProps, wantTypes)
 	}
