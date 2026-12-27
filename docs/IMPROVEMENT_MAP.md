@@ -141,7 +141,7 @@ Bu belge denetim anlık görüntüsüdür; aşağıdaki ölçümler ve durumlar 
 
 ### F11 Release approval is still missing
 
-- Kanıt: docs/TODO.md says M1 RELEASE_APPROVAL is pending and unverified. docs/ONERILER.md says keep it pending until granted.
+- Kanıt: docs/TODO.md says M1 RELEASE_APPROVAL is pending and unverified.
 - Sınıf: improvement (`answer_confidence=0.8825`, `confidence=0.4779`, `p=0.8825`)
 - Öncelik: P0 (`answer_confidence=0.9592`, `confidence=0.8206`, `p=0.9592`)
 - Efor: low (`answer_confidence=0.9734`, `confidence=0.8227`, `p=0.9734`)
