@@ -64,8 +64,8 @@ Decision capability requires `authority`, `calibrated`, `opt_in` true, method `i
 
 ## Docs
 
-- `docs/VERIFY.md` how to verify a change.
-- `docs/SURFACES.md` shipped HTTP/logs/prompts surfaces.
-- `docs/AGENT_CONTRACT.md` relay and agent rules.
-- `docs/SECURITY.md` security policy.
-- `CHANGELOG.md` release history.
+- [VERIFY](https://github.com/walsykerem/walsy-system1/blob/fix15/docs/VERIFY.md) how to verify a change.
+- [SURFACES](https://github.com/walsykerem/walsy-system1/blob/fix15/docs/SURFACES.md) shipped HTTP/logs/prompts surfaces.
+- [AGENT_CONTRACT](https://github.com/walsykerem/walsy-system1/blob/fix15/docs/AGENT_CONTRACT.md) relay and agent rules.
+- [SECURITY](https://github.com/walsykerem/walsy-system1/blob/fix15/docs/SECURITY.md) security policy.
+- [CHANGELOG](https://github.com/walsykerem/walsy-system1/blob/fix15/CHANGELOG.md) release history.
