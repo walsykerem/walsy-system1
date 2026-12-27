@@ -14,12 +14,12 @@
         "task_type_hint"
       ],
       "q": {
-        "instructions": "Classify the incoming request into one task type using user_message and task_type_hint when present. A short factual question such as 'Muz sarı mı?' is answer, not chat. Use chat only for open-ended conversation or clarification with no concrete deliverable.",
+        "instructions": "Classify the user request into exactly one task type. The request may be in any language. If the message asks any question, even a short or casual one, choose answer.",
         "labels": {
-          "label": "pattern recognition, classification, routing, extraction, scoring, summarisation, translation, sentiment, embeddings",
-          "answer": "a direct question or single-pass answer with a closed rubric and no scratchpad, including short factual yes/no questions",
-          "build": "code change, refactor, fix, test, or multi-step agent work",
-          "chat": "open-ended conversation or clarification with no concrete deliverable; never a direct factual question"
+          "label": "classification, extraction, translation, summarization, scoring, routing, sentiment, or embeddings",
+          "answer": "any question in any language, including yes/no questions and requests for facts, definitions, dates, quantities, causes, or explanations; choose answer for every question",
+          "build": "code change, fix, refactor, test, or multi-step work producing a deliverable",
+          "chat": "open-ended conversation, opinion, or clarification with no question asked"
         }
       },
       "proceed": [
