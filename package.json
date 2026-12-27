@@ -1,6 +1,6 @@
 {
   "name": "walsy-system1",
-  "version": "0.0.1",
+  "version": "1.0.0",
   "description": "Name reservation for walsy-system1 - local MCP relay that routes LLM calls through System One decisions. Beta soon.",
   "keywords": ["mcp", "llm", "router", "system-one", "proxy"],
   "homepage": "https://github.com/walsykerem/walsy-system1",
@@ -8,6 +8,6 @@
     "type": "git",
     "url": "git+https://github.com/walsykerem/walsy-system1.git"
   },
-  "license": "UNLICENSED",
+  "license": "MIT",
   "files": ["README.md"]
 }

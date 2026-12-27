@@ -1949,6 +1949,9 @@ func readFrame(br *bufio.Reader) ([]byte, error) {
 		chunk, err := br.ReadSlice('\n')
 		buf = append(buf, chunk...)
 		if len(buf) > maxStdioFrame {
+			for err == bufio.ErrBufferFull {
+				_, err = br.ReadSlice('\n')
+			}
 			return nil, errFrameTooLarge
 		}
 		if err == bufio.ErrBufferFull {

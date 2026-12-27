@@ -7,3 +7,7 @@ decision-selftest
 /core
 /.codegraph/
 /.audit/
+
+# npm package build outputs
+/npm/bin/walsy-system1-*
+/npm/*.tgz

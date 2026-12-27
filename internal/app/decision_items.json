@@ -14,12 +14,12 @@
         "task_type_hint"
       ],
       "q": {
-        "instructions": "Classify the incoming request into one task type.",
+        "instructions": "Classify the user request into exactly one task type. The request may be in any language. If the message asks any question, even a short or casual one, choose answer.",
         "labels": {
-          "label": "pattern recognition, classification, routing, extraction, scoring, summarisation, translation, sentiment, embeddings",
-          "answer": "a single-pass answer with a closed rubric and no scratchpad",
-          "build": "code change, refactor, fix, test, or multi-step agent work",
-          "chat": "conversation, clarification, or no concrete deliverable"
+          "label": "classification, extraction, translation, summarization, scoring, routing, sentiment, or embeddings",
+          "answer": "any question in any language, including yes/no questions and requests for facts, definitions, dates, quantities, causes, or explanations; choose answer for every question",
+          "build": "code change, fix, refactor, test, or multi-step work producing a deliverable",
+          "chat": "open-ended conversation, opinion, or clarification with no question asked"
         }
       },
       "proceed": [

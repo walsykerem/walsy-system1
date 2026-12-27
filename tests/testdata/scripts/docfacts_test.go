@@ -32,7 +32,7 @@ func trackedGo(t *testing.T, root string) []string {
 	var paths []string
 	for _, rec := range bytes.Split(out, []byte{0}) {
 		head, path, ok := bytes.Cut(rec, []byte{'\t'})
-		if !ok || !bytes.HasSuffix(path, []byte(".go")) {
+		if !ok || !bytes.HasSuffix(path, []byte(".go")) || bytes.HasPrefix(path, []byte("npm/")) {
 			continue
 		}
 		fields := strings.Fields(string(head))
