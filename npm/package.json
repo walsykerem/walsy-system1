@@ -8,7 +8,7 @@
     "type": "git",
     "url": "git+https://github.com/walsykerem/walsy-system1.git"
   },
-  "license": "UNLICENSED",
+  "license": "MIT",
   "bin": {
     "walsy-system1": "bin/walsy-system1.js"
   },
@@ -16,6 +16,7 @@
     "bin/walsy-system1.js",
     "bin/walsy-system1-*",
     "README.md",
+    "LICENSE",
     "docs/assets/walsysystem1.png",
     ".env.example"
   ],

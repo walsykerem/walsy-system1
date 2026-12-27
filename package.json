@@ -8,6 +8,6 @@
     "type": "git",
     "url": "git+https://github.com/walsykerem/walsy-system1.git"
   },
-  "license": "UNLICENSED",
+  "license": "MIT",
   "files": ["README.md"]
 }
