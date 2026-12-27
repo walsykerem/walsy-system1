@@ -109,7 +109,13 @@ func routerInitLocked() {
 	routerState.threshold = routerIntConfig("breaker_threshold", routerDefaultFailures, 1, 32)
 	routerState.cooldown = routerDurationConfig("breaker_cooldown", routerDefaultCooldown)
 	routerState.latencyRing = routerIntConfig("latency_ring_size", routerDefaultLatencyRing, 2, routerDefaultLatencyRing)
+	rawLatency := strings.TrimSpace(routerConfigValue("latency_threshold_ms"))
 	routerState.latencyThreshold = time.Duration(routerIntConfig("latency_threshold_ms", routerDefaultLatencyMS, 1, 10000)) * time.Millisecond
+	if rawLatency == "" && soMode() == soModeEnforcing && routerState.latencyThreshold < soEnforcingTimeout {
+		// Enforcing waits up to the full SO budget, so a successful answer slower
+		// than the advisory 200ms default must not open the latency breaker.
+		routerState.latencyThreshold = soEnforcingTimeout
+	}
 	routerState.mirror = routerMirrorConfig()
 	var rawDeny []string
 	for _, n := range strings.Split(routerConfigValue("deny"), ",") {

@@ -1463,3 +1463,23 @@ func TestR28SOProjectionMinimizesPII(t *testing.T) {
 		t.Fatalf("PII markers missing: %s", got)
 	}
 }
+
+// R29-1: enforcing waits up to soEnforcingTimeout, so the advisory 200ms
+// latency breaker tripped on healthy remote SO answers and blocked calls.
+func TestR29EnforcingLatencyThresholdCoversSOBudget(t *testing.T) {
+	rtr_setup(t)
+	t.Setenv("WALSY_SO_MODE", "enforcing")
+	t.Setenv("WALSY_SO_APPROVER", "test-approver")
+	t.Setenv("WALSY_ROUTER_LATENCY_THRESHOLD_MS", "")
+	routerReset()
+	t.Cleanup(routerReset)
+	for i := 0; i < 5; i++ {
+		routerRecord("systemone", true, 600*time.Millisecond)
+	}
+	if routerBreakerOpen("systemone") {
+		t.Fatalf("healthy enforcing latency opened breaker (threshold=%v)", routerState.latencyThreshold)
+	}
+	if routerState.latencyThreshold < soEnforcingTimeout {
+		t.Fatalf("enforcing latency threshold %v below SO budget %v", routerState.latencyThreshold, soEnforcingTimeout)
+	}
+}
