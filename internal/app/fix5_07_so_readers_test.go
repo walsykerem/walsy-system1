@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/fix5_07_so_readers_test.go

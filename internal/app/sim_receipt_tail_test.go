@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/sim_receipt_tail_test.go

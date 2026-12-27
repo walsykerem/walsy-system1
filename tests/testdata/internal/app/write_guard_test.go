@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -26,6 +27,23 @@ func audCFrame(t *testing.T, id any, tool, args string) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// audCRead primes a path through the gate and confirms a successful upstream
+// read response, since a pending read licenses nothing until the reply lands.
+func audCRead(t *testing.T, d *decisionBridge, id any, args string) {
+	t.Helper()
+	if out, blocked := d.enforcingGate(audCFrame(t, id, "read_file", args)); blocked {
+		t.Fatalf("priming read blocked: %s", out)
+	}
+	resp, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": id,
+		"result": map[string]any{"content": []any{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.guard.resolveRead(responseIDKey(resp), resp)
 }
 
 // audCEnv gives one case a clean HOME, an offline SO stub and a reset router,
@@ -49,6 +67,7 @@ func audCEnv(t *testing.T) string {
 		srv.Close()
 	})
 	routerReset()
+	writeRouterConfig(t, home, "")
 	return home
 }
 
@@ -90,15 +109,26 @@ func TestAudCWriteGuardOnTheWire(t *testing.T) {
 		{
 			name: "read licenses same write",
 			send: func(t *testing.T, d *decisionBridge) ([]byte, bool) {
-				if out, blocked := d.enforcingGate(audCFrame(t, 1, "read_file",
-					`{"path":"`+base+`/same.txt"}`)); blocked {
-					t.Fatalf("read blocked: %s", out)
-				}
+				audCRead(t, d, 1, `{"path":"`+base+`/same.txt"}`)
 				return d.enforcingGate(audCFrame(t, 2, "write_file",
 					`{"path":"`+base+`/same.txt","content":"y"}`))
 			},
 			wantBlock: false,
 			audit:     []string{`"event":"gate"`},
+		},
+		{
+			name: "pending read does not license racing write",
+			send: func(t *testing.T, d *decisionBridge) ([]byte, bool) {
+				if out, blocked := d.enforcingGate(audCFrame(t, 1, "read_file",
+					`{"path":"`+base+`/race.txt"}`)); blocked {
+					t.Fatalf("read blocked: %s", out)
+				}
+				return d.enforcingGate(audCFrame(t, 2, "write_file",
+					`{"path":"`+base+`/race.txt","content":"y"}`))
+			},
+			wantBlock: true,
+			wantWire:  []string{"never touched: " + base + "/race.txt"},
+			audit:     []string{`"event":"writeguard"`, `"reason":"redacted"`},
 		},
 		{
 			name: "cwd read licenses bare write",
@@ -107,8 +137,7 @@ func TestAudCWriteGuardOnTheWire(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				d.enforcingGate(audCFrame(t, 1, "read_file",
-					`{"path":"`+filepath.Join(cwd, "a.go")+`"}`))
+				audCRead(t, d, 1, `{"path":"`+filepath.Join(cwd, "a.go")+`"}`)
 				return d.enforcingGate(audCFrame(t, 2, "write_file",
 					`{"path":"a.go","content":"y"}`))
 			},
@@ -117,7 +146,7 @@ func TestAudCWriteGuardOnTheWire(t *testing.T) {
 		{
 			name: "bare read never licenses pathed write",
 			send: func(t *testing.T, d *decisionBridge) ([]byte, bool) {
-				d.enforcingGate(audCFrame(t, 1, "read_file", `{"path":"a.go"}`))
+				audCRead(t, d, 1, `{"path":"a.go"}`)
 				return d.enforcingGate(audCFrame(t, 2, "write_file",
 					`{"path":"`+base+`/sub/a.go","content":"y"}`))
 			},
@@ -128,7 +157,7 @@ func TestAudCWriteGuardOnTheWire(t *testing.T) {
 		{
 			name: "rename dest is judged too",
 			send: func(t *testing.T, d *decisionBridge) ([]byte, bool) {
-				d.enforcingGate(audCFrame(t, 1, "read_file", `{"path":"`+base+`/src.txt"}`))
+				audCRead(t, d, 1, `{"path":"`+base+`/src.txt"}`)
 				return d.enforcingGate(audCFrame(t, 2, "rename_file",
 					`{"path":"`+base+`/src.txt","dest":"`+base+`/dest.txt"}`))
 			},
@@ -139,7 +168,7 @@ func TestAudCWriteGuardOnTheWire(t *testing.T) {
 		{
 			name: "rename new_path destination is judged too",
 			send: func(t *testing.T, d *decisionBridge) ([]byte, bool) {
-				d.enforcingGate(audCFrame(t, 1, "read_file", `{"path":"`+base+`/src.txt"}`))
+				audCRead(t, d, 1, `{"path":"`+base+`/src.txt"}`)
 				return d.enforcingGate(audCFrame(t, 2, "rename_file",
 					`{"path":"`+base+`/src.txt","new_path":"`+base+`/victim.txt"}`))
 			},
@@ -154,10 +183,7 @@ func TestAudCWriteGuardOnTheWire(t *testing.T) {
 				if err := os.WriteFile(p, []byte("ORIGINAL\n"), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				if out, blocked := d.enforcingGate(audCFrame(t, 1, "read_file",
-					`{"path":"`+p+`"}`)); blocked {
-					t.Fatalf("priming read blocked: %s", out)
-				}
+				audCRead(t, d, 1, `{"path":"`+p+`"}`)
 				return d.enforcingGate(audCFrame(t, 2, "write_file",
 					`{"path":"`+p+`","new_text":""}`))
 			},
@@ -194,10 +220,10 @@ func TestAudCWriteGuardOnTheWire(t *testing.T) {
 			audit:     []string{`"event":"writeguard"`, `"reason":"redacted"`},
 		},
 		{
-			name: "repeat limit then reset",
+			name: "repeat limit stays refused",
 			send: func(t *testing.T, d *decisionBridge) ([]byte, bool) {
 				args := `{"path":"` + base + `/rep.txt","content":"same"}`
-				d.enforcingGate(audCFrame(t, 1, "read_file", `{"path":"`+base+`/rep.txt"}`))
+				audCRead(t, d, 1, `{"path":"`+base+`/rep.txt"}`)
 				for i := 0; i < guardRepeatLimit; i++ {
 					if out, blocked := d.enforcingGate(audCFrame(t, i+2, "write_file", args)); blocked {
 						t.Fatalf("repeat %d blocked early: %s", i, out)
@@ -207,8 +233,32 @@ func TestAudCWriteGuardOnTheWire(t *testing.T) {
 				if !blocked {
 					t.Fatal("repeat past the limit was forwarded")
 				}
-				if _, again := d.enforcingGate(audCFrame(t, 21, "write_file", args)); again {
-					t.Fatal("counter did not reset after firing")
+				if again, blocked := d.enforcingGate(audCFrame(t, 21, "write_file", args)); !blocked {
+					t.Fatalf("repeat guard reset after firing: %s", again)
+				}
+				return out, true
+			},
+			wantBlock: true,
+			wantWire:  []string{"repeated identical call 8 times"},
+			audit:     []string{`"event":"writeguard"`, `"reason":"redacted"`},
+		},
+		{
+			name: "changed argument after repeat refusal is allowed",
+			send: func(t *testing.T, d *decisionBridge) ([]byte, bool) {
+				args := `{"path":"` + base + `/rep2.txt","content":"same"}`
+				audCRead(t, d, 1, `{"path":"`+base+`/rep2.txt"}`)
+				for i := 0; i < guardRepeatLimit; i++ {
+					if out, blocked := d.enforcingGate(audCFrame(t, i+2, "write_file", args)); blocked {
+						t.Fatalf("repeat %d blocked early: %s", i, out)
+					}
+				}
+				out, blocked := d.enforcingGate(audCFrame(t, 20, "write_file", args))
+				if !blocked {
+					t.Fatal("repeat past the limit was forwarded")
+				}
+				if changed, blocked := d.enforcingGate(audCFrame(t, 21, "write_file",
+					`{"path":"`+base+`/rep2.txt","content":"changed"}`)); blocked {
+					t.Fatalf("changed argument stayed refused: %s", changed)
 				}
 				return out, true
 			},
@@ -272,9 +322,7 @@ func TestWriteGuardBareReadDoesNotLicensePathedWrite(t *testing.T) {
 		{
 			name: "bare read then pathed write",
 			send: func(t *testing.T, d *decisionBridge) ([]byte, bool) {
-				if out, blocked := d.enforcingGate(audCFrame(t, 1, "read_file", `{"path":"a.go"}`)); blocked {
-					t.Fatalf("bare read blocked: %s", out)
-				}
+				audCRead(t, d, 1, `{"path":"a.go"}`)
 				return d.enforcingGate(audCFrame(t, 2, "write_file",
 					`{"path":"`+base+`/sub/a.go","content":"y"}`))
 			},
@@ -284,7 +332,7 @@ func TestWriteGuardBareReadDoesNotLicensePathedWrite(t *testing.T) {
 		{
 			name: "pathed read no longer licenses bare write",
 			send: func(t *testing.T, d *decisionBridge) ([]byte, bool) {
-				d.enforcingGate(audCFrame(t, 1, "read_file", `{"path":"`+base+`/sub/a.go"}`))
+				audCRead(t, d, 1, `{"path":"`+base+`/sub/a.go"}`)
 				return d.enforcingGate(audCFrame(t, 2, "write_file", `{"path":"a.go","content":"y"}`))
 			},
 			wantBlock: true,
@@ -293,6 +341,41 @@ func TestWriteGuardBareReadDoesNotLicensePathedWrite(t *testing.T) {
 		},
 	}
 	runAudCCases(t, cases)
+}
+
+// Evicting a counter to stay under the cap must not drop one that is already
+// near the repeat limit: the loop would relay its next eight calls. Fillers
+// use distinct bodies, so each is a new key and the hot key is never the
+// current call when eviction runs.
+func TestWriteGuardRepeatCounterSurvivesEviction(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "hot.txt")
+	read := json.RawMessage(`{"path":"` + target + `"}`)
+	write := func(body string) json.RawMessage {
+		return json.RawMessage(`{"path":"` + target + `","content":"` + body + `"}`)
+	}
+	g := &writeGuard{}
+	if reason, blocked := g.check("read_file", read); blocked {
+		t.Fatalf("read blocked: %s", reason)
+	}
+	hot := write("hot")
+	for i := 0; i < guardRepeatLimit; i++ {
+		if reason, blocked := g.check("write_file", hot); blocked {
+			t.Fatalf("hot repeat %d blocked early: %s", i, reason)
+		}
+	}
+	for i := 0; i < guardMaxPaths-1; i++ {
+		if reason, blocked := g.check("write_file", write("filler-"+strconv.Itoa(i))); blocked {
+			t.Fatalf("filler %d blocked: %s", i, reason)
+		}
+	}
+	// One more distinct key forces the eviction this test is about.
+	if reason, blocked := g.check("write_file", write("overflow")); blocked {
+		t.Fatalf("overflow write blocked: %s", reason)
+	}
+	if reason, blocked := g.check("write_file", hot); !blocked || !strings.Contains(reason, "repeated identical") {
+		t.Fatalf("hot counter did not survive eviction: blocked=%v reason=%q", blocked, reason)
+	}
 }
 
 func runAudCCases(t *testing.T, cases []audCCase) {
@@ -352,6 +435,80 @@ func TestWriteGuardAmbiguousUnknownBodies(t *testing.T) {
 	}
 	if !ambiguousWriteArgs(json.RawMessage(`{"path":"/tmp/read.txt","new_text":""}`)) {
 		t.Fatal("tool-agnostic wrapper lost the unknown-body refusal")
+	}
+}
+
+// Editor tools dispatch on a command key and carry their body under a
+// sub-command-specific key. A known sub-command must not read as an unknown
+// body; an unrecognised one must still fail closed.
+func TestWriteGuardEditorDispatchArgs(t *testing.T) {
+	cases := []struct {
+		name string
+		args string
+		want bool
+	}{
+		{"str_replace", `{"command":"str_replace","path":"/tmp/f.txt","old_str":"a","new_str":"b"}`, false},
+		{"create", `{"command":"create","path":"/tmp/f.txt","file_text":"hello"}`, false},
+		{"insert", `{"command":"insert","path":"/tmp/f.txt","insert_line":1,"new_str":"x"}`, false},
+		{"unrecognised sub-command", `{"command":"move","path":"/tmp/f.txt","new_str":"x"}`, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := ambiguousWriteArgsForTool("str_replace_editor", json.RawMessage(c.args)); got != c.want {
+				t.Fatalf("ambiguousWriteArgsForTool(str_replace_editor,%s) = %v, want %v", c.args, got, c.want)
+			}
+		})
+	}
+}
+
+func TestWriteGuardEditorSubCommandBody(t *testing.T) {
+	cases := []struct {
+		name string
+		args string
+		want string
+		ok   bool
+	}{
+		{"create", `{"command":"create","path":"/tmp/f.txt","file_text":"hello"}`, "hello", true},
+		{"str_replace", `{"command":"str_replace","path":"/tmp/f.txt","old_str":"a","new_str":"b"}`, "b", true},
+		{"insert", `{"command":"insert","path":"/tmp/f.txt","insert_line":1,"new_str":"x"}`, "x", true},
+		{"view has no body", `{"command":"view","path":"/tmp/f.txt"}`, "", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			body, ok := writeContentForTool("str_replace_editor", json.RawMessage(c.args))
+			if body != c.want || ok != c.ok {
+				t.Fatalf("writeContentForTool(%s) = (%q,%v), want (%q,%v)", c.args, body, ok, c.want, c.ok)
+			}
+		})
+	}
+}
+
+// A command tool may pass its words as argv instead of one command string. A
+// redirect inside argv is still a write; a plain listing is still a read.
+func TestWriteGuardCommandArgvTargets(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "guard-out.txt")
+	args, err := json.Marshal(map[string]any{
+		"argv": []string{"sh", "-c", "echo x > " + target},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, writes := writePathsForTool("run_command", json.RawMessage(args))
+	if !writes || len(paths) == 0 || paths[0] != target {
+		t.Fatalf("writePathsForTool(argv redirect) = (%q,%v), want [%q] true", paths, writes, target)
+	}
+	g := &writeGuard{}
+	if reason, blocked := g.check("run_command", json.RawMessage(args)); !blocked || !strings.Contains(reason, "never touched") {
+		t.Fatalf("untouched argv redirect: blocked=%v reason=%q", blocked, reason)
+	}
+	plain := json.RawMessage(`{"argv":["ls","-la"]}`)
+	if got, writes := writePathsForTool("run_command", plain); writes || len(got) > 0 {
+		t.Fatalf("plain argv listing judged a write: paths=%q writes=%v", got, writes)
+	}
+	licensed := &writeGuard{}
+	licensed.check("read_file", json.RawMessage(`{"path":"`+target+`"}`))
+	if reason, blocked := licensed.check("run_command", json.RawMessage(args)); blocked {
+		t.Fatalf("argv write to a read path was blocked: %s", reason)
 	}
 }
 
@@ -878,6 +1035,32 @@ func TestWriteGuardCommandArrayBodies(t *testing.T) {
 	}
 }
 
+func TestWriteGuardArrayExpansionFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "array-expand.txt")
+	readArgs, err := json.Marshal(map[string]string{"path": target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range [][]string{
+		{"truncate", "-s", "${IFS}0", target},
+		{"truncate", "-s", "$((0))", target},
+		{"truncate", "-s", "$[0]", target},
+		{"truncate", "-s", "`printf 0`", target},
+		{"truncate", "-s", "$'\\cI0'", target},
+	} {
+		args, err := json.Marshal(map[string]any{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		g := &writeGuard{}
+		g.check("read_file", json.RawMessage(readArgs))
+		if _, blocked := g.check("run_command", json.RawMessage(args)); !blocked {
+			t.Fatalf("array expansion write was not blocked: %v", cmd)
+		}
+	}
+}
+
 // cp/mv/install -t names the destination. Copy sources stay reads; the
 // explicit destination is the path that must have been read first.
 func TestWriteGuardTargetDirectoryOption(t *testing.T) {
@@ -1039,6 +1222,9 @@ func TestWriteGuardJudgesDownloadInPlaceAndRsyncTargets(t *testing.T) {
 		"RSYNC=x rsync -a " + read + " " + unread,
 		"truncate -s 2 " + unread,
 		"shred -n 1 " + unread,
+		"gsed -i s/a/b/ " + unread,
+		"busybox sed -i s/a/b/ " + unread,
+		"sqlite3 " + unread + " 'drop table t'",
 		"sed -Ei '' s/a/b/ " + unread,
 		"perl -i -pe s/a/b/ " + unread,
 		"curl -sSo " + unread + " https://example.test/x",
@@ -1080,6 +1266,12 @@ func TestWriteGuardJudgesDownloadInPlaceAndRsyncTargets(t *testing.T) {
 	}
 	if reason, blocked := licensed.check("run_command", runArgs("truncate -s 2 "+unread)); blocked {
 		t.Fatalf("truncate size option was judged as a path: %q", reason)
+	}
+	if reason, blocked := licensed.check("run_command", runArgs("gsed -i s/a/b/ "+unread)); blocked {
+		t.Fatalf("gsed -i on a read file was blocked: %q", reason)
+	}
+	if reason, blocked := licensed.check("run_command", runArgs("sqlite3 "+unread+" 'select 1'")); blocked {
+		t.Fatalf("sqlite3 on a read file was blocked: %q", reason)
 	}
 }
 
@@ -1306,6 +1498,1446 @@ func TestWriteGuardDerivedWritesFailClosed(t *testing.T) {
 		}
 		if reason, blocked := g.check("run_command", runArgs(tc.cmd)); !blocked {
 			t.Errorf("%s: derived write allowed: %q", tc.name, reason)
+		}
+	}
+}
+
+func TestWriteGuardSchedulingSignalOption(t *testing.T) {
+	targets, ok := shellWriteTargets("timeout -s KILL 5 tee /tmp/x")
+	if !ok {
+		t.Fatal("timeout -s command should expose tee target")
+	}
+	if len(targets) != 1 || targets[0] != "/tmp/x" {
+		t.Fatalf("targets = %v, want [/tmp/x]", targets)
+	}
+}
+
+func TestWriteGuardShellRunnerLongOptions(t *testing.T) {
+	cmd := "bash --norc /tmp/script.sh"
+	if !shellScriptRunnerWrites(cmd) {
+		t.Fatalf("%q should be treated as a script runner write", cmd)
+	}
+	if targets, ok := shellWriteTargets(cmd); ok {
+		t.Fatalf("%q targets = %v, want fail closed", cmd, targets)
+	}
+}
+
+func TestWriteGuardGitRmMvFailClosed(t *testing.T) {
+	for _, cmd := range []string{"git rm /tmp/x", "git mv /tmp/a /tmp/b"} {
+		if targets, ok := shellWriteTargets(cmd); ok {
+			t.Errorf("%q targets = %v, want fail closed", cmd, targets)
+		}
+	}
+}
+
+func TestWriteGuardModeReferenceAttached(t *testing.T) {
+	targets, ok := shellWriteTargets("chmod --reference=/tmp/a /tmp/target")
+	if !ok {
+		t.Fatal("chmod --reference= should expose target")
+	}
+	if len(targets) != 1 || targets[0] != "/tmp/target" {
+		t.Fatalf("targets = %v, want [/tmp/target]", targets)
+	}
+}
+
+func TestWriteGuardPatchAttachedValue(t *testing.T) {
+	targets, ok := shellWriteTargets("patch --input=/tmp/p /tmp/target")
+	if !ok {
+		t.Fatal("patch --input= should expose target")
+	}
+	want := []string{"/tmp/target", "/tmp/target.orig", "/tmp/target.rej", "/tmp/target.rej.orig"}
+	if strings.Join(targets, ",") != strings.Join(want, ",") {
+		t.Fatalf("targets = %v, want %v", targets, want)
+	}
+}
+
+func TestWriteGuardBackupOptionsFailClosed(t *testing.T) {
+	for _, cmd := range []string{
+		"cp -b /tmp/src /tmp/dst",
+		"cp --backup /tmp/src /tmp/dst",
+		"cp --backup=numbered /tmp/src /tmp/dst",
+		"mv -b /tmp/src /tmp/dst",
+		"mv --backup /tmp/src /tmp/dst",
+		"install -b /tmp/src /tmp/dst",
+		"install --backup /tmp/src /tmp/dst",
+	} {
+		if targets, ok := shellWriteTargets(cmd); ok {
+			t.Errorf("%q targets = %v, want fail closed", cmd, targets)
+		}
+	}
+}
+
+func TestWriteGuardDoubleQuoteBackslash(t *testing.T) {
+	words := []struct {
+		cmd  string
+		want string
+	}{
+		{`tee "/tmp/a\b"`, `/tmp/a\b`},
+		{`tee "/tmp/a\"b"`, `/tmp/a"b`},
+		{`tee "/tmp/a\\b"`, `/tmp/a\b`},
+		{"tee \"/tmp/a\\\nb\"", "/tmp/ab"},
+		{"tee /tmp/a\\\nb", "/tmp/ab"},
+	}
+	for _, tc := range words {
+		got := shellWords(tc.cmd)
+		if len(got) != 2 || got[1].text != tc.want {
+			t.Errorf("shellWords(%q) = %+v, want word %q", tc.cmd, got, tc.want)
+		}
+	}
+	gotRedirect := redirectTargets(`printf x > "/tmp/a\b"`)
+	if len(gotRedirect) != 1 || gotRedirect[0] != `/tmp/a\b` {
+		t.Errorf("redirectTargets raw backslash = %v, want [/tmp/a\\b]", gotRedirect)
+	}
+	gotEscaped := redirectTargets(`printf x > "/tmp/a\"b"`)
+	if len(gotEscaped) != 1 || gotEscaped[0] != `/tmp/a"b` {
+		t.Errorf("redirectTargets escaped quote = %v, want [/tmp/a\"b]", gotEscaped)
+	}
+	t.Run("sqlite write commands fail closed", checkWriteGuardSQLiteWriteCommandsFailClosed)
+	t.Run("unquoted glob and tilde user fail closed", checkWriteGuardUnquotedGlobAndTildeUserFailClosed)
+}
+
+func checkWriteGuardSQLiteWriteCommandsFailClosed(t *testing.T) {
+	runArgs := func(cmd string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	cases := []string{
+		`sqlite3 :memory: ".output /tmp/pwn" "select 1"`,
+		`sqlite3 :memory: ".once /tmp/pwn" "select 1"`,
+		`sqlite3 :memory: ".save /tmp/pwn"`,
+		`sqlite3 :memory: ".shell touch /tmp/pwn"`,
+		`sqlite3 :memory: "VACUUM INTO '/tmp/pwn'"`,
+		`sqlite3 :memory: "ATTACH DATABASE '/tmp/pwn' AS x"`,
+		`sqlite3 -cmd ".output /tmp/pwn" :memory: "select 1"`,
+	}
+	for _, cmd := range cases {
+		g := newWriteGuard()
+		if reason, blocked := g.check("run_command", runArgs(cmd)); !blocked {
+			t.Fatalf("%q allowed unchecked: reason=%q", cmd, reason)
+		}
+	}
+	g := newWriteGuard()
+	if reason, blocked := g.check("run_command", runArgs(`sqlite3 :memory: "select 1"`)); blocked {
+		t.Fatalf("read-only in-memory sqlite3 blocked: %q", reason)
+	}
+}
+
+func checkWriteGuardUnquotedGlobAndTildeUserFailClosed(t *testing.T) {
+	readArgs := func(path string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"path": path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	runArgs := func(cmd string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for _, c := range []struct{ read, cmd string }{
+		{"/tmp/*", "tee /tmp/*"},
+		{"/tmp/file?", "tee /tmp/file?"},
+		{"/tmp/[ab]", "tee /tmp/[ab]"},
+		{"~root/x", "tee ~root/x"},
+	} {
+		g := newWriteGuard()
+		g.check("read_file", readArgs(c.read))
+		if reason, blocked := g.check("run_command", runArgs(c.cmd)); !blocked {
+			t.Fatalf("read %q + %q allowed unchecked: reason=%q", c.read, c.cmd, reason)
+		}
+	}
+	if p := rawPath("~root/x"); p != "" {
+		t.Fatalf("~user path licensed as %q", p)
+	}
+	for _, body := range []string{"tee >~root/x", "cat <~root/x", "A=~root/x tee out", "echo :~root/x",
+		`echo "don't"; tee /tmp/*`, `echo "don't" ~root/x`} {
+		if !shellGuardExpansion(body) {
+			t.Fatalf("unquoted tilde expansion after operator not caught: %q", body)
+		}
+	}
+	if shellGuardExpansion(`echo "don't *"`) {
+		t.Fatal("quoted glob inside double quotes flagged as expansion")
+	}
+}
+
+func TestWriteGuardRsyncWriterOptionsAreTargets(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.txt")
+	dest := filepath.Join(dir, "dest.txt")
+	target := filepath.Join(dir, "writer.out")
+	readArgs := func(path string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"path": path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	runArgs := func(cmd string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	options := []string{"--log-file", "--partial-dir", "--temp-dir", "--backup-dir", "--write-batch", "--only-write-batch"}
+	for _, opt := range options {
+		for _, form := range []string{opt + "=" + target, opt + " " + target} {
+			cmd := "rsync -a " + src + " " + dest + " " + form
+			g := &writeGuard{}
+			g.check("read_file", readArgs(src))
+			g.check("read_file", readArgs(dest))
+			if reason, blocked := g.check("run_command", runArgs(cmd)); !blocked {
+				t.Fatalf("%q: unread writer target allowed: %q", cmd, reason)
+			}
+			licensed := &writeGuard{}
+			licensed.check("read_file", readArgs(src))
+			licensed.check("read_file", readArgs(dest))
+			licensed.check("read_file", readArgs(target))
+			if reason, blocked := licensed.check("run_command", runArgs(cmd)); blocked {
+				t.Fatalf("%q: read-licensed writer target blocked: %q", cmd, reason)
+			}
+		}
+		cmd := "rsync -a " + src + " " + filepath.Join(dir, "unread-dest") + " " + opt + " " + dest
+		g := &writeGuard{}
+		g.check("read_file", readArgs(src))
+		g.check("read_file", readArgs(dest))
+		if reason, blocked := g.check("run_command", runArgs(cmd)); !blocked {
+			t.Fatalf("%q: writer value shifted destination: %q", cmd, reason)
+		}
+	}
+	for _, cmd := range []string{
+		"rsync -a --backup " + src + " " + dest,
+		"rsync -a --backup=numbered " + src + " " + dest,
+		"rsync -a -b " + src + " " + dest,
+		"rsync -ab " + src + " " + dest,
+		"rsync -a --backup-dir=rel " + src + " " + dest,
+		"rsync -a --backup-dir rel " + src + " " + dest,
+		"rsync -a --partial-dir=rel " + src + " " + dest,
+		"rsync -a --partial-dir rel " + src + " " + dest,
+		"rsync -a --temp-dir=rel " + src + " " + dest,
+		"rsync -a --temp-dir rel " + src + " " + dest,
+	} {
+		if targets, ok := shellWriteTargets(cmd); ok {
+			t.Fatalf("%q: targets = %v, want fail closed", cmd, targets)
+		}
+		g := &writeGuard{}
+		g.check("read_file", readArgs(src))
+		g.check("read_file", readArgs(dest))
+		g.check("read_file", readArgs(dest+"~"))
+		g.check("read_file", readArgs(filepath.Join(dir, "rel")))
+		if reason, blocked := g.check("run_command", runArgs(cmd)); !blocked {
+			t.Fatalf("%q: fail-closed rsync option allowed: %q", cmd, reason)
+		}
+	}
+}
+
+func TestWriteGuardTarExtractAfterArchiveOption(t *testing.T) {
+	dir := t.TempDir()
+	arc := filepath.Join(dir, "a.tar")
+	readArgs := func(path string) json.RawMessage {
+		b, _ := json.Marshal(map[string]string{"path": path})
+		return b
+	}
+	runArgs := func(cmd string) json.RawMessage {
+		b, _ := json.Marshal(map[string]string{"command": cmd})
+		return b
+	}
+	licensed := &writeGuard{}
+	licensed.check("read_file", readArgs(arc))
+	if reason, blocked := licensed.check("run_command", runArgs("tar -f "+arc+" -x")); !blocked {
+		t.Fatalf("tar extract after -f allowed: %q", reason)
+	}
+	if reason, blocked := licensed.check("run_command", runArgs("tar --extrac -f "+arc)); !blocked {
+		t.Fatalf("abbreviated tar extract allowed: %q", reason)
+	}
+	if reason, blocked := licensed.check("run_command", runArgs("tar -f "+arc+" -t")); blocked {
+		t.Fatalf("tar list after -f blocked: %q", reason)
+	}
+}
+
+func TestWriteGuardLongOptionAbbreviationsFailClosed(t *testing.T) {
+	dir := t.TempDir()
+	read := filepath.Join(dir, "read.txt")
+	unread := filepath.Join(dir, "unread.txt")
+	arc := filepath.Join(dir, "arc.tar")
+	readArgs := func(path string) json.RawMessage {
+		b, _ := json.Marshal(map[string]string{"path": path})
+		return b
+	}
+	runArgs := func(cmd string) json.RawMessage {
+		b, _ := json.Marshal(map[string]string{"command": cmd})
+		return b
+	}
+	for _, cmd := range []string{
+		"patch --outp=" + unread + " " + read,
+		"sed --in-plac s/a/b/ " + read,
+		"cp --target-d=" + unread + " " + read,
+		"mv --target-d=" + unread + " " + read,
+		"install --target-d=" + unread + " " + read,
+		"wget --directory-pref=" + dir + " -O " + read + " https://example.test/x",
+		"sort --out=" + unread + " " + read,
+		"tar --extrac -f " + arc,
+	} {
+		g := &writeGuard{}
+		g.check("read_file", readArgs(read))
+		g.check("read_file", readArgs(arc))
+		if reason, blocked := g.check("run_command", runArgs(cmd)); !blocked {
+			t.Fatalf("%q: abbreviated long option allowed: %q", cmd, reason)
+		}
+	}
+}
+
+func TestWriteGuardRsyncReadBatchSingleOperand(t *testing.T) {
+	dir := t.TempDir()
+	batch := filepath.Join(dir, "batch")
+	dest := filepath.Join(dir, "dest")
+	readArgs := func(path string) json.RawMessage {
+		b, _ := json.Marshal(map[string]string{"path": path})
+		return b
+	}
+	runArgs := func(cmd string) json.RawMessage {
+		b, _ := json.Marshal(map[string]string{"command": cmd})
+		return b
+	}
+	g := &writeGuard{}
+	g.check("read_file", readArgs(batch))
+	if reason, blocked := g.check("run_command", runArgs("rsync -a --read-batch="+batch+" "+dest)); !blocked {
+		t.Fatalf("single-operand read-batch to unread dest allowed: %q", reason)
+	}
+	if reason, blocked := g.check("run_command", runArgs("rsync -a --read-batch="+batch)); !blocked {
+		t.Fatalf("read-batch without destination allowed: %q", reason)
+	}
+	g.check("read_file", readArgs(dest))
+	if reason, blocked := g.check("run_command", runArgs("rsync -a --read-batch="+batch+" "+dest)); blocked {
+		t.Fatalf("licensed read-batch destination blocked: %q", reason)
+	}
+}
+
+func TestWriteGuardRsyncAbbreviationsFailClosed(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.txt")
+	dest := filepath.Join(dir, "dest.txt")
+	target := filepath.Join(dir, "writer.out")
+	readArgs := func(path string) json.RawMessage {
+		b, _ := json.Marshal(map[string]string{"path": path})
+		return b
+	}
+	runArgs := func(cmd string) json.RawMessage {
+		b, _ := json.Marshal(map[string]string{"command": cmd})
+		return b
+	}
+	for _, cmd := range []string{
+		"rsync -a --remove-source-f " + src + " " + dest,
+		"rsync -a " + src + " " + dest + " --write-b=" + target,
+		"rsync -a " + src + " " + dest + " --only-w=" + target,
+		"rsync -a " + src + " " + dest + " --backup-d=" + target,
+		"rsync -a " + src + " " + dest + " --partial-d=" + target,
+		"rsync -a " + src + " " + dest + " --temp-d=" + target,
+		"rsync -a " + src + " " + dest + " --log-fi=" + target,
+	} {
+		g := &writeGuard{}
+		g.check("read_file", readArgs(src))
+		g.check("read_file", readArgs(dest))
+		g.check("read_file", readArgs(target))
+		if reason, blocked := g.check("run_command", runArgs(cmd)); !blocked {
+			t.Fatalf("%q: abbreviated rsync option allowed: %q", cmd, reason)
+		}
+	}
+}
+
+func TestWriteGuardRsyncTrailingValueOptionsDoNotShiftDestination(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.txt")
+	unread := filepath.Join(dir, "unread-dest.txt")
+	optVal := filepath.Join(dir, "optval.txt")
+	readArgs := func(path string) json.RawMessage {
+		b, _ := json.Marshal(map[string]string{"path": path})
+		return b
+	}
+	runArgs := func(cmd string) json.RawMessage {
+		b, _ := json.Marshal(map[string]string{"command": cmd})
+		return b
+	}
+	for _, cmd := range []string{
+		"rsync -a " + src + " " + unread + " --suffix " + optVal,
+		"rsync -a " + src + " " + unread + " --exclude-from " + optVal,
+		"rsync -a " + src + " " + unread + " --exclude-f " + optVal,
+		"rsync -a " + src + " " + unread + " --max-size " + optVal,
+	} {
+		g := &writeGuard{}
+		g.check("read_file", readArgs(src))
+		g.check("read_file", readArgs(optVal))
+		if reason, blocked := g.check("run_command", runArgs(cmd)); !blocked {
+			t.Fatalf("%q: trailing option shifted unread destination: %q", cmd, reason)
+		}
+	}
+}
+
+func TestWriteGuardCopyLongValueOptionsDoNotShiftDestination(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.txt")
+	dest := filepath.Join(dir, "dest.txt")
+	unread := filepath.Join(dir, "unread.txt")
+	optVal := filepath.Join(dir, "optval.txt")
+	readArgs := func(path string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"path": path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	runArgs := func(cmd string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	options := []struct{ util, opt string }{
+		{"cp", "--suffix"},
+		{"mv", "--suffix"},
+		{"install", "--suffix"},
+		{"install", "--mode"},
+		{"install", "--owner"},
+		{"install", "--group"},
+	}
+	for _, o := range options {
+		for _, cmd := range []string{
+			o.util + " " + o.opt + " " + optVal + " " + src + " " + unread,
+			o.util + " " + src + " " + unread + " " + o.opt + " " + optVal,
+			o.util + " " + src + " " + unread + " " + o.opt + "=" + optVal,
+		} {
+			g := &writeGuard{}
+			g.check("read_file", readArgs(src))
+			g.check("read_file", readArgs(optVal))
+			if reason, blocked := g.check("run_command", runArgs(cmd)); !blocked {
+				t.Fatalf("%q: unread destination allowed: %q", cmd, reason)
+			}
+			licensed := &writeGuard{}
+			licensed.check("read_file", readArgs(src))
+			licensed.check("read_file", readArgs(optVal))
+			licensed.check("read_file", readArgs(dest))
+			okCmd := o.util + " " + src + " " + dest + " " + o.opt + " " + optVal
+			if reason, blocked := licensed.check("run_command", runArgs(okCmd)); blocked {
+				t.Fatalf("%q: read-licensed destination blocked: %q", okCmd, reason)
+			}
+		}
+	}
+}
+
+func TestWriteGuardOptionalLongOptionsDoNotHideTargets(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.txt")
+	unread := filepath.Join(dir, "unread.txt")
+	arc := filepath.Join(dir, "arc.tar")
+	diff := filepath.Join(dir, "change.diff")
+	runArgs := func(cmd string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	readArgs := func(path string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"path": path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for _, cmd := range []string{
+		"tar --backup -x -f " + arc,
+		"tar --atime-preserve -x -f " + arc,
+		"tar -cf " + arc + " --remove-files " + unread,
+		"cp " + src + " --reflink " + unread,
+		"cp " + src + " --preserve " + unread,
+		"cp " + src + " --update " + unread,
+		"mv " + src + " --update " + unread,
+		"mv " + src + " --context " + unread,
+		"install " + src + " --context " + unread,
+		"cp " + src + " --reflink=auto " + unread,
+		"patch --ifdef SYM < " + diff,
+		"patch --quoting-style shell < " + diff,
+		"patch --reject-format context < " + diff,
+		"patch --read-only ignore < " + diff,
+	} {
+		g := &writeGuard{}
+		g.check("read_file", readArgs(src))
+		g.check("read_file", readArgs(arc))
+		g.check("read_file", readArgs(diff))
+		for _, opt := range []string{"SYM", "shell", "context", "ignore"} {
+			g.check("read_file", readArgs(opt))
+		}
+		if reason, blocked := g.check("run_command", runArgs(cmd)); !blocked {
+			t.Fatalf("%q: unread target allowed: %q", cmd, reason)
+		}
+	}
+	g := &writeGuard{}
+	g.check("read_file", readArgs(arc))
+	if reason, blocked := g.check("run_command", runArgs("tar --backup -tf "+arc)); blocked {
+		t.Fatalf("tar listing with optional arg blocked: %q", reason)
+	}
+	g = &writeGuard{}
+	g.check("read_file", readArgs(src))
+	g.check("read_file", readArgs(unread))
+	if reason, blocked := g.check("run_command", runArgs("cp "+src+" --preserve "+unread)); blocked {
+		t.Fatalf("read-licensed cp destination blocked: %q", reason)
+	}
+	g = &writeGuard{}
+	g.check("read_file", readArgs(unread))
+	if reason, blocked := g.check("run_command", runArgs("patch --ifdef SYM "+unread)); !blocked {
+		t.Fatalf("patch with unlicensed companion paths allowed: %q", reason)
+	}
+	g.check("read_file", readArgs(unread+".orig"))
+	g.check("read_file", readArgs(unread+".rej"))
+	g.check("read_file", readArgs(unread+".rej.orig"))
+	if reason, blocked := g.check("run_command", runArgs("patch --ifdef SYM "+unread)); blocked {
+		t.Fatalf("read-licensed explicit patch target blocked: %q", reason)
+	}
+}
+
+func TestWriteGuardShadowedCurlOpensslWgetTargets(t *testing.T) {
+	dir := t.TempDir()
+	read := filepath.Join(dir, "read.txt")
+	unread := filepath.Join(dir, "unread.txt")
+	script := filepath.Join(dir, "config.txt")
+	runArgs := func(cmd string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	readArgs := func(path string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"path": path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for _, cmd := range []string{
+		"curl --config " + script,
+		"curl --config=" + script,
+		"curl -K " + script,
+		"curl -K" + script,
+		"curl -sK " + script,
+		"curl --stderr " + unread + " https://example.test/x",
+		"curl --stderr=" + unread + " https://example.test/x",
+		"openssl req -new -key " + read + " -out " + unread,
+		"openssl req -new -key " + read + " -out=" + unread,
+		"openssl genrsa -keyout " + unread + " 2048",
+		"openssl genrsa -keyout=" + unread + " 2048",
+		"openssl req -new -key " + read + " -writerand " + unread,
+		"openssl req -new -key " + read + " -writerand=" + unread,
+		"openssl s_client -connect example.test:443 -sess_out " + unread,
+		"openssl s_client -connect example.test:443 -sess_out=" + unread,
+		"openssl s_client -connect example.test:443 -keylogfile " + unread,
+		"openssl s_client -connect example.test:443 -keylogfile=" + unread,
+		"openssl s_client -connect example.test:443 -msgfile " + unread,
+		"openssl s_client -connect example.test:443 -msgfile=" + unread,
+		"wget --save-cookies " + unread + " -O " + read + " https://example.test/x",
+		"wget --save-cookies=" + unread + " -O " + read + " https://example.test/x",
+		"wget --hsts-file " + unread + " -O " + read + " https://example.test/x",
+		"wget --hsts-file=" + unread + " -O " + read + " https://example.test/x",
+		"wget --warc-file " + unread + " -O " + read + " https://example.test/x",
+		"wget --warc-file=" + unread + " -O " + read + " https://example.test/x",
+		"wget -e output_document=" + unread + " https://example.test/x",
+		"wget -eoutput_document=" + unread + " https://example.test/x",
+		"wget --execute=output_document=" + unread + " https://example.test/x",
+		"wget --config " + script,
+		"wget --config=" + script,
+	} {
+		g := &writeGuard{}
+		g.check("read_file", readArgs(read))
+		g.check("read_file", readArgs(script))
+		if reason, blocked := g.check("run_command", runArgs(cmd)); !blocked {
+			t.Fatalf("%q: write target allowed: %q", cmd, reason)
+		}
+	}
+	g := &writeGuard{}
+	g.check("read_file", readArgs(read))
+	if reason, blocked := g.check("run_command", runArgs("curl --stderr "+read+" https://example.test/x")); blocked {
+		t.Fatalf("read-licensed curl stderr blocked: %q", reason)
+	}
+	g = &writeGuard{}
+	g.check("read_file", readArgs(read))
+	if reason, blocked := g.check("run_command", runArgs("openssl genrsa -writerand "+read+" -out "+read+" 2048")); blocked {
+		t.Fatalf("read-licensed openssl outputs blocked: %q", reason)
+	}
+	g = &writeGuard{}
+	g.check("read_file", readArgs(read))
+	warc := filepath.Join(dir, "capture.warc.gz")
+	g.check("read_file", readArgs(warc))
+	if reason, blocked := g.check("run_command", runArgs("wget --save-cookies "+read+" --warc-file "+warc+" -O "+read+" https://example.test/x")); blocked {
+		t.Fatalf("read-licensed wget outputs blocked: %q", reason)
+	}
+	checkWriteGuardRound6Findings(t)
+}
+
+func TestWriteGuardCaseInsensitiveArgumentKeys(t *testing.T) {
+	unread := filepath.Join(t.TempDir(), "unread.txt")
+	for _, args := range []string{
+		`{"Command":"tee ` + unread + `"}`,
+		`{"CMD":"tee ` + unread + `"}`,
+		`{"Text":"tee ` + unread + `"}`,
+	} {
+		paths, writes := writePathsForTool("bash", json.RawMessage(args))
+		if !writes || len(paths) == 0 {
+			t.Fatalf("writePathsForTool(bash,%s) = %v,%v; want write target", args, paths, writes)
+		}
+		g := newWriteGuard()
+		if reason, blocked := g.check("bash", json.RawMessage(args)); !blocked {
+			t.Fatalf("guard.check(bash,%s) allowed: %q", args, reason)
+		}
+	}
+	dup := `{"command":"echo ok","Command":"tee ` + unread + `"}`
+	if !ambiguousWriteArgsForTool("bash", json.RawMessage(dup)) {
+		t.Fatalf("ambiguousWriteArgsForTool(bash,%s) = false; duplicate case keys must fail closed", dup)
+	}
+	if reason, blocked := newWriteGuard().check("bash", json.RawMessage(dup)); !blocked {
+		t.Fatalf("guard.check(bash,%s) allowed duplicate case keys: %q", dup, reason)
+	}
+	body, ok := writeContent(json.RawMessage(`{"Content":"payload"}`))
+	if !ok || body != "payload" {
+		t.Fatalf("writeContent(Content) = %q,%v; want payload", body, ok)
+	}
+	if ambiguousWriteArgsForTool("write_file", json.RawMessage(`{"Path":"/tmp/a","Content":"x"}`)) {
+		t.Fatal("single case-variant path/body flagged ambiguous")
+	}
+	g := newWriteGuard()
+	if reason, blocked := g.check("write_file", json.RawMessage(`{"Path":"`+unread+`","Content":"x"}`)); !blocked {
+		t.Fatalf("write_file with case-variant keys allowed: %q", reason)
+	}
+}
+
+func checkWriteGuardRound6Findings(t *testing.T) {
+	dir := t.TempDir()
+	unread := filepath.Join(dir, "unread.txt")
+	read := filepath.Join(dir, "read.txt")
+	runCmd := func(cmd string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	readArgs := func(path string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"path": path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	writeArgs := func(path string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"path": path, "content": "ok"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	blockedCmd := func(t *testing.T, g *writeGuard, cmd string) {
+		t.Helper()
+		if reason, blocked := g.check("run_command", runCmd(cmd)); !blocked {
+			t.Fatalf("%q: write target allowed: %q", cmd, reason)
+		}
+	}
+	allowedCmd := func(t *testing.T, g *writeGuard, cmd string) {
+		t.Helper()
+		if reason, blocked := g.check("run_command", runCmd(cmd)); blocked {
+			t.Fatalf("%q: read-licensed command blocked: %q", cmd, reason)
+		}
+	}
+
+	t.Run("shell control keywords hide commands", func(t *testing.T) {
+		cmds := []string{
+			"if true; then tee " + unread + "; fi",
+			"while true; do tee " + unread + "; break; done",
+			"case x in x) tee " + unread + ";; esac",
+		}
+		for _, cmd := range cmds {
+			if _, ok := shellWriteTargets(cmd); !ok {
+				t.Fatalf("%q: targets not exposed", cmd)
+			}
+			blockedCmd(t, &writeGuard{}, cmd)
+			g := &writeGuard{}
+			g.check("read_file", readArgs(unread))
+			allowedCmd(t, g, cmd)
+		}
+	})
+
+	t.Run("failed read does not license write", func(t *testing.T) {
+		g := &writeGuard{}
+		g.inspectID("n:1", "read_file", readArgs(unread)).commit()
+		if reason, blocked := g.check("write_file", writeArgs(unread)); !blocked {
+			t.Fatalf("pending read licensed write before success: %q", reason)
+		}
+		g.resolveRead("n:1", []byte(`{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"no such file"}],"isError":true}}`))
+		if reason, blocked := g.check("write_file", writeArgs(unread)); !blocked {
+			t.Fatalf("isError read licensed write: %q", reason)
+		}
+		g = &writeGuard{}
+		g.inspectID("n:2", "read_file", readArgs(unread)).commit()
+		g.resolveRead("n:2", []byte(`{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"ENOENT"}}`))
+		if reason, blocked := g.check("write_file", writeArgs(unread)); !blocked {
+			t.Fatalf("error read licensed write: %q", reason)
+		}
+		g = &writeGuard{}
+		g.inspectID("s:ok", "read_file", readArgs(unread)).commit()
+		g.resolveRead("s:ok", []byte(`{"jsonrpc":"2.0","id":"ok","result":{"content":[]}}`))
+		if reason, blocked := g.check("write_file", writeArgs(unread)); blocked {
+			t.Fatalf("successful read did not license write: %q", reason)
+		}
+		g = &writeGuard{}
+		g.inspectID("dup", "read_file", readArgs(unread)).commit()
+		g.inspectID("dup", "read_file", readArgs(read)).commit()
+		g.resolveRead("dup", []byte(`{"jsonrpc":"2.0","id":"dup","result":{"content":[]}}`))
+		if reason, blocked := g.check("write_file", writeArgs(unread)); !blocked {
+			t.Fatalf("duplicate-id read licensed write: %q", reason)
+		}
+		g = &writeGuard{}
+		g.check("read_file", readArgs(read))
+		g.inspectID("dup2", "read_file", readArgs(unread)).commit()
+		g.inspectID("dup2", "read_file", readArgs(read)).commit()
+		g.resolveRead("dup2", []byte(`{"jsonrpc":"2.0","id":"dup2","result":{"content":[]}}`))
+		if reason, blocked := g.check("write_file", writeArgs(unread)); !blocked {
+			t.Fatalf("duplicate-id already-licensed read licensed write: %q", reason)
+		}
+		g = &writeGuard{}
+		g.check("read_file", readArgs(read))
+		g.inspectID("dup3", "read_file", readArgs(read)).commit()
+		g.inspectID("dup3", "read_file", readArgs(unread)).commit()
+		g.resolveRead("dup3", []byte(`{"jsonrpc":"2.0","id":"dup3","result":{"content":[]}}`))
+		if reason, blocked := g.check("write_file", writeArgs(unread)); !blocked {
+			t.Fatalf("duplicate-id already-licensed first read licensed write: %q", reason)
+		}
+		g = &writeGuard{}
+		g.inspectID("srv", "read_file", readArgs(unread)).commit()
+		g.resolveRead("srv", []byte(`{"jsonrpc":"2.0","id":"srv","method":"sampling/createMessage","params":{}}`))
+		g.resolveRead("srv", []byte(`{"jsonrpc":"2.0","id":"srv","result":{"content":[]}}`))
+		if reason, blocked := g.check("write_file", writeArgs(unread)); blocked {
+			t.Fatalf("server-request id collision discarded read license: %q", reason)
+		}
+		g = &writeGuard{}
+		g.inspectID("n:3", "read_file", readArgs(unread)).commit()
+		g.resolveRead("n:3", []byte(`{"jsonrpc":"2.0","id":3,"result":{"content":[]}}`))
+		g.inspectID("n:4", "read_file", readArgs(unread)).commit()
+		g.resolveRead("n:4", nil)
+		if reason, blocked := g.check("write_file", writeArgs(unread)); blocked {
+			t.Fatalf("failed reread revoked earlier license: %q", reason)
+		}
+		g = &writeGuard{}
+		g.inspectID("", "read_file", readArgs(unread)).commit()
+		if reason, blocked := g.check("write_file", writeArgs(unread)); !blocked {
+			t.Fatalf("notification read licensed write: %q", reason)
+		}
+	})
+
+	t.Run("env split-string and sudo flags", func(t *testing.T) {
+		for _, cmd := range []string{
+			"env -S tee " + unread,
+			"env -Stee " + unread,
+			"env --split-string=tee " + unread,
+			"env --split-string tee " + unread,
+			"env --split-str=tee " + unread,
+			"env --s=tee " + unread,
+			"env --split-str " + read + " tee " + unread,
+			"sudo -A tee " + unread,
+			"sudo -P tee " + unread,
+			"sudo -AP tee " + unread,
+			"sudo -Au root tee " + unread,
+			"sudo -Auroot tee " + unread,
+			"env -iu PATH tee " + unread,
+			"env -iuPATH tee " + unread,
+		} {
+			blockedCmd(t, &writeGuard{}, cmd)
+		}
+		g := &writeGuard{}
+		g.check("read_file", readArgs(read))
+		allowedCmd(t, g, "sudo -u root tee "+read)
+	})
+
+	t.Run("zip -c is a write", func(t *testing.T) {
+		archive := filepath.Join(dir, "out.zip")
+		src := filepath.Join(dir, "src.txt")
+		cmd := "zip -c " + archive + " " + src
+		targets, ok := shellWriteTargets(cmd)
+		if !ok || len(targets) == 0 || targets[0] != archive {
+			t.Fatalf("zip -c targets = %v,%v; want archive first", targets, ok)
+		}
+		blockedCmd(t, &writeGuard{}, cmd)
+		g := &writeGuard{}
+		g.check("read_file", readArgs(archive))
+		g.check("read_file", readArgs(src))
+		allowedCmd(t, g, cmd)
+		allowedCmd(t, &writeGuard{}, "zip -l "+unread)
+	})
+
+	t.Run("openssl outfile options", func(t *testing.T) {
+		for _, cmd := range []string{
+			"openssl ocsp -issuer " + read + " -cert " + read + " -reqout " + unread,
+			"openssl ocsp -issuer " + read + " -cert " + read + " -reqout=" + unread,
+			"openssl ocsp -issuer " + read + " -cert " + read + " -respout " + unread,
+			"openssl cms -certsout " + unread,
+			"openssl cms -certsout=" + unread,
+			"openssl genpkey -outpubkey " + unread,
+			"openssl genpkey -outpubkey=" + unread,
+			"openssl pkeyutl -secret " + unread,
+			"openssl pkeyutl -secret=" + unread,
+			"openssl ca -outdir " + dir,
+			"openssl ca -outdir=" + dir,
+		} {
+			blockedCmd(t, &writeGuard{}, cmd)
+		}
+		g := &writeGuard{}
+		g.check("read_file", readArgs(unread))
+		allowedCmd(t, g, "openssl ocsp -issuer "+read+" -cert "+read+" -reqout "+unread)
+	})
+
+	t.Run("tar dashless clusters", func(t *testing.T) {
+		archive := filepath.Join(dir, "out.tar")
+		src := filepath.Join(dir, "src.txt")
+		blockedCmd(t, &writeGuard{}, "tar cfv "+archive+" "+src)
+		g := &writeGuard{}
+		g.check("read_file", readArgs(archive))
+		allowedCmd(t, g, "tar cfv "+archive+" "+src)
+		blockedCmd(t, &writeGuard{}, "tar xf "+archive)
+	})
+
+	t.Run("sqlite memory dot writes", func(t *testing.T) {
+		for _, dot := range []string{".backup", ".open", ".clone", ".restore", ".save", ".shell", ".system", ".output", ".once", ".import", ".log", ".load", ".read"} {
+			blockedCmd(t, &writeGuard{}, `sqlite3 :memory: "`+dot+` `+unread+`"`)
+		}
+		blockedCmd(t, &writeGuard{}, `sqlite3 `+unread+` "select 1;"`)
+		allowedCmd(t, &writeGuard{}, `sqlite3 :memory: ".tables"`)
+	})
+
+	t.Run("zip list with extra operand writes archive", func(t *testing.T) {
+		archive := filepath.Join(dir, "list.zip")
+		src := filepath.Join(dir, "list-src.txt")
+		cmd := "zip -l " + archive + " " + src
+		blockedCmd(t, &writeGuard{}, cmd)
+		targets, ok := shellWriteTargets(cmd)
+		if !ok || len(targets) == 0 || targets[0] != archive {
+			t.Fatalf("zip -l targets = %v,%v; want archive first", targets, ok)
+		}
+		g := &writeGuard{}
+		g.check("read_file", readArgs(archive))
+		blockedCmd(t, g, cmd)
+		g.check("read_file", readArgs(src))
+		allowedCmd(t, g, cmd)
+	})
+
+	t.Run("patch reject files", func(t *testing.T) {
+		target := filepath.Join(dir, "target.txt")
+		if err := os.WriteFile(target, []byte("old\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := "patch " + target + " < " + read
+		g := &writeGuard{}
+		g.inspectID("patch-read", "read_file", readArgs(target)).commit()
+		g.resolveRead("patch-read", []byte(`{"jsonrpc":"2.0","id":"patch-read","result":{"content":[]}}`))
+		blockedCmd(t, g, cmd)
+		for _, suffix := range []string{".orig", ".rej", ".rej.orig"} {
+			aux := target + suffix
+			blockedCmd(t, g, cmd)
+			id := "patch-aux" + suffix
+			g.inspectID(id, "read_file", readArgs(aux)).commit()
+			g.resolveRead(id, []byte(`{"jsonrpc":"2.0","id":"`+id+`","result":{"content":[]}}`))
+		}
+		allowedCmd(t, g, cmd)
+		dry := &writeGuard{}
+		dry.check("read_file", readArgs(unread))
+		allowedCmd(t, dry, "patch --dry-run "+unread)
+		allowedCmd(t, dry, "patch "+unread+" --dry-run")
+	})
+
+	t.Run("leading redirection does not hide writer", func(t *testing.T) {
+		blockedCmd(t, &writeGuard{}, "< "+read+" tee "+unread)
+		blockedCmd(t, &writeGuard{}, "2>/dev/null tee "+unread)
+		blockedCmd(t, &writeGuard{}, "tee > "+read+" "+unread)
+		allowedCmd(t, &writeGuard{}, "< "+read+" cat")
+	})
+}
+
+func TestWriteGuardRound7Findings(t *testing.T) {
+	runArgs := func(cmd string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	readArgs := func(path string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"path": path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	blockedCmd := func(t *testing.T, cmd string) {
+		t.Helper()
+		if reason, blocked := newWriteGuard().check("run_command", runArgs(cmd)); !blocked {
+			t.Fatalf("%q: write allowed: %q", cmd, reason)
+		}
+	}
+	allowedCmd := func(t *testing.T, g *writeGuard, cmd string) {
+		t.Helper()
+		if reason, blocked := g.check("run_command", runArgs(cmd)); blocked {
+			t.Fatalf("%q: refused: %q", cmd, reason)
+		}
+	}
+
+	t.Run("duplicate id across methods cannot resolve pending read", func(t *testing.T) {
+		_ = audCEnv(t)
+		unread := filepath.Join(t.TempDir(), "unread.txt")
+		readFrame := audCFrame(t, 1, "read_file", `{"path":`+strconv.Quote(unread)+`}`)
+		d := newDecisionBridge()
+		if out, blocked := d.enforcingGate(readFrame); blocked {
+			t.Fatalf("read refused: %s", out)
+		}
+		if out, blocked := d.enforcingGate([]byte(`{"jsonrpc":"2.0","id":1,"method":"ping"}`)); blocked {
+			t.Fatalf("ping refused: %s", out)
+		}
+		resp := []byte(`{"jsonrpc":"2.0","id":1,"result":{}}`)
+		d.guard.resolveRead(responseIDKey(resp), resp)
+		out, blocked := d.enforcingGate(audCFrame(t, 2, "write_file",
+			`{"path":`+strconv.Quote(unread)+`,"content":"ok"}`))
+		if !blocked || !strings.Contains(string(out), "never touched") {
+			t.Fatalf("duplicate id licensed write: blocked=%v wire=%s", blocked, out)
+		}
+	})
+
+	t.Run("earlier in-flight id keeps later read unlicensed", func(t *testing.T) {
+		_ = audCEnv(t)
+		unread := filepath.Join(t.TempDir(), "unread.txt")
+		d := newDecisionBridge()
+		if out, blocked := d.enforcingGate([]byte(`{"jsonrpc":"2.0","id":7,"method":"ping"}`)); blocked {
+			t.Fatalf("ping refused: %s", out)
+		}
+		if out, blocked := d.enforcingGate(audCFrame(t, 7, "read_file",
+			`{"path":`+strconv.Quote(unread)+`}`)); blocked {
+			t.Fatalf("read refused: %s", out)
+		}
+		resp := []byte(`{"jsonrpc":"2.0","id":7,"result":{}}`)
+		d.guard.resolveRead(responseIDKey(resp), resp)
+		out, blocked := d.enforcingGate(audCFrame(t, 8, "write_file",
+			`{"path":`+strconv.Quote(unread)+`,"content":"ok"}`))
+		if !blocked || !strings.Contains(string(out), "never touched") {
+			t.Fatalf("in-flight collision licensed write: blocked=%v wire=%s", blocked, out)
+		}
+	})
+
+	t.Run("sqlite multiline dots and tab-separated keywords fail closed", func(t *testing.T) {
+		for _, cmd := range []string{
+			"sqlite3 :memory: \"select 1;\n.output /tmp/pwn\"",
+			"sqlite3 :memory: \"select 1;\n.once /tmp/pwn\"",
+			"sqlite3 :memory: \"select 1;\n.shell touch /tmp/pwn\"",
+			"sqlite3 :memory: \"ATTACH\t'/tmp/pwn' AS x\"",
+			"sqlite3 :memory: \"CREATE\tTABLE x(a)\"",
+		} {
+			blockedCmd(t, cmd)
+		}
+	})
+
+	t.Run("tar mode-like operand does not disable archive check", func(t *testing.T) {
+		unread := filepath.Join(t.TempDir(), "unread.tar")
+		cmd := "tar cfv " + unread + " tmp"
+		targets, ok := shellWriteTargets(cmd)
+		if !ok || len(targets) != 1 || targets[0] != unread {
+			t.Fatalf("%q targets = %v,%v; want [%s]", cmd, targets, ok, unread)
+		}
+		blockedCmd(t, cmd)
+	})
+
+	t.Run("sqlite file functions fail closed", func(t *testing.T) {
+		for _, cmd := range []string{
+			"sqlite3 :memory: \"select writefile('/tmp/pwn','x')\"",
+			"sqlite3 :memory: \"select edit('/tmp/pwn')\"",
+			"sqlite3 :memory: \"select load_extension('/tmp/lib.so')\"",
+		} {
+			blockedCmd(t, cmd)
+		}
+		allowedCmd(t, newWriteGuard(), "sqlite3 :memory: \".tables\"")
+	})
+
+	t.Run("compressor derived outputs need licence", func(t *testing.T) {
+		dir := t.TempDir()
+		src := filepath.Join(dir, "f.txt")
+		gz := src + ".gz"
+		g := newWriteGuard()
+		g.check("read_file", readArgs(src))
+		blockedCmdWith := func(cmd string) {
+			t.Helper()
+			if reason, blocked := g.check("run_command", runArgs(cmd)); !blocked {
+				t.Fatalf("%q with unread derived output allowed: %q", cmd, reason)
+			}
+		}
+		blockedCmdWith("gzip -f " + src)
+		g.check("read_file", readArgs(gz))
+		allowedCmd(t, g, "gzip -f "+src)
+		allowedCmd(t, g, "gzip -df "+gz)
+		g2 := newWriteGuard()
+		g2.check("read_file", readArgs(gz))
+		if reason, blocked := g2.check("run_command", runArgs("gzip -df "+gz)); !blocked {
+			t.Fatalf("gunzip with unread derived output allowed: %q", reason)
+		}
+		blockedCmd(t, "gzip -S .z "+src)
+		blockedCmd(t, "gunzip "+src)
+	})
+
+	t.Run("zip move stdin list fails closed", func(t *testing.T) {
+		for _, cmd := range []string{
+			"zip -q -m move.zip -@",
+			"zip -qm move.zip -@",
+			"zip --move move.zip -@",
+		} {
+			blockedCmd(t, cmd)
+		}
+	})
+
+	t.Run("wrapper positional operands and edit modes", func(t *testing.T) {
+		for _, cmd := range []string{
+			"chrt 1 tee /tmp/unread",
+			"taskset 0x1 tee /tmp/unread",
+			"sudo -e /tmp/unread",
+			"sudo --edit /tmp/unread",
+			"sudo -Ae /tmp/unread",
+			"sudoedit /tmp/unread",
+		} {
+			blockedCmd(t, cmd)
+		}
+	})
+
+	t.Run("client responses do not fill in-flight table", func(t *testing.T) {
+		d := newDecisionBridge()
+		for i := 0; i < 1100; i++ {
+			frame := []byte(`{"jsonrpc":"2.0","id":` + strconv.Itoa(i) + `,"result":{}}`)
+			if out, blocked := d.enforcingGate(frame); blocked {
+				t.Fatalf("response %d blocked: %s", i, out)
+			}
+		}
+		if len(d.guard.inflight) != 0 {
+			t.Fatalf("response frames filled in-flight table: %d entries", len(d.guard.inflight))
+		}
+	})
+
+	t.Run("round 8 wrapper and list options", func(t *testing.T) {
+		unread := filepath.Join(t.TempDir(), "unread.txt")
+		for _, cmd := range []string{
+			"taskset -c 0 tee " + unread,
+			"taskset --cpu-list 0 tee " + unread,
+			"taskset --cpu-list=0 tee " + unread,
+			"taskset -a 0x1 tee " + unread,
+			"chrt -i 0 tee " + unread,
+			"chrt -o 0 tee " + unread,
+			"chrt --fifo 0 tee " + unread,
+		} {
+			blockedCmd(t, cmd)
+		}
+		g := newWriteGuard()
+		g.check("read_file", readArgs(unread))
+		allowedCmd(t, g, "taskset -c 0 tee "+unread)
+		allowedCmd(t, g, "chrt -i 0 tee "+unread)
+	})
+
+	t.Run("round 8 shell arrays stay argv", func(t *testing.T) {
+		unread := filepath.Join(t.TempDir(), "unread.txt")
+		arrayArgs := func(items ...any) json.RawMessage {
+			b, err := json.Marshal(map[string]any{"argv": items})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return b
+		}
+		if reason, blocked := newWriteGuard().check("run_command", arrayArgs("bash", "/tmp/script.sh")); !blocked {
+			t.Fatalf("bash script array allowed: %q", reason)
+		}
+		if reason, blocked := newWriteGuard().check("run_command", arrayArgs("sh", "-c", "tee "+unread)); !blocked {
+			t.Fatalf("sh -c array allowed: %q", reason)
+		}
+		first := "/tmp/read;licensed"
+		cmd := "tee " + first
+		if reason, blocked := newWriteGuard().check("run_command", arrayArgs("tee", first+";"+unread)); !blocked {
+			t.Fatalf("array operand split into literal write allowed: %q", reason)
+		}
+		g := newWriteGuard()
+		g.check("read_file", readArgs(strings.TrimPrefix(cmd, "tee ")))
+		if reason, blocked := g.check("run_command", runArgs("tee "+first+";"+unread)); !blocked {
+			t.Fatalf("shell-form semicolon command not split: %q", reason)
+		}
+	})
+
+	t.Run("round 8 sqlite init cmd and comments", func(t *testing.T) {
+		for _, cmd := range []string{
+			"sqlite3 -init /tmp/evil.sql :memory:",
+			"sqlite3 -init=/tmp/evil.sql :memory:",
+			"sqlite3 -cmd '.shell touch /tmp/x' :memory:",
+			`sqlite3 :memory: "SELECT '--'; ATTACH '/tmp/x' AS x"`,
+			`sqlite3 :memory: "SELECT '/*'; CREATE TABLE x(y)"`,
+		} {
+			blockedCmd(t, cmd)
+		}
+	})
+
+	t.Run("round 8 install directory and recursive modes", func(t *testing.T) {
+		dir := t.TempDir()
+		read := filepath.Join(dir, "read.txt")
+		dirA := filepath.Join(dir, "inst-a")
+		dirB := filepath.Join(dir, "inst-b")
+		cmd := "install -d " + dirA + " " + dirB
+		targets, ok := shellWriteTargets(cmd)
+		if !ok || !strings.Contains(strings.Join(targets, "|"), dirA) || !strings.Contains(strings.Join(targets, "|"), dirB) {
+			t.Fatalf("install -d targets = %v,%v", targets, ok)
+		}
+		g := &writeGuard{}
+		g.check("read_file", readArgs(dirA))
+		if reason, blocked := g.check("run_command", runArgs(cmd)); !blocked {
+			t.Fatalf("install -d with one unread dir allowed: %q", reason)
+		}
+		g.check("read_file", readArgs(dirB))
+		allowedCmd(t, g, cmd)
+		for _, c := range []string{
+			"chmod -R 777 " + read,
+			"chmod --recursive 777 " + read,
+			"chown -R root " + read,
+			"chgrp --recursive staff " + read,
+			"chflags -R hidden " + read,
+		} {
+			g2 := &writeGuard{}
+			g2.check("read_file", readArgs(read))
+			if reason, blocked := g2.check("run_command", runArgs(c)); !blocked {
+				t.Fatalf("%q recursive mode allowed: %q", c, reason)
+			}
+		}
+	})
+
+	t.Run("round 8 git read-only allowlist", func(t *testing.T) {
+		for _, cmd := range []string{
+			"git -c alias.pwn='!touch /tmp/x' pwn",
+			"git -c core.fsmonitor=evil status",
+			"git -c core.bare=false reset --hard",
+			"git pwn",
+			"git branch new-branch",
+		} {
+			blockedCmd(t, cmd)
+		}
+		allowedCmd(t, &writeGuard{}, "git status --short")
+		allowedCmd(t, &writeGuard{}, "git -C . status --short")
+		allowedCmd(t, &writeGuard{}, "git rev-parse HEAD")
+	})
+
+	t.Run("round 8 sort and unknown commands fail closed", func(t *testing.T) {
+		dir := t.TempDir()
+		outPath := filepath.Join(dir, "sorted.txt")
+		g := &writeGuard{}
+		g.check("read_file", readArgs(outPath))
+		for _, c := range []string{
+			"sort -o " + outPath + " --compress-program='sh -c \"touch /tmp/x\"' " + outPath,
+			"sort -o " + outPath + " --temporary-directory " + filepath.Join(dir, "sort-tmp") + " " + outPath,
+		} {
+			if reason, blocked := g.check("run_command", runArgs(c)); !blocked {
+				t.Fatalf("%q sort option allowed: %q", c, reason)
+			}
+		}
+		blockedCmd(t, "make -f /tmp/evil.mk")
+		blockedCmd(t, "osascript -e 'do shell script \"touch /tmp/x\"'")
+		allowedCmd(t, &writeGuard{}, "echo hello")
+	})
+
+	t.Run("round 8 cancellation clears in-flight", func(t *testing.T) {
+		d := newDecisionBridge()
+		if !d.guard.noteForward("n:7") {
+			t.Fatal("noteForward n:7 failed")
+		}
+		if out, blocked := d.enforcingGateLocked("", []byte(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}`)); blocked || out != nil {
+			t.Fatalf("cancel notification blocked=%v out=%s", blocked, out)
+		}
+		if len(d.guard.inflight) != 0 {
+			t.Fatalf("cancel left inflight=%d", len(d.guard.inflight))
+		}
+	})
+}
+
+func testRound9WriteGuardEdges(t *testing.T) {
+	dir := t.TempDir()
+	read := filepath.Join(dir, "read.txt")
+	unread := filepath.Join(dir, "unread.txt")
+	runArgs := func(cmd string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	readArgs := func(path string) json.RawMessage {
+		b, err := json.Marshal(map[string]string{"path": path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	blockedCmd := func(t *testing.T, g *writeGuard, cmd string) {
+		t.Helper()
+		if reason, blocked := g.check("run_command", runArgs(cmd)); !blocked {
+			t.Fatalf("%q: write target allowed: %q", cmd, reason)
+		}
+	}
+	allowedCmd := func(t *testing.T, g *writeGuard, cmd string) {
+		t.Helper()
+		if reason, blocked := g.check("run_command", runArgs(cmd)); blocked {
+			t.Fatalf("%q: read-licensed command blocked: %q", cmd, reason)
+		}
+	}
+
+	t.Run("uniq output operand", func(t *testing.T) {
+		g := &writeGuard{}
+		g.check("read_file", readArgs(read))
+		if reason, blocked := g.check("run_command", runArgs("uniq "+read+" "+unread)); !blocked {
+			t.Fatalf("uniq writing unread output allowed: %q", reason)
+		}
+		g.check("read_file", readArgs(unread))
+		allowedCmd(t, g, "uniq "+read+" "+unread)
+	})
+
+	t.Run("cd fails closed", func(t *testing.T) {
+		blockedCmd(t, &writeGuard{}, "cd "+dir+" && touch rel.txt")
+	})
+
+	t.Run("sqlite stdin fails closed", func(t *testing.T) {
+		blockedCmd(t, &writeGuard{}, `echo "ATTACH '/tmp/x' AS x" | sqlite3 :memory:`)
+		blockedCmd(t, &writeGuard{}, "sqlite3 "+read+" < /tmp/script.sql")
+		allowedCmd(t, &writeGuard{}, `sqlite3 :memory: ".tables"`)
+	})
+
+	t.Run("curl write-out", func(t *testing.T) {
+		for _, cmd := range []string{
+			`curl -w '%output{/tmp/pwn}' https://example.test`,
+			`curl --write-out=%output{/tmp/pwn} https://example.test`,
+			`curl -sw '%output{/tmp/pwn}' https://example.test`,
+			`curl -w @/tmp/format https://example.test`,
+		} {
+			blockedCmd(t, &writeGuard{}, cmd)
+		}
+	})
+
+	t.Run("git -C output fails closed", func(t *testing.T) {
+		blockedCmd(t, &writeGuard{}, "git -C . show --output=rel.patch HEAD")
+		allowedCmd(t, &writeGuard{}, "git -C . status --short")
+	})
+
+	t.Run("rsync rsh fails closed", func(t *testing.T) {
+		blockedCmd(t, &writeGuard{}, `rsync -e 'sh -c "touch /tmp/x"' a b`)
+		blockedCmd(t, &writeGuard{}, `rsync --rsh='sh -c "touch /tmp/x"' a b`)
+	})
+
+	t.Run("read licenses only first path", func(t *testing.T) {
+		g := &writeGuard{}
+		args, err := json.Marshal(map[string]string{"path": read, "target": unread})
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.check("read_file", args)
+		if reason, blocked := g.check("run_command", runArgs("touch "+unread)); !blocked {
+			t.Fatalf("extra read arg licensed write: %q", reason)
+		}
+	})
+
+	t.Run("cancel cannot prime reused id", func(t *testing.T) {
+		g := &writeGuard{}
+		g.noteForward("1")
+		c := g.inspectID("1", "read_file", readArgs(read))
+		if c.commit != nil {
+			c.commit()
+		}
+		g.cancel("1")
+		g.noteForward("1")
+		c2 := g.inspectID("1", "read_file", readArgs(unread))
+		if c2.commit != nil {
+			c2.commit()
+		}
+		g.resolveRead("1", []byte(`{"jsonrpc":"2.0","id":1,"result":{}}`))
+		if reason, blocked := g.check("run_command", runArgs("touch "+unread)); !blocked {
+			t.Fatalf("cancel plus reused id licensed unread write: %q", reason)
+		}
+	})
+}
+
+func TestWriteGuardArgvInlineRunnersFailClosed(t *testing.T) {
+	for _, argv := range []string{
+		`{"command":["perl","-e","unlink q(/tmp/victim)"]}`,
+		`{"args":["awk","BEGIN{print 1 > \"/tmp/victim\"}"]}`,
+		`{"command":["ruby","-e","File.write(\"/tmp/victim\",\"x\")"]}`,
+		`{"argv":["sh","/tmp/script.sh"]}`,
+	} {
+		if paths, writes := writePathsForTool("run_command", json.RawMessage(argv)); !writes || len(paths) != 0 {
+			t.Fatalf("writePathsForTool(%s) = (%q,%v), want fail closed", argv, paths, writes)
+		}
+	}
+}
+
+func TestWriteGuardReadOnlyExecHooks(t *testing.T) {
+	for _, cmd := range []string{
+		`rg --pre 'touch /tmp/pwn' foo /etc/hosts`,
+		`ag --pager 'touch /tmp/pwn' foo /etc/hosts`,
+		`less -o /tmp/pwn /etc/hosts`,
+		`more /etc/hosts`,
+	} {
+		if targets, ok := shellWriteTargets(cmd); ok {
+			t.Fatalf("shellWriteTargets(%q) = %q, true; want fail closed", cmd, targets)
+		}
+	}
+}
+
+func TestWriteGuardChmodSymbolicModes(t *testing.T) {
+	for _, tc := range []struct {
+		cmd  string
+		want string
+	}{
+		{"chmod -x /tmp/a", "/tmp/a"},
+		{"chmod -w,+s /tmp/b", "/tmp/b"},
+		{"chmod -- -x /tmp/c", "/tmp/c"},
+		{"chmod 644 /tmp/d", "/tmp/d"},
+	} {
+		targets, ok := shellWriteTargets(tc.cmd)
+		if !ok || len(targets) != 1 || targets[0] != tc.want {
+			t.Fatalf("shellWriteTargets(%q) = (%q,%v), want [%q] true", tc.cmd, targets, ok, tc.want)
+		}
+	}
+	if targets, ok := shellWriteTargets("chmod -R -x /tmp/tree"); ok {
+		t.Fatalf("recursive chmod returned targets %q, want fail closed", targets)
+	}
+}
+
+func TestWriteGuardEditorViewIsRead(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "view.txt")
+	view := json.RawMessage(`{"command":"view","path":"` + target + `"}`)
+	g := &writeGuard{}
+	if reason, blocked := g.check("str_replace_editor", view); blocked {
+		t.Fatalf("editor view blocked: %s", reason)
+	}
+	edit := json.RawMessage(`{"command":"create","path":"` + target + `","file_text":"x"}`)
+	if reason, blocked := g.check("str_replace_editor", edit); blocked {
+		t.Fatalf("edit after view blocked: %s", reason)
+	}
+	smuggle := json.RawMessage(`{"command":"view","path":"` + target + `","new_str":"x"}`)
+	if _, writes := writePathsForTool("str_replace_editor", smuggle); !writes {
+		t.Fatal("view with body must stay a write")
+	}
+}
+
+func TestWriteGuardDuplicatePathKeyRead(t *testing.T) {
+	dir := t.TempDir()
+	read := filepath.Join(dir, "read.txt")
+	unread := filepath.Join(dir, "unread.txt")
+	dup := json.RawMessage(`{"path":"` + read + `","Path":"` + unread + `"}`)
+	g := &writeGuard{}
+	if reason, blocked := g.check("read_file", dup); blocked {
+		t.Fatalf("read call unexpectedly blocked: %s", reason)
+	}
+	w := json.RawMessage(`{"path":"` + unread + `","content":"x"}`)
+	if reason, blocked := g.check("write_file", w); !blocked || !strings.Contains(reason, "never touched") {
+		t.Fatalf("write to unread path after duplicate-key read: blocked=%v reason=%q", blocked, reason)
+	}
+}
+
+func TestSQLiteInlineWriteTokenBoundaries(t *testing.T) {
+	for _, sql := range []string{
+		`ATTACH'/tmp/a.db'AS"x"`,
+		`ATTACH DATABASE '/tmp/a.db' AS x`,
+		`UPDATE"x"."t"SET"a"='pwned'`,
+		`SELECT load_extension('x')`,
+		`.shell rm /tmp/x`,
+	} {
+		if !sqliteInlineWrite(sql) {
+			t.Errorf("sqliteInlineWrite(%q) = false, want true", sql)
+		}
+	}
+	for _, sql := range []string{`SELECT 1`, `.tables`, `SELECT 'ok'`} {
+		if sqliteInlineWrite(sql) {
+			t.Errorf("sqliteInlineWrite(%q) = true, want false", sql)
+		}
+	}
+}
+
+func TestWriteGuardUniqEndOfOptions(t *testing.T) {
+	targets, ok := shellWriteTargets("uniq -- /tmp/in.txt -out.txt")
+	if !ok || len(targets) == 0 || !strings.HasSuffix(targets[0], "-out.txt") {
+		t.Fatalf("shellWriteTargets uniq -- = (%q,%v), want -out.txt target", targets, ok)
+	}
+}
+
+// A dropped read license must be named as a capacity refusal, not as a path
+// the session never touched, or the operator cannot tell why the write failed.
+func TestWriteGuardLicenceCapNamesTheCap(t *testing.T) {
+	dir := t.TempDir()
+	g := newWriteGuard()
+	for i := 0; i < guardMaxPaths; i++ {
+		p := filepath.Join(dir, "f"+strconv.Itoa(i))
+		g.canon[licenseKey(p)] = canonicalPath(p)
+	}
+	target := filepath.Join(dir, "overflow.txt")
+	arg := json.RawMessage(`{"path":"` + target + `"}`)
+	g.check("read_file", arg)
+	reason, blocked := g.check("write_file", arg)
+	if !blocked || !strings.Contains(reason, "path cap") {
+		t.Fatalf("cap overflow not surfaced: blocked=%v reason=%q", blocked, reason)
+	}
+}
+
+func TestWriteGuardPluralCommandsScanEachShellLine(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "out.txt")
+	call := json.RawMessage(`{"commands":["ls","echo hi > ` + out + `","printf x >> ` + filepath.Join(dir, "two.txt") + `"]}`)
+	targets, ok := shellWrites("run_commands", call)
+	if !ok || !containsString(targets, out) || !containsString(targets, filepath.Join(dir, "two.txt")) {
+		t.Fatalf("plural commands targets = %q ok=%v, want both shell redirects", targets, ok)
+	}
+	g := newWriteGuard()
+	reason, blocked := g.check("run_commands", call)
+	if !blocked || !strings.Contains(reason, "never touched") {
+		t.Fatalf("plural commands unread write: blocked=%v reason=%q", blocked, reason)
+	}
+}
+
+func containsString(values []string, want string) bool {
+	for _, v := range values {
+		if v == want {
+			return true
+		}
+	}
+	return false
+}
+
+// A command runner carrying a payload key the guard does not know must fail
+// closed, not relay the command as if it were read-only metadata.
+func TestWriteGuardUnknownCommandPayloadFailsClosed(t *testing.T) {
+	if targets, ok := shellWrites("run_commands", json.RawMessage(`{"payload":"echo hi > /tmp/out"}`)); ok || targets != nil {
+		t.Fatalf("unknown payload key accepted: targets=%v ok=%v", targets, ok)
+	}
+	if targets, ok := shellWrites("run_commands", json.RawMessage(`{"command":"echo hi"}`)); !ok || len(targets) != 0 {
+		t.Fatalf("known command body rejected: targets=%v ok=%v", targets, ok)
+	}
+	dir := t.TempDir()
+	target := filepath.Join(dir, "injected.txt")
+	for _, cmd := range [][]string{
+		{"echo", "ok\nprintf PWNED > " + target},
+		{"echo", "ok", ";", "printf PWNED > " + target},
+		{"echo", "ok\nif true; then rm " + target + "; fi"},
+		{"echo", "ok\rprintf PWNED > " + target},
+	} {
+		raw, err := json.Marshal(map[string]any{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if targets, ok := shellWrites("run_commands", raw); ok || targets != nil {
+			t.Fatalf("array control injection accepted: cmd=%v targets=%v ok=%v", cmd, targets, ok)
 		}
 	}
 }

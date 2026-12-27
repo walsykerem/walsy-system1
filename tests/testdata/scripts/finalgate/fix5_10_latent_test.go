@@ -22,6 +22,9 @@ func TestFix5_10StrictClaimVerdict(t *testing.T) {
 		{"case-top", `{"ANSWERS":{"claim":{"type":"choice","choice":"done","confidence":0.9}}}`, false},
 		{"over-1mib", `{"model":"clef","answers":{"claim":{"type":"choice","choice":"done","confidence":0.9},"pad":"` + strings.Repeat("x", 1<<20) + `"}}`, false},
 		{"confidence-1.5", `{"model":"clef","answers":{"claim":{"type":"choice","choice":"done","confidence":1.5}}}`, false},
+		{"noul-abstain", `{"model":"clef","answers":{"claim":{"type":"noul","noul":true,"confidence":0.9}}}`, false},
+		{"bad-probabilities", `{"model":"clef","answers":{"claim":{"type":"choice","choice":"done","confidence":0.9,"probabilities":{"done":0.9,"missing":0.9}}}}`, false},
+		{"nested-unknown", `{"model":"clef","answers":{"claim":{"type":"choice","choice":"done","confidence":0.9,"extra":1}}}`, false},
 		{"good", `{"model":"clef","answers":{"claim":{"type":"choice","choice":"done","confidence":0.9}}}`, true},
 	}
 	for _, tc := range cases {

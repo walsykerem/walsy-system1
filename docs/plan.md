@@ -32,7 +32,7 @@
 17. System One çağrısı: `POST https://evren-llmapi.ssyz.org.tr/v1/systemone`, `model:"clef"`, header `x-api-key` env'den. `questions` obje (array değil), sadece `choice`/`score`. `score` 0..1 float + `legend` + index-keyed `probabilities`. Timeout 1500ms, **retry yok**, `conf<0.8` → None/fail-safe. `state` her şeyi içerir ama secret/PII/uzun context **asla**; untrusted içerik ayrı alan. `localhost:20128/...` varyantı kullanılmaz.
 18. Araç seçimi + parametre doğrulama: allowlist/scope **önce**, deterministik; JSON Schema ~20 satır (type/required/enum/properties/items); tek aday direkt, çok aday + çözülmedi → System One `choice`. **System One asla izin/scope kararı vermez.** `state`'e tool çıktısı / ham kullanıcı metni girmez. `conf>=0.8 && argmax`, retry 1 (6sn), sonra deny/ask.
 19. Gözlemlenebilirlik (`metric.go`): stderr'a **1 JSON satırı**, allowlist `tool/route/miss_reason/decision/model + ts/dur_ms + key_hash(12 hex) + listen_addr + seq/pid + reason_code/covered/abstained/passthrough + conf_bucket(0.8/0.9/1.0)`. **Ham** `conf`/`tokens`/`cost` **allowlist dışı** — doğrulanamadı, kendi sürecinin iddiası, shadow'da oracle yok; sadece kaba `conf_bucket` loglanır (madde 14/29 offline kalibrasyonu). **Yasak:** args, prompt, context, header, env, ham key, secret, ham conf. `jq -s` raporu; `gate_called` oranı ve kapsam oranı + ret sayısı raporlanır.
-20. Sağlık/fallback (`guard.go`): `classify(status,exc)` transient `408/429/500/502/503/504`+timeout, permanent `400/401/403/404/422` — passthrough reason-code için KALIR. Tek bool `so_degraded`: bir kez timeout/HTTP≠200 → passthrough, tekrar deneme yok. Breaker / state makinesi / `health.json` SİL (dosya I/O YAGNI). Backup aynı :20128 ise failover anlamsız (correlated failure).
+20. Sağlık/fallback (`guard.go`): `classify(status,exc)` transient `408/429/500/502/503/504`+timeout, permanent `400/401/403/404/422` — passthrough reason-code için KALIR. Tek bool `so_degraded`: bir kez timeout/HTTP≠200 → passthrough, tekrar deneme yok. Breaker tablosu RAM'de tutulur (`router_policy.go`; SO, provider, combo ve MCP upstream anahtarları); `health.json` dosyası YOK (dosya I/O YAGNI). Backup aynı :20128 ise failover anlamsız (correlated failure).
 
 **E. Test / uygulama sırası (§6)**
 21. Sıra: shadow mod (3 gün) → **v1 stdio** → MCP relay testi → provider testi → `CGO_ENABLED=0 go build ./... && go test ./...`. 3. günde: benzersizlik ölçümü + unix + Streamable HTTP (SSE YOK).
@@ -105,7 +105,7 @@ Kırılgan varsayım: "Go = MCP server", "modelden önce = client hook", "plugin
 - shadow router (log-only, yönlendirmez) `[N8 V9 F5]`
 - config binary'ye göm (disk dosyası yok) `[N7 V9 F7]`
 - self-shutdown → trafik doğrudan main `[N8 V8 F6]`
-- tamamen stateless (health.json/breaker yok) `[N7 V8 F6]`
+- diskte stateless (health.json yok; RAM breaker tablosu var) `[N7 V8 F6]`
 - sessizlik kontratı `[N9 V8 F4]`
 - bypass header `[N7 V8 F8]`
 
@@ -267,7 +267,7 @@ TRIGGER plane→ mevcut 10 satır TS shim (OpenCode) — client-specific, garant
 - Araç seçimi + parametre doğrulama (dal 8) — allowlist/scope önce, deterministik; JSON Schema ~20 satır; çok aday + çözülmedi → System One `choice`. **System One asla izin/scope kararı vermez.** `state`'e tool çıktısı/ham kullanıcı metni girmez. `conf>=0.8 && argmax`, retry 1 (6sn), sonra deny/ask. Fallback `openrouter .../v1/systemone`, model `typesafe/jev-1.14`. Bilinmeyen capability → yorumlanmadan bayt-for-bayt geçir; sadece security/scope kararları deterministik reddedilir (sessiz yutma YOK anlamı: security kararı sessiz geçmez). Gerekçe: SEP-2577 roots/sampling/logging deprecated (go-sdk README onaylı); 3am on-call: "desteklemiyorum" demek client'ı bozar.
 - Cache politikası: **YOK** — karar cache'i eklenmez (bkz. kontrol listesi madde 13); 3. günde gerçek uniqueness ölçümü yapılmadan eklenmez.
 - Gözlemlenebilirlik (dal 15): stderr'a 1 JSON satırı, allowlist `tool/route/miss_reason/decision/model + ts/dur_ms + key_hash(12 hex) + listen_addr + seq/pid + reason_code/covered/abstained/passthrough`. **Ham** `conf`/`tokens`/`cost` doğrulanamadı (kendi sürecinin iddiası, shadow'da oracle yok) — allowlist dışı; sadece kaba `conf_bucket` loglanır. **Yasak:** args, prompt, context, header, env, ham key. `jq -s` raporu. `miss_reason`, `gate_called` oranı raporlanır.
-- Sağlık/fallback (dal 11): `classify(status,exc)` transient `408/429/500/502/503/504`+timeout, permanent `400/401/403/404/422` — passthrough reason-code için KALIR. Tek bool `so_degraded`: bir kez timeout/HTTP≠200 → passthrough, tekrar deneme yok. Breaker / state makinesi / `health.json` SİL (dosya I/O YAGNI). Backup aynı :20128 ise failover anlamsız (correlated failure).
+- Sağlık/fallback (dal 11): `classify(status,exc)` transient `408/429/500/502/503/504`+timeout, permanent `400/401/403/404/422` — passthrough reason-code için KALIR. Tek bool `so_degraded`: bir kez timeout/HTTP≠200 → passthrough, tekrar deneme yok. Breaker tablosu RAM'de tutulur (`router_policy.go`; SO, provider, combo ve MCP upstream anahtarları); `health.json` dosyası YOK (dosya I/O YAGNI). Backup aynı :20128 ise failover anlamsız (correlated failure).
 
 **Skip (ilk sürümde YOK):**
 - HITL yeni kodu (dal 9) — `walsy-reflex v0.4.0` zaten %80 yapıyor; sadece 4 hard kategori `policy.yaml`'a eklenir. Geri dönülemez işlerde HARD GATE geçerli.
@@ -318,7 +318,7 @@ walsy-system1/
 3. **Taşıma sırası:** **v1 sadece `transport_stdio.go`** + round-trip testi. 3. günde `transport_unix.go` + `transport_http.go` (Streamable HTTP, MCP-Protocol-Version tek yerde); SSE YOK. `argv[0]` çok-kimlik sonraya (YAGNI). HTTP modunda sabit port YOK: `127.0.0.1:0` + OS ephemeral seçimi, `listen_addr` stderr metric satırına yazılır (§1e). Port++ retry / SO_REUSEPORT / ayrı discovery dosyası YOK (madde 12, 3. gün).
 4. **MCP relay testi:** extension'sız client `initialize`+tool call tamamlar; extension'lı client `com.kerem/systemone-route` marker'ını görür (§1b); `id`/`progressToken`/`protocolVersion` korunur.
 5. **Provider testi:** `provider_test.go` — 10 baked / tek satır #11 / restart sonrası pin yok→config sırası / symlink reddi / deterministik rotation (§1e).
-6. **Go test:** `CGO_ENABLED=0 go build ./... && go test ./...` (route/gate/guard/mcp_relay/provider self-check'leri; env set/unset assert). Guard state testi YOK (state makinesi silindi).
+6. **Go test:** `CGO_ENABLED=0 go build ./... && go test ./...` (route/gate/guard/mcp_relay/provider self-check'leri; env set/unset assert). Guard state testi YOK (ayrı guard state makinesi yok; breaker tablosu `router_policy.go` içinde RAM'de test edilir).
 
 Kesilen: 9router/opencode'a özel TS shim + daemon plisti + config.json/.env, self-spawn, ağ kapısı, LD_PRELOAD/eBPF, yeni MCP sunucusu, provider/cache katmanı fork'u, HITL/memory/rate-limit yeni kodu, embedding/vektör DB, tüm `.py`/Rust yolları. Risk: model-öncesi garanti imkansız (spec'te `before_model` yok) — ürün "görünür kapsam ajanı" olarak konumlanmalı; SDK default-off → ilk gün kapsam oranı ~0 olabilir, ret sayısı raporlanmazsa yanıltıcı; env config restart bağımlılığı doğurur.
 

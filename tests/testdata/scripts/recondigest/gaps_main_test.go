@@ -21,7 +21,7 @@ func TestGapScriptMain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("child exit: %v\n%s", err, out)
 	}
-	for _, want := range []string{"lrecon digest: abc123", "lrecon kind: macho"} {
+	for _, want := range []string{"artifact digest: abc123", "artifact kind: macho"} {
 		if !strings.Contains(string(out), want) {
 			t.Fatalf("child output = %q, want %q", out, want)
 		}

@@ -1,5 +1,7 @@
 === RUN   TestEveryDecisionPointSteers
-    registry_sweep_test.go:165: points: 3 local, 55 admitted, 52 refused, 55 low-conf steered, 52 low-confidence non-proceed still refused, 3 with no non-proceed label
---- PASS: TestEveryDecisionPointSteers (0.06s)
+    e2e_bridge_gate_test.go:705: points: 3 local, 55 admitted, 52 refused, 55 low-conf steered, 52 low-confidence non-proceed still refused, 3 with no non-proceed label
+--- PASS: TestEveryDecisionPointSteers (0.11s)
 PASS
-ok  	walsy-system1/internal/app	0.373s
+ok  	walsy-system1/internal/app	0.540s
+
+inputs sha256: 75cf2a547b761df548de71d21be04d30234d1990d0e279c7d993f859016dce77

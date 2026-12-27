@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/item8_prompts_test.go

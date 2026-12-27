@@ -31,9 +31,7 @@ func loopGuardPrimedBridge(t *testing.T, primed string) *decisionBridge {
 	t.Helper()
 	audCEnv(t)
 	d := newDecisionBridge()
-	if out, blocked := d.enforcingGate(audCFrame(t, 1, "read_file", `{"path":"`+primed+`"}`)); blocked {
-		t.Fatalf("priming read blocked: %s", out)
-	}
+	audCRead(t, d, 1, `{"path":"`+primed+`"}`)
 	return d
 }
 

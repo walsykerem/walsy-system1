@@ -453,3 +453,24 @@ func TestGapFinalgateRedactsBase64Forms(t *testing.T) {
 		}
 	}
 }
+
+func TestFix14K12DigestRejectsIndentedMalformedLine(t *testing.T) {
+	dir := t.TempDir()
+	evdir := filepath.Join(dir, "scripts", "finalgate", "evidence")
+	if err := os.MkdirAll(evdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	live := strings.Repeat("b", 64)
+	if err := os.WriteFile(filepath.Join(dir, "walsy-system1.digest.json"), []byte(`{"target":{"file_sha256":"`+live+`"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body := "app test functions: 0\nartifact digest: " + live + "\n artifact digest: stale\nPASS 9/10, skipped: 9\nEXIT=0\n"
+	if err := os.WriteFile(filepath.Join(evdir, "K12.txt"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	claimText := "artifact digest equal to walsy-system1.digest.json:1; cited scripts/finalgate/evidence/K12.txt"
+	t.Chdir(dir)
+	if err := resolve(claim{"K12", claimText}); err == nil || !strings.Contains(err.Error(), "malformed artifact digest") {
+		t.Fatalf("indented malformed digest = %v, want malformed artifact digest", err)
+	}
+}

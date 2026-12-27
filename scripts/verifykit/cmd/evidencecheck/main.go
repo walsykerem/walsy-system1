@@ -18,7 +18,7 @@ import (
 var (
 	currentPin = regexp.MustCompile(`(?m)^CLAIMTEXT ([0-9a-f]{64}) closed ([0-9]+)/([0-9]+)$`)
 	historyPin = regexp.MustCompile(`(?m)^# CLAIMTEXT ([0-9a-f]{64})`)
-	doneLine   = regexp.MustCompile(`(?m)^K([0-9]+)[ \t]+done[ \t]+[0-9]+\.[0-9]+$`)
+	citedLine  = regexp.MustCompile(`(?m)^cited sha256: ([0-9a-f]{64})$`)
 )
 
 func main() {
@@ -36,8 +36,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	fp := verifykit.FingerprintClaims(claims)
+	if err := verifykit.ValidateClaimFacts(".", claims); err != nil {
+		fmt.Fprintf(stderr, "STALE PIN: %v\n", err)
+		return 1
+	}
 	dir := filepath.Join("scripts", "finalgate", "evidence")
-	if err := checkCurrent(filepath.Join(dir, "FINALGATE-CURRENT.txt"), claims, fp); err != nil {
+	if err := checkCurrent(filepath.Join(dir, "FINALGATE-CURRENT.txt"), claims, fp, "."); err != nil {
 		fmt.Fprintf(stderr, "STALE PIN: %v\n", err)
 		return 1
 	}
@@ -45,7 +49,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "STALE PIN: %v\n", err)
 		return 1
 	}
-	if err := checkTranscript(filepath.Join(dir, "K12.txt")); err != nil {
+	if err := checkTranscript(".", filepath.Join(dir, "K12.txt")); err != nil {
 		fmt.Fprintf(stderr, "STALE PIN: %v\n", err)
 		return 1
 	}
@@ -53,7 +57,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func checkCurrent(path string, claims []verifykit.Claim, fp string) error {
+func checkCurrent(path string, claims []verifykit.Claim, fp, root string) error {
 	body, err := os.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("%s unreadable: %w", path, err)
@@ -61,7 +65,20 @@ func checkCurrent(path string, claims []verifykit.Claim, fp string) error {
 	if strings.Contains(string(body), "HISTORICAL RECORD") {
 		return fmt.Errorf("%s is marked historical but must hold the current pin", path)
 	}
-	pin := currentPin.FindStringSubmatch(string(body))
+	var pin []string
+	for _, line := range strings.Split(string(body), "\n") {
+		if !strings.Contains(line, "CLAIMTEXT") {
+			continue
+		}
+		m := currentPin.FindStringSubmatch(line)
+		if m == nil {
+			return fmt.Errorf("%s has a malformed CLAIMTEXT line", path)
+		}
+		if pin != nil {
+			return fmt.Errorf("%s has more than one CLAIMTEXT pin line", path)
+		}
+		pin = m
+	}
 	if pin == nil {
 		return fmt.Errorf("%s has no CLAIMTEXT <hash> closed <n>/<n> line", path)
 	}
@@ -73,17 +90,19 @@ func checkCurrent(path string, claims []verifykit.Claim, fp string) error {
 	if err1 != nil || err2 != nil || closed != len(claims) || total != len(claims) {
 		return fmt.Errorf("%s records %s/%s closed, current claim list has %d claims", path, pin[2], pin[3], len(claims))
 	}
-	seen := map[string]bool{}
-	for _, hit := range doneLine.FindAllStringSubmatch(string(body), -1) {
-		seen["K"+hit[1]] = true
+	if err := verifykit.ValidateFinalgateScores(string(body), claims); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
 	}
-	for _, c := range claims {
-		if !seen[c.ID] {
-			return fmt.Errorf("%s has no done score for %s", path, c.ID)
-		}
+	cited := citedLine.FindStringSubmatch(string(body))
+	if cited == nil {
+		return fmt.Errorf("%s has no cited sha256 line", path)
 	}
-	if n := doneLine.FindAllStringSubmatchIndex(string(body), -1); len(n) != len(claims) {
-		return fmt.Errorf("%s has %d done scores, current claim list has %d", path, len(n), len(claims))
+	want, err := verifykit.CitedDigest(root, claims)
+	if err != nil {
+		return fmt.Errorf("%s: cannot hash cited files: %w", path, err)
+	}
+	if cited[1] != want {
+		return fmt.Errorf("%s records cited sha256 %s, current tree hashes to %s; re-run finalgate and re-pin evidence", path, cited[1], want)
 	}
 	return nil
 }
@@ -96,7 +115,20 @@ func checkHistory(path, current string) error {
 	if !strings.Contains(string(body), "HISTORICAL RECORD") {
 		return fmt.Errorf("%s must stay marked historical", path)
 	}
-	pin := historyPin.FindStringSubmatch(string(body))
+	var pin []string
+	for _, line := range strings.Split(string(body), "\n") {
+		if !strings.HasPrefix(line, "# CLAIMTEXT") {
+			continue
+		}
+		m := historyPin.FindStringSubmatch(line)
+		if m == nil {
+			return fmt.Errorf("%s has a malformed historical CLAIMTEXT pin", path)
+		}
+		if pin != nil {
+			return fmt.Errorf("%s has more than one historical CLAIMTEXT pin", path)
+		}
+		pin = m
+	}
 	if pin == nil {
 		return fmt.Errorf("%s has no historical CLAIMTEXT pin", path)
 	}
@@ -106,13 +138,16 @@ func checkHistory(path, current string) error {
 	return nil
 }
 
-func checkTranscript(path string) error {
+func checkTranscript(root, path string) error {
 	body, err := os.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("%s unreadable: %w", path, err)
 	}
 	if err := verifykit.VerifyVerdict(string(body)); err != nil {
 		return fmt.Errorf("%s verdict is invalid: %w", path, err)
+	}
+	if err := verifykit.ValidateK12Freshness(root, string(body)); err != nil {
+		return err
 	}
 	return nil
 }

@@ -14,6 +14,7 @@ import (
 	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -40,15 +41,64 @@ var (
 // strips Authorization/Cookie on a cross-host hop but forwards x-api-key.
 func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
+// soConfig is one consistent snapshot of the mutable SO globals. Callers take
+// it under soConfigMu.RLock so a rotation cannot race a request or mix an
+// endpoint with another endpoint's key.
+type soConfig struct {
+	endpoint string
+	client   *http.Client
+	key      string
+}
+
+// soBudget bounds every System One call made for one decision frame. The
+// deadline is shared across preflight, route, recheck and ambiguous probes.
+type soBudget struct {
+	deadline time.Time
+}
+
+func newSOBudget() soBudget {
+	deadline := soTimeout
+	if soMode() == soModeEnforcing {
+		// T3: an enforcing request must not echo until the SO answers. The
+		// advisory 150ms cap stays intact for FA9/N15 latency guards.
+		deadline = soEnforcingTimeout
+	}
+	return soBudget{deadline: time.Now().Add(deadline)}
+}
+
+func snapshotSOConfig() soConfig {
+	soConfigMu.RLock()
+	endpoint, client := soEndpoint, soClient
+	soConfigMu.RUnlock()
+	return soConfig{endpoint: endpoint, client: client, key: soAPIKeyFor(endpoint)}
+}
+
+func (c soConfig) oracleIdentity() []byte {
+	h := sha256.New()
+	_, _ = h.Write([]byte(c.endpoint))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(c.key))
+	return h.Sum(nil)
+}
+
+// candidateIdentity derives the same keyed identity as oracleIdentity for the
+// pool member that answered, so a receipt names the real oracle.
+func candidateIdentity(c soCandidate) *sessionIdentity {
+	h := sha256.Sum256([]byte(c.Base + "\x00" + c.Key))
+	return &sessionIdentity{keySet: c.Key != "", pin: h[:], endpoint: c.Base, valid: true}
+}
+
+func soClientSnapshot() *http.Client {
+	soConfigMu.RLock()
+	defer soConfigMu.RUnlock()
+	return soClient
+}
+
 // soOracleIdentity is a RAM-only hash of the SO endpoint + key identity with
 // x00 separation. Key bytes are never stored or printed. A bridge pins this at
 // session start; enforcing mode abstains if the endpoint/key drifts later.
 func soOracleIdentity() []byte {
-	h := sha256.New()
-	_, _ = h.Write([]byte(soEndpoint))
-	_, _ = h.Write([]byte{0})
-	_, _ = h.Write([]byte(soAPIKey()))
-	return h.Sum(nil)
+	return snapshotSOConfig().oracleIdentity()
 }
 
 // soEndpointDefault resolves the gate endpoint. Enforcing accepts only the
@@ -73,8 +123,8 @@ func soEndpointDefault() string {
 	return v
 }
 
-// sameSOEndpoint compares scheme, host, port and path without case noise.
-func sameSOEndpoint(a, b string) bool {
+// sameSOEndpointIgnoringQuery compares scheme, host, port and path without case noise.
+func sameSOEndpointIgnoringQuery(a, b string) bool {
 	ua, ea := url.Parse(a)
 	ub, eb := url.Parse(b)
 	if ea != nil || eb != nil {
@@ -83,6 +133,20 @@ func sameSOEndpoint(a, b string) bool {
 	return strings.EqualFold(ua.Scheme, ub.Scheme) &&
 		strings.EqualFold(ua.Hostname(), ub.Hostname()) &&
 		ua.Port() == ub.Port() && normSOPath(ua.Path) == normSOPath(ub.Path)
+}
+
+// sameSOEndpoint also requires the exact query string, so a credential scoped
+// to one endpoint cannot be sent with an attacker-controlled query.
+func sameSOEndpoint(a, b string) bool {
+	if !sameSOEndpointIgnoringQuery(a, b) {
+		return false
+	}
+	ua, ea := url.Parse(a)
+	ub, eb := url.Parse(b)
+	if ea != nil || eb != nil {
+		return true
+	}
+	return ua.RawQuery == ub.RawQuery
 }
 
 // normSOPath makes a trailing slash (and empty path) root-equivalent, so an
@@ -132,9 +196,13 @@ func soEndpointCandidates() []string {
 }
 
 func soSelectEndpoint() string {
+	return soSelectEndpointFor(snapshotSOConfig().endpoint)
+}
+
+func soSelectEndpointFor(soEndpointCurrent string) string {
 	cands := soEndpointCandidates()
 	if len(cands) == 0 {
-		return soEndpoint
+		return soEndpointCurrent
 	}
 	soEndpointMu.Lock()
 	defer soEndpointMu.Unlock()
@@ -230,6 +298,12 @@ type soDecision struct {
 	ResponseID    string       // "none" - no endpoint request-id exists. Never fabricated.
 	Trace         RankingTrace // separate decision record; never an audit/metric field
 	Reason        string       // typed failure reason (malformed_response / invalid_probabilities)
+	LocalGuard    bool         // empty pool or pinned-endpoint rejection: not SO health
+	CacheHit      bool         // rebuilt from the decision cache, not a live SO answer
+	StrictPass    bool         // exact > threshold admission carried through a cache hit
+	// Identity is the endpoint and keyed identity that actually answered, set
+	// only for a live answer. A combo step must not borrow the pinned identity.
+	Identity *sessionIdentity
 }
 
 type soQuestion struct {
@@ -261,15 +335,15 @@ func questionApplicable(q soQuestion, state string) bool {
 }
 
 // promotionPreconditionsMet is the E1 gate: a named M1 owner and SO-go
-// confidence >= 0.8. promotionOK runs it before the single audit probe so the
-// refusal is fail-closed and the probe carries the precondition questions.
+// confidence >= 0.8. Both enforcing entry points (HTTP transport and the
+// bridge's enforcingGateLocked) require it through promotionOK.
 func promotionPreconditionsMet() bool {
 	cfg := readSOConfig()
 	if strings.TrimSpace(cfg["m1_approval_owner"]) == "" {
 		return false
 	}
-	var conf float64
-	if _, err := fmt.Sscanf(cfg["so_go_confidence"], "%f", &conf); err != nil {
+	conf, err := strconv.ParseFloat(strings.TrimSpace(cfg["so_go_confidence"]), 64)
+	if err != nil || math.IsNaN(conf) || conf < 0 || conf > 1 {
 		return false
 	}
 	return conf >= 0.8
@@ -292,7 +366,12 @@ func promotionOK() bool {
 }
 
 // soAPIKey resolves the key for the configured endpoint.
-func soAPIKey() string { return soAPIKeyFor(soEndpoint) }
+func soAPIKey() string {
+	soConfigMu.RLock()
+	endpoint := soEndpoint
+	soConfigMu.RUnlock()
+	return soAPIKeyFor(endpoint)
+}
 
 // soAPIKeyFor resolves the SO provider key generically: a stored key on the
 // provider whose base matches base, then that provider's env var. The legacy
@@ -322,13 +401,25 @@ func soAPIKeyFor(base string) string {
 			continue
 		}
 		if keys, err := loadKeys(pr.Name); err == nil {
+			usable := make([]string, 0, len(keys))
 			for _, k := range keys {
 				if k != "" {
-					return k
+					usable = append(usable, k)
 				}
 			}
+			if len(usable) == 0 {
+				// fall through to the env slot
+			} else if !routerV2Enabled() || len(usable) == 1 {
+				return usable[0]
+			} else if slot, ok := routerKeyRefs.Select(pr.Name, routerKeySlots(len(usable)), time.Now()); ok {
+				if idx, err := strconv.Atoi(slot); err == nil && idx >= 0 && idx < len(usable) {
+					return usable[idx]
+				}
+			} else {
+				return ""
+			}
 		}
-		if pr.KeyEnv != "" {
+		if pr.KeyEnv != "" && envKeyOwnsEndpoint(pr.KeyEnv, pr.Base) {
 			if k := os.Getenv(pr.KeyEnv); k != "" {
 				return k
 			}
@@ -353,8 +444,7 @@ func envKeyOwnsEndpoint(env, base string) bool {
 		if bakedProviders[i].KeyEnv != env {
 			continue
 		}
-		b, err := url.Parse(bakedProviders[i].Base)
-		if err == nil && strings.EqualFold(u.Hostname(), b.Hostname()) && u.Port() == b.Port() {
+		if sameSOEndpoint(base, bakedProviders[i].Base) {
 			return true
 		}
 	}
@@ -365,6 +455,16 @@ func envKeyOwnsEndpoint(env, base string) bool {
 // systemPrompt/message must be stripped by the caller before this point.
 // Any failure is a degraded passthrough: zero decision, never a 503.
 func askSO(state string) soDecision {
+	return askSOWithBudget(state, newSOBudget())
+}
+
+func askSOWithBudget(state string, budget soBudget) soDecision {
+	return askSOWith(state, budget, func(state string, q soQuestion) soDecision {
+		return askSOQWithBudget(snapshotSOConfig(), state, q, budget)
+	})
+}
+
+func askSOWith(state string, budget soBudget, ask func(string, soQuestion) soDecision) soDecision {
 	// A caller that did not request a label must not trigger a label probe:
 	// preflight stays audit-only (need_label=false).
 	var e struct {
@@ -373,7 +473,7 @@ func askSO(state string) soDecision {
 	if json.Unmarshal([]byte(state), &e) == nil && e.NeedLabel != nil && !*e.NeedLabel {
 		return soDecision{}
 	}
-	return askSOQ(state, soQuestion{Type: "choice", Criteria: map[string]string{
+	return ask(state, soQuestion{Type: "choice", Criteria: map[string]string{
 		"yes":   "admit to the typed decision layer",
 		"no":    "pass through unchanged",
 		"other": "ambiguous; pass through",
@@ -433,6 +533,13 @@ func guardStatus() string {
 // so the caller can steer with them. The cut is applied by the caller (route's
 // so-low-conf branch, toolsDecide's !admitted branch), never by this parser.
 func askSOQ(state string, q soQuestion) soDecision {
+	return askSOQWithBudget(snapshotSOConfig(), state, q, newSOBudget())
+}
+
+func askSOQWithBudget(cfg soConfig, state string, q soQuestion, budget soBudget) soDecision {
+	if budget.deadline.IsZero() {
+		budget = newSOBudget()
+	}
 	// One guard: an open breaker or empty SO budget refuses before key
 	// resolution or any POST, under a typed local-guard reason so route() blocks
 	// it in enforcing and names the real cause (not an SO outage) in audit.
@@ -451,6 +558,16 @@ func askSOQ(state string, q soQuestion) soDecision {
 		routerAudit("gate", "reason", "so-budget", "status", guardStatus())
 		return soDecision{Reason: "so-budget"}
 	}
+	if cap := soTokenCap(); cap > 0 && soTokensUsed() >= cap {
+		// The optional token cap is the same local guard as the retry budget:
+		// refuse before any POST, and only when the operator configured it.
+		routerAudit("gate", "reason", "so-budget", "status", guardStatus(), "bucket", "token-cap")
+		return soDecision{Reason: "so-budget"}
+	}
+	if time.Until(budget.deadline) <= 0 {
+		routerAudit("gate", "reason", "so-budget", "status", guardStatus())
+		return soDecision{Reason: "so-budget"}
+	}
 	if !questionApplicable(q, state) {
 		routerAudit("gate", "reason", "no-applicable-question", "status", "skipped")
 		return soDecision{Reason: "no-applicable-question"}
@@ -462,17 +579,7 @@ func askSOQ(state string, q soQuestion) soDecision {
 		routerAudit("gate", "reason", "so-guard", "status", guardStatus(), "detail", "parallel-post-reject")
 		return soDecision{Reason: "so-guard"}
 	}
-	start := time.Now()
-	d := askSOQOnce(state, q)
-	// T1/N28/FA10: SO attempts count in a bounded counter of their own; the
-	// tool-call retry budget is spent only after admission by the bridge.
-	n := soAttemptRecord()
-	routerAudit("gate", "reason", "so-attempt", "count", fmt.Sprintf("%d", n))
-	// Typed parser rejections are dropped answers, not SO health failures;
-	// transport errors and timeouts still open the breaker.
-	shapeOK := d.Choice != "" || d.Reason == "so-degraded" || d.Reason == "invalid-response" || d.Reason == "invalid_probabilities"
-	routerRecord("systemone", shapeOK && !d.TimedOut, time.Since(start))
-	return d
+	return askSOQOnceWithBudget(cfg, state, q, budget)
 }
 
 // soAttempts counts SO POST attempts in this process, separate from the
@@ -491,6 +598,89 @@ func soAttemptRecord() int {
 		soAttemptN++
 	}
 	return soAttemptN
+}
+
+// soTokenCap is the optional SO token budget. Unset, or an explicit zero,
+// means no cap. A value that is set but cannot be a budget (negative or not a
+// number) fails closed at one token instead of silently removing the cap.
+func soTokenCap() int64 {
+	raw := strings.TrimSpace(routerConfigValue("token_budget"))
+	if raw == "" {
+		return 0
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n < 0 {
+		return 1
+	}
+	if n > 1<<30 {
+		n = 1 << 30
+	}
+	return n
+}
+
+// soTokenCeiling keeps a hostile usage value inside an exact float64 range
+// before converting it to int64.
+const soTokenCeiling = int64(1) << 62
+
+var (
+	soTokenMu sync.Mutex
+	soTokenN  int64
+)
+
+// soTokenRecord adds one response's prompt+completion tokens, saturating so a
+// long session cannot overflow the counter.
+func soTokenRecord(n int64) {
+	if n <= 0 {
+		return
+	}
+	soTokenMu.Lock()
+	defer soTokenMu.Unlock()
+	if soTokenN > math.MaxInt64-n {
+		soTokenN = math.MaxInt64
+	} else {
+		soTokenN += n
+	}
+}
+
+// soTokensUsed is the read-only view of the SO token counter for this process.
+func soTokensUsed() int64 {
+	soTokenMu.Lock()
+	defer soTokenMu.Unlock()
+	return soTokenN
+}
+
+// usageTokens sums prompt_tokens and completion_tokens wherever the usage
+// object nests them. Other counters (credits, total_tokens) are not tokens
+// spent twice.
+func usageTokens(usage map[string]any) int64 {
+	var total int64
+	var walk func(map[string]any)
+	walk = func(m map[string]any) {
+		for key, v := range m {
+			switch x := v.(type) {
+			case float64:
+				if key != "prompt_tokens" && key != "completion_tokens" {
+					continue
+				}
+				if x <= 0 || math.IsNaN(x) || math.IsInf(x, 0) {
+					continue
+				}
+				if x > float64(soTokenCeiling) {
+					x = float64(soTokenCeiling)
+				}
+				n := int64(x)
+				if total > math.MaxInt64-n {
+					total = math.MaxInt64
+				} else {
+					total += n
+				}
+			case map[string]any:
+				walk(x)
+			}
+		}
+	}
+	walk(usage)
+	return total
 }
 
 // soSem is the concurrency cap on live SO calls; a full semaphore fails open.
@@ -516,10 +706,12 @@ func routerBudgetLeft() int {
 // soCandidate is one provider in the decision pool. Every candidate carries
 // its own credential: a key never travels to another provider's base.
 type soCandidate struct {
-	Name  string
-	Base  string
-	Key   string
-	Model string
+	Name     string
+	Base     string
+	Key      string
+	Model    string
+	KeyScope string
+	KeySlot  string
 }
 
 func bakedProviderBase(base string) bool {
@@ -549,23 +741,33 @@ func bakedEquivalentProvider(p provider) bool {
 // endpoint as the backstop. The pool only grows on the default endpoint: an
 // explicit override pins one platform and keeps stubbed tests hermetic.
 func soPool() []soCandidate {
-	if soEndpoint != soEndpointDefaultBase {
+	return soPoolWith(snapshotSOConfig())
+}
+
+func soPoolWith(cfg soConfig) []soCandidate {
+	if !sameSOEndpoint(cfg.endpoint, soEndpointDefaultBase) {
 		// HF1: enforcing never posts to an endpoint that was only legal while the
 		// process ran advisory; the baked oracle and loopback stubs stay allowed.
-		if soMode() == soModeEnforcing && !isLoopbackBase(soEndpoint) {
+		if soMode() == soModeEnforcing && !isLoopbackBase(cfg.endpoint) {
 			routerAudit("gate", "reason", "so-endpoint-unpinned", "status", "denied")
 			return nil
 		}
 		// FA9: an explicit override still honours the latency-aware endpoint list.
-		selected := soSelectEndpoint()
+		selected := soSelectEndpointFor(cfg.endpoint)
 		return []soCandidate{{Name: "systemone", Base: selected, Key: soAPIKeyFor(selected), Model: soProbeModel}}
 	}
 	out := make([]soCandidate, 0, 4)
+	type target struct{ base, model, key string }
+	seen := make(map[target]bool)
+	back := soCandidate{Name: "systemone", Base: cfg.endpoint, Key: cfg.key, Model: soProbeModel}
+	if back.Key != "" && baseRejectReason(back.Base) == "" {
+		out = append(out, back)
+		seen[target{base: back.Base, model: back.Model, key: back.Key}] = true
+	}
 	steps, serr := loadCombo()
 	providers, _, perr := loadRegistryWithOverrides()
 	if serr == nil && perr == nil {
 		enforcing := soMode() == soModeEnforcing
-		seen := make(map[string]bool)
 		for _, s := range steps {
 			var p *provider
 			for i := range providers {
@@ -574,7 +776,11 @@ func soPool() []soCandidate {
 					break
 				}
 			}
-			if p == nil || p.Base == "" || seen[p.Base] || baseRejectReason(p.Base) != "" {
+			if p == nil || p.Base == "" || baseRejectReason(p.Base) != "" {
+				continue
+			}
+			model := comboModel(ComboStep{Name: s.Provider, Model: s.Model})
+			if routerBreakerOpen(providerBreakerKey(p.Name, model)) {
 				continue
 			}
 			// Enforcing pins the oracle: only baked-equivalent bases may carry a
@@ -582,34 +788,54 @@ func soPool() []soCandidate {
 			if enforcing && !bakedEquivalentProvider(*p) {
 				continue
 			}
-			key := ""
-			if keys, _ := loadKeys(p.Name); len(keys) > 0 {
-				key = keys[0]
+			// Every key is its own failover candidate: a revoked first key must
+			// not hide a valid later one, and dedupe must not merge two
+			// identities that differ only by key.
+			var keys []string
+			var keySlots []string
+			scope, scopeOK := NormalizeRouterScope(p.Name)
+			if ks, _ := loadKeys(p.Name); len(ks) > 0 {
+				for i, k := range ks {
+					if k == "" {
+						continue
+					}
+					slot := strconv.Itoa(i)
+					if scopeOK && !routerKeyRefs.Usable(scope, slot, time.Now()) {
+						continue
+					}
+					keys = append(keys, k)
+					keySlots = append(keySlots, slot)
+				}
 			}
-			if key == "" {
-				key = os.Getenv(p.KeyEnv)
+			if len(keys) == 0 && p.KeyEnv != "" && envKeyOwnsEndpoint(p.KeyEnv, p.Base) {
+				if k := os.Getenv(p.KeyEnv); k != "" {
+					keys = append(keys, k)
+					keySlots = append(keySlots, "")
+				}
 			}
 			// J1: a loopback judge needs no key; a remote one without a key
 			// must never enter the pool.
-			if key == "" && !isLoopbackBase(p.Base) {
-				continue
+			if len(keys) == 0 && isLoopbackBase(p.Base) {
+				keys = []string{""}
+				keySlots = append(keySlots, "")
 			}
-			model := s.Model
-			if model == "" {
-				model = soProbeModel
+			for i, key := range keys {
+				id := target{base: p.Base, model: model, key: key}
+				if seen[id] {
+					continue
+				}
+				seen[id] = true
+				slot := ""
+				if i < len(keySlots) {
+					slot = keySlots[i]
+				}
+				candScope := ""
+				if scopeOK {
+					candScope = scope
+				}
+				out = append(out, soCandidate{Name: p.Name, Base: p.Base, Key: key, Model: model, KeyScope: candScope, KeySlot: slot})
 			}
-			seen[p.Base] = true
-			out = append(out, soCandidate{Name: p.Name, Base: p.Base, Key: key, Model: model})
 		}
-	}
-	back := soCandidate{Name: "systemone", Base: soEndpoint, Key: soAPIKey(), Model: soProbeModel}
-	if back.Key != "" && baseRejectReason(back.Base) == "" {
-		for _, c := range out {
-			if c.Base == back.Base {
-				return out
-			}
-		}
-		out = append(out, back)
 	}
 	return out
 }
@@ -618,33 +844,52 @@ func soPool() []soCandidate {
 // validity is checked by the parser; the caller applies the confidence cut
 // and all admission policy.
 func askSOQOnce(state string, q soQuestion) soDecision {
+	return askSOQOnceWith(snapshotSOConfig(), state, q)
+}
+
+func askSOQOnceWith(cfg soConfig, state string, q soQuestion) soDecision {
+	return askSOQOnceWithBudget(cfg, state, q, newSOBudget())
+}
+
+func askSOQOnceWithBudget(cfg soConfig, state string, q soQuestion, budget soBudget) soDecision {
+	if budget.deadline.IsZero() {
+		budget = newSOBudget()
+	}
 	if !questionApplicable(q, state) {
 		routerAudit("gate", "reason", "no-applicable-question", "status", "skipped")
 		return soDecision{Reason: "no-applicable-question"}
 	}
-	cands := soPool()
+	if time.Until(budget.deadline) <= 0 {
+		routerAudit("gate", "reason", "so-budget", "status", guardStatus())
+		return soDecision{Reason: "so-budget"}
+	}
+	cands := soPoolWith(cfg)
 	if len(cands) == 0 {
 		routerAudit("gate", "reason", "so-endpoint-rejected", "status", "denied")
 		if soMode() == soModeEnforcing {
-			return soDecision{Reason: "so-guard-endpoint"}
+			return soDecision{Reason: "so-guard-endpoint", LocalGuard: true}
 		}
-		return soDecision{}
+		return soDecision{LocalGuard: true}
 	}
-	deadline := soTimeout
-	if soMode() == soModeEnforcing {
-		// T3: an enforcing request must not echo until the SO answers. The
-		// advisory 150ms cap stays intact for FA9/N15 latency guards.
-		deadline = soEnforcingTimeout
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), deadline)
+	ctx, cancel := context.WithDeadline(context.Background(), budget.deadline)
 	defer cancel()
 	start := time.Now()
-	until := start.Add(deadline)
+	until := budget.deadline
 	questions := contextQuestions(state)
 	questions["gate"] = gateQuestion(q)
 	var reason string
 	timedOut := false
+	var lastNoul soDecision
+	sawNoul := false
 	for i, cand := range cands {
+		if cap := soTokenCap(); cap > 0 && soTokensUsed() >= cap {
+			routerAudit("gate", "reason", "so-budget", "status", guardStatus(), "bucket", "token-cap")
+			return soDecision{Reason: "so-budget"}
+		}
+		if time.Until(until) <= 0 {
+			routerAudit("gate", "reason", "so-budget", "status", guardStatus())
+			return soDecision{Reason: "so-budget"}
+		}
 		if ctx.Err() != nil {
 			timedOut = true
 			break
@@ -654,8 +899,14 @@ func askSOQOnce(state string, q soQuestion) soDecision {
 			timedOut = true
 			break
 		}
-		d, ok := soAskCandidate(ctx, cand, state, q, questions, slice)
+		d, ok := soAskCandidateWith(cfg, ctx, cand, state, q, questions, slice)
 		if ok {
+			d.Identity = candidateIdentity(cand)
+			if d.AnswerType == "noul" {
+				lastNoul = d
+				sawNoul = true
+				continue
+			}
 			if cand.Name != "systemone" {
 				routerAudit("gate", "provider", cand.Name)
 			}
@@ -667,6 +918,9 @@ func askSOQOnce(state string, q soQuestion) soDecision {
 		if d.TimedOut {
 			timedOut = true
 		}
+	}
+	if sawNoul {
+		return lastNoul
 	}
 	// A typed rejection from one candidate must not hide a timeout from another:
 	// otherwise SO health and the latency budget read a dead oracle as healthy.
@@ -680,6 +934,10 @@ func askSOQOnce(state string, q soQuestion) soDecision {
 // only for a usable SO answer; a transport or body failure fails over to the
 // next candidate inside the shared deadline.
 func soAskCandidate(ctx context.Context, cand soCandidate, state string, q soQuestion, questions map[string]soQuestion, slice time.Duration) (soDecision, bool) {
+	return soAskCandidateWith(snapshotSOConfig(), ctx, cand, state, q, questions, slice)
+}
+
+func soAskCandidateWith(cfg soConfig, ctx context.Context, cand soCandidate, state string, q soQuestion, questions map[string]soQuestion, slice time.Duration) (d soDecision, ok bool) {
 	// A remote judge without a key must never be contacted. The default pool
 	// filters it; the explicit override used to bypass that rule.
 	if cand.Key == "" && !isLoopbackBase(cand.Base) {
@@ -713,6 +971,7 @@ func soAskCandidate(ctx context.Context, cand soCandidate, state string, q soQue
 	// J1: a loopback judge needs no credential; keep the key on this machine.
 	if !isLoopbackBase(cand.Base) {
 		req.Header.Set("x-api-key", cand.Key)
+		req.Header.Set("Authorization", "Bearer "+cand.Key)
 	}
 
 	start := time.Now()
@@ -722,10 +981,26 @@ func soAskCandidate(ctx context.Context, cand soCandidate, state string, q soQue
 	defer func() {
 		latency := time.Since(start)
 		soRecordEndpoint(cand.Base, latency, usable)
+		soTokenRecord(usageTokens(usage))
 		logCall("systemone", outcome, latency, len(body), respB, usage)
+		n := soAttemptRecord()
+		routerAudit("gate", "reason", "so-attempt", "count", fmt.Sprintf("%d", n))
+		healthOK := (ok || d.Reason == "so-degraded" || d.Reason == "invalid_probabilities") && !d.TimedOut
+		if cand.Name != "systemone" && d.Reason == "invalid-response" {
+			healthOK = !d.TimedOut
+		}
+		key := "systemone"
+		if cand.Name != "systemone" {
+			key = providerBreakerKey(cand.Name, cand.Model)
+		}
+		routerRecord(key, healthOK, latency)
 	}()
 
-	resp, err := soClient.Do(req)
+	client := cfg.client
+	if client == nil {
+		client = &http.Client{CheckRedirect: refuseRedirect}
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		d := soDecision{}
 		if errors.Is(cctx.Err(), context.DeadlineExceeded) {
@@ -739,6 +1014,13 @@ func soAskCandidate(ctx context.Context, cand soCandidate, state string, q soQue
 	// from a valid-looking prefix.
 	raw, rerr := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
 	respB = len(raw)
+	if rerr != nil {
+		if errors.Is(cctx.Err(), context.DeadlineExceeded) || errors.Is(rerr, context.DeadlineExceeded) {
+			outcome = "timeout"
+			return soDecision{TimedOut: true}, false
+		}
+		return soDecision{}, false
+	}
 	if len(raw) > 1<<20 {
 		outcome = "malformed_response"
 		routerAudit("gate", "reason", "malformed_response", "status", "oversized")
@@ -746,15 +1028,17 @@ func soAskCandidate(ctx context.Context, cand soCandidate, state string, q soQue
 	}
 	if resp.StatusCode != http.StatusOK {
 		outcome = fmt.Sprintf("http_%d", resp.StatusCode)
+		if (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusTooManyRequests) &&
+			cand.Key != "" && cand.KeyScope != "" && cand.KeySlot != "" {
+			routerKeyRefs.Burn(cand.KeyScope, cand.KeySlot, time.Now())
+		}
 		return soDecision{}, false
 	}
 	// F1: audit-only correlation. Only the request id is recorded;
 	// x-flide-server-time-ms never reaches disk, a decision or a log.
 	if id := resp.Header.Get("x-typesafe-request-id"); id != "" {
-		routerAudit("gate", "response_id", id)
-	}
-	if rerr != nil {
-		return soDecision{}, false
+		sum := sha256.Sum256([]byte(id))
+		routerAudit("gate", "response_id", fmt.Sprintf("%x", sum[:16]))
 	}
 
 	// Strict SO boundary: <=1 MiB (matching the read cap), exactly one JSON
@@ -766,6 +1050,7 @@ func soAskCandidate(ctx context.Context, cand soCandidate, state string, q soQue
 		"model": true, "answers": true, "usage": true, "id": true,
 		"session_id": true, "prompt_cache_key": true, // FA8: only if echoed
 		"provider": true, "routed_model": true,
+		"evaluation_time_ms": true, "request_id": true,
 	})
 	if err != nil {
 		outcome = "bad_json"
@@ -809,15 +1094,21 @@ func soAskCandidate(ctx context.Context, cand soCandidate, state string, q soQue
 		routerAudit("gate", "reason", reason, "status", "rejected")
 		return soDecision{Reason: reason}, false
 	}
-	d := soDecision{Choice: a.Choice, Conf: a.Confidence, AnswerType: a.Type,
+	d = soDecision{Choice: a.Choice, Conf: a.Confidence, AnswerType: a.Type,
 		Score: a.Score, Probabilities: a.Probabilities,
 		LatencyMS: time.Since(start).Milliseconds(), ResponseID: "none"}
-	d.Trace = rankingTrace(d, "")
-	if a.Noul {
+	if d.AnswerType == "noul" || a.Noul {
 		d.AnswerType = "noul" // explicit abstain, typed for FA11
+		d.Choice = ""
+		d.Conf = 0
+		d.Score = 0
+		d.Probabilities = nil
+		d.Margin, d.MarginKnown = 0, false
+		d.Trace = rankingTrace(d, "")
 		outcome, usable = "ok", true
 		return d, true
 	}
+	d.Trace = rankingTrace(d, "")
 	if len(a.Probabilities) >= 2 {
 		d.Margin, d.MarginKnown = answerMargin(a.Probabilities)
 	}
@@ -901,6 +1192,12 @@ func validSOAnswer(a soAnswer, q soQuestion) (soAnswer, string, bool) {
 	a.Type = at
 	a.Choice = strings.ToLower(strings.TrimSpace(a.Choice))
 	if at == "noul" || a.Noul {
+		a.Type = "noul"
+		a.Choice = ""
+		a.Confidence = 0
+		a.Noul = true
+		a.Score = 0
+		a.Probabilities = nil
 		return a, "", true
 	}
 	if a.Choice == "" {
@@ -931,11 +1228,27 @@ func validSOAnswer(a soAnswer, q soQuestion) (soAnswer, string, bool) {
 			return a, "invalid_probabilities", false
 		}
 		sum := 0.0
+		best := -1.0
+		choiceProb, choiceSeen := 0.0, false
 		for label, v := range a.Probabilities {
-			if strings.TrimSpace(label) == "" || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+			if strings.TrimSpace(label) == "" || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1 {
 				return a, "invalid_probabilities", false
 			}
+			if len(q.Criteria) > 0 {
+				if _, ok := q.Criteria[label]; !ok {
+					return a, "invalid_probabilities", false
+				}
+			}
+			if label == a.Choice {
+				choiceProb, choiceSeen = v, true
+			}
+			if v > best {
+				best = v
+			}
 			sum += v
+		}
+		if !choiceSeen || choiceProb < best {
+			return a, "invalid_probabilities", false
 		}
 		// 1% tolerance plus float rounding slack: a decimal distribution
 		// summing to 1.01 must not be rejected on binary representation noise.
@@ -1008,76 +1321,11 @@ func answerMargin(p map[string]float64) (float64, bool) {
 	return best - second, true
 }
 
-// soAutonomy is the at-most-once ledger for autonomous execution of a decision
-// suggestion. A suggestion is identified by the SO oracle identity and its own
-// text; a repeat is never re-asked and never re-run.
-type soAutonomy struct {
-	mu   sync.Mutex
-	seen map[[32]byte]bool
-}
+const marginCut = 0.10
 
-// soAutonomyResult reports whether the suggestion was executed. Reason is a
-// short refusal code; ID is the stable hashed suggestion identity.
-type soAutonomyResult struct {
-	Acted  bool
-	Reason string
-	ID     string
-}
+func lowMargin(d soDecision) bool { return d.MarginKnown && d.Margin < marginCut }
 
-// act executes a reversible suggestion only after a strong, well-formed SO
-// approval. It fails closed: no layer0 gate, a degraded answer, a sub-cut
-// confidence, a weak probability margin, or a failed action never reaches op.
-func (a *soAutonomy) act(state string, q soQuestion, f layer0, suggestion string, op func() error) soAutonomyResult {
-	if !gate(f) {
-		return soAutonomyResult{Reason: "layer0-gate"}
-	}
-	h := sha256.New()
-	h.Write(soOracleIdentity())
-	h.Write([]byte{0})
-	h.Write([]byte(suggestion))
-	var key [32]byte
-	copy(key[:], h.Sum(nil))
-	id := fmt.Sprintf("%x", key[:6])
-
-	a.mu.Lock()
-	if a.seen == nil {
-		a.seen = make(map[[32]byte]bool)
-	}
-	if a.seen[key] {
-		a.mu.Unlock()
-		routerAudit("gate", "reason", "so-autonomous", "status", "duplicate", "id", id)
-		return soAutonomyResult{Reason: "duplicate", ID: id}
-	}
-	a.seen[key] = true // claim before the POST: no concurrent double execution
-	a.mu.Unlock()
-
-	refuse := func(reason string) soAutonomyResult {
-		a.mu.Lock()
-		delete(a.seen, key) // transient refusals stay retryable
-		a.mu.Unlock()
-		routerAudit("gate", "reason", "so-autonomous", "status", "refused", "id", id, "decision", reason)
-		return soAutonomyResult{Reason: reason, ID: id}
-	}
-	d := askSOQ(state, q)
-	if d.Reason != "" || d.TimedOut || d.Choice == "" || d.AnswerType == "noul" {
-		return refuse("so-degraded")
-	}
-	if len(d.Probabilities) == 0 || invalidSOProbabilities(d.Probabilities) {
-		return refuse("invalid_probabilities")
-	}
-	if p, ok := d.Probabilities[d.Choice]; !ok || p < defaultThreshold() {
-		return refuse("invalid_probabilities")
-	}
-	if d.Conf < defaultThreshold() {
-		return refuse("so-low-conf")
-	}
-	if margin, ok := answerMargin(d.Probabilities); ok && margin < 0.10 {
-		return refuse("low-margin")
-	}
-	if err := op(); err != nil {
-		routerAudit("gate", "reason", "so-autonomous", "status", "failed", "id", id, "label", d.Choice)
-		return soAutonomyResult{Reason: "action-failed", ID: id}
-	}
-	routerAudit("gate", "reason", "so-autonomous", "status", "done", "id", id, "label", d.Choice)
-	return soAutonomyResult{Acted: true, ID: id}
+func lowMarginProb(p map[string]float64) bool {
+	m, ok := answerMargin(p)
+	return ok && m < marginCut
 }

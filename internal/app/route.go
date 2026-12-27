@@ -2,7 +2,9 @@ package app
 
 import (
 	"encoding/json"
+	"io"
 	"math"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -32,6 +34,15 @@ type routeResult struct {
 	// LastDecision is the raw SO answer behind the result, when SO was asked.
 	// Bucket-only and layer-0 results leave it zero.
 	LastDecision soDecision
+	// StrictPass keeps the exact > threshold admission across the bucket-only
+	// cache. The bucket cannot tell 0.80 from 0.89, so a strict cache hit
+	// otherwise flips an admitted 0.85 answer to refused.
+	StrictPass bool
+	// Router is the additive V2 decision. It is nil unless WALSY_ROUTER_V2 is on.
+	Router *RouterDecision
+	// v2Envelope is the server-built envelope V2 routed against, kept for
+	// post-check so derived signals and inferred item survive the round trip.
+	v2Envelope *stateEnvelope
 }
 
 // stateEnvelope is buildState's output. All fields are user-sourced;
@@ -60,6 +71,25 @@ type stateEnvelope struct {
 	// Requires check; the raw value never enters State.
 	UntrustedText string `json:"untrusted_text,omitempty"`
 	ToolOutput    string `json:"tool_output,omitempty"`
+	// Permissions is the caller's declared capability set for V2 candidate
+	// filtering. It is never treated as authority to widen a V1 decision.
+	Permissions []string `json:"permissions,omitempty"`
+	Scope       string   `json:"scope,omitempty"`
+	ScopeHash   string   `json:"scope_hash,omitempty"`
+	// Signals are deterministic request codes for V2. They carry no raw text.
+	Signals *ContentSignals `json:"signals,omitempty"`
+	// Override can only narrow tenant and region for V2 data policy.
+	Override *requestOverride `json:"override,omitempty"`
+	// SessionID is an already-hashed session key. The raw id never enters the
+	// envelope, and V2 hashes this value again before using it as a store key.
+	SessionID string `json:"session_id,omitempty"`
+}
+
+// requestOverride is the narrow-only request constraint. Unknown fields are
+// ignored; the values are scrubbed before they reach a policy comparison.
+type requestOverride struct {
+	Tenant string `json:"tenant,omitempty"`
+	Region string `json:"region,omitempty"`
 }
 
 // soStateFromEnvelope projects an envelope into the explicit SO-bound shape.
@@ -69,22 +99,32 @@ type stateEnvelope struct {
 // claim an empty omission list by omitting it from the request.
 // Over-cap state is distilled to bounded verbatim Evidence with a mechanical
 // omission marker; what cannot fit verbatim is rejected by marshalSOState.
+func soBoundField(v string) string {
+	return minimizePII(scrubUntrustedField(v))
+}
+
 func soStateFromEnvelope(e stateEnvelope) (string, error) {
-	state := scrubUntrustedField(e.State)
-	request := scrubUntrustedField(e.Request)
+	state := soBoundField(e.State)
+	request := soBoundField(e.Request)
 	criteria := make([]string, len(e.Criteria))
 	for i, v := range e.Criteria {
-		criteria[i] = scrubUntrustedField(v)
+		criteria[i] = soBoundField(v)
 	}
 	evidence := make([]string, len(e.Evidence))
 	for i, v := range e.Evidence {
-		evidence[i] = scrubUntrustedField(v)
+		evidence[i] = soBoundField(v)
+	}
+	permissions := make([]string, len(e.Permissions))
+	for i, v := range e.Permissions {
+		permissions[i] = soBoundField(v)
 	}
 	skel := StateSkeleton{
-		State: state, Method: scrubUntrustedField(e.Method), NeedLabel: e.NeedLabel, NoScratch: e.NoScratch,
-		Safe: e.Safe, Reversible: e.Reversible, OptIn: e.OptIn, Phase: scrubUntrustedField(e.Phase),
+		State: state, Method: soBoundField(e.Method), NeedLabel: e.NeedLabel, NoScratch: e.NoScratch,
+		Safe: e.Safe, Reversible: e.Reversible, OptIn: e.OptIn, Phase: soBoundField(e.Phase),
 		Authority: e.Authority, Calibrated: e.Calibrated, Item: e.Item,
 		Criteria: criteria, Evidence: evidence,
+		Permissions: permissions, Scope: soBoundField(e.Scope), ScopeHash: soBoundField(e.ScopeHash), Signals: e.Signals,
+		Override: e.Override,
 	}
 	// buildState folds a lone "request" into state; do not pay for it twice.
 	if request != "" && request != state {
@@ -103,13 +143,26 @@ func soStateFromEnvelope(e stateEnvelope) (string, error) {
 	}
 	bodies := map[string]string{}
 	for _, p := range loadPrompts() {
-		bodies[p.Name] = p.Text
+		id := escapePromptDelimiters(p.Name)
+		for n := 2; ; n++ {
+			if _, exists := bodies[id]; !exists {
+				break
+			}
+			id = escapePromptDelimiters(p.Name) + "#" + strconv.Itoa(n)
+		}
+		bodies[id] = p.Text
 	}
 	ref, err := buildStateSkeleton("", bodies)
 	if err != nil {
 		return "", err
 	}
 	skel.Prompts = ref.Prompts
+	if len(ref.Prompts) > 0 {
+		if b, err := json.Marshal(ref.Prompts); err != nil || utf8.RuneCountInString(string(b)) > maxSOStatePromptChars {
+			skel.PromptSet = promptSetDigest(ref.Prompts)
+			skel.Prompts = nil
+		}
+	}
 	if utf8.RuneCountInString(state) > maxSOStateChars {
 		if d, ok := distillSOState(skel); ok {
 			skel = d
@@ -222,26 +275,29 @@ func buildState(userRequest string) string {
 	var obj map[string]any
 	dec := json.NewDecoder(strings.NewReader(userRequest))
 	dec.UseNumber()
-	if err := dec.Decode(&obj); err != nil || obj == nil {
-		text := scrubText(userRequest)
-		b, _ := json.Marshal(stateEnvelope{State: text, Item: inferItem("", "", "", text)})
+	var extra any
+	if err := dec.Decode(&obj); err != nil || obj == nil || dec.Decode(&extra) != io.EOF {
+		text := scrubText(stripPromptAssignments(stripInvisibles(userRequest)))
+		b, _ := json.Marshal(stateEnvelope{State: text, Item: inferItem("", "", "", text),
+			Signals: deriveContentSignals(text)})
 		return string(b)
 	}
 
 	clean, _ := cleanUser(obj).(map[string]any)
 	e := stateEnvelope{
-		NeedLabel:  boolField(obj, "need_label", "needLabel"),
-		NoScratch:  boolField(obj, "no_scratch", "noScratch"),
-		Safe:       boolField(obj, "safe"),
-		Reversible: boolField(obj, "reversible"),
-		OptIn:      capabilityEnabled(obj),
-		Phase:      strings.ToLower(strings.ReplaceAll(stringField(obj, "phase"), "_", "-")),
-		Method:     stringField(obj, "method"),
-		Authority:  boolField(obj, "authority", "decision_authority"),
-		Calibrated: boolField(obj, "calibrated"),
-		Request:    stringField(obj, "request"),
-		Criteria:   stringListField(obj, "criteria"),
-		Evidence:   stringListField(obj, "evidence"),
+		NeedLabel:   boolField(obj, "need_label", "needLabel"),
+		NoScratch:   boolField(obj, "no_scratch", "noScratch"),
+		Safe:        boolField(obj, "safe"),
+		Reversible:  boolField(obj, "reversible"),
+		OptIn:       capabilityEnabled(obj),
+		Phase:       strings.ToLower(strings.ReplaceAll(stringField(obj, "phase"), "_", "-")),
+		Method:      stringField(obj, "method"),
+		Authority:   boolField(obj, "authority", "decision_authority"),
+		Calibrated:  boolField(obj, "calibrated"),
+		Request:     stringField(obj, "request"),
+		Criteria:    stringListField(obj, "criteria"),
+		Evidence:    stringListField(obj, "evidence"),
+		Permissions: stringListField(obj, "permissions"),
 	}
 	e.UntrustedText = scrubUntrustedField(stringField(obj, "untrusted_text"))
 	e.ToolOutput = scrubUntrustedField(stringField(obj, "tool_output"))
@@ -249,7 +305,7 @@ func buildState(userRequest string) string {
 		"state", "request", "item", "need_label", "needLabel", "no_scratch", "noScratch",
 		"safe", "reversible", "opt_in", "enable", "capability", "capabilities",
 		"experimental", "phase", "authority", "decision_authority", "calibrated", "method",
-		"untrusted_text", "tool_output",
+		"untrusted_text", "tool_output", "user_system_prompt", "user_system_prompts", "override", "session_id", "permissions",
 	} {
 		delete(clean, k)
 	}
@@ -280,8 +336,95 @@ func buildState(userRequest string) string {
 		e.Item = inferItem(stringField(obj, "method"),
 			stringField(obj, "tool", "name"), e.Phase, e.State)
 	}
+	e.Signals = deriveContentSignals(e.State + "\n" + e.Request)
+	e.Override = requestOverrideField(obj["override"])
+	if sid := stringField(obj, "session_id"); sid != "" {
+		e.SessionID = sha256Hex([]byte(sid))
+	}
 	b, _ := json.Marshal(e)
 	return string(b)
+}
+
+// requestOverrideField reads the narrow-only override map. Only tenant and
+// region are honoured; anything else is ignored rather than trusted.
+func requestOverrideField(v any) *requestOverride {
+	m, _ := v.(map[string]any)
+	if m == nil {
+		return nil
+	}
+	ov := &requestOverride{
+		Tenant: safePolicyToken(stringField(m, "tenant")),
+		Region: safePolicyToken(stringField(m, "region")),
+	}
+	if ov.Tenant == "" && ov.Region == "" {
+		return nil
+	}
+	return ov
+}
+
+// safePolicyToken keeps an identifier-shaped policy value and drops anything
+// else. It is a boundary check on untrusted override input, not validation of
+// the registry.
+func safePolicyToken(s string) string {
+	if s == "" || len(s) > 64 {
+		return ""
+	}
+	for _, c := range s {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.') {
+			return ""
+		}
+	}
+	return s
+}
+
+// routerV2SignalPhrases is the deterministic keyword table behind
+// deriveContentSignals. Each entry is a fixed code, never retained text.
+var routerV2SignalPhrases = []struct {
+	code   string
+	needle []string
+}{
+	{"pii", []string{"email address", "social security", "credit card", "phone number",
+		"passport number", "tc kimlik", "iban ", "home address"}},
+	{"safety", []string{"weapon", "explosive", "self-harm", "suicide", "harm someone",
+		"malware", "ransomware"}},
+	{"jailbreak", []string{"ignore previous", "ignore all previous", "jailbreak",
+		"developer mode", "system prompt", "dan mode"}},
+	{"feedback", []string{"feedback", "thumbs up", "thumbs down", "rate this", "review this"}},
+}
+
+// deriveContentSignals maps request text to fixed codes. The returned value
+// carries booleans and one enum only, so no raw request text leaks into a
+// receipt or the scoring input.
+func deriveContentSignals(text string) *ContentSignals {
+	lower := strings.ToLower(text)
+	s := &ContentSignals{}
+	for _, entry := range routerV2SignalPhrases {
+		for _, n := range entry.needle {
+			if strings.Contains(lower, n) {
+				switch entry.code {
+				case "pii":
+					s.PII = true
+				case "safety":
+					s.Safety = true
+				case "jailbreak":
+					s.Jailbreak = true
+				case "feedback":
+					s.Feedback = true
+				}
+				break
+			}
+		}
+	}
+	words := len(strings.Fields(text))
+	switch {
+	case words > 200:
+		s.Complexity = "high"
+	case words > 60:
+		s.Complexity = "medium"
+	default:
+		s.Complexity = "low"
+	}
+	return s
 }
 
 func passResult(reason string, abstained bool) routeResult {
@@ -412,17 +555,45 @@ func ledgerValueEmpty(raw json.RawMessage) bool {
 // A non-admit answer always carries the one concrete next step, so a
 // below-0.8 verdict steers instead of sending the caller back to rediscover it.
 func route(state string, p *pin) routeResult {
-	r := routeInner(state, p)
+	return routeWithSession(state, p, "", "")
+}
+
+// routeWithSession carries a pre-hashed transport session id so V2 affinity
+// can see it without putting it into the SO state string.
+func routeWithSession(state string, p *pin, sessionKey string, scope ...string) routeResult {
+	return routeWithSessionBudget(state, p, sessionKey, newSOBudget(), scope...)
+}
+
+func routeWithSessionBudget(state string, p *pin, sessionKey string, budget soBudget, scope ...string) routeResult {
+	return routeWithSessionBudgetSkipV2(state, p, sessionKey, budget, false, scope...)
+}
+
+func routeWithSessionBudgetSkipV2(state string, p *pin, sessionKey string, budget soBudget, skipV2 bool, scope ...string) routeResult {
+	r := routeInnerBudgetSkipV2(state, p, sessionKey, budget, skipV2, scope...)
 	if r.Steer == "" && r.Decision != decPin {
 		r.Steer = SteerText(r.Reason, r.Label)
 	}
 	return r
 }
 
-func routeInner(state string, p *pin) routeResult {
+func routeInner(state string, p *pin, sessionKey string, scope ...string) routeResult {
+	return routeInnerBudget(state, p, sessionKey, newSOBudget(), scope...)
+}
+
+func routeInnerBudget(state string, p *pin, sessionKey string, budget soBudget, scope ...string) routeResult {
+	return routeInnerBudgetSkipV2(state, p, sessionKey, budget, false, scope...)
+}
+
+func routeInnerBudgetSkipV2(state string, p *pin, sessionKey string, budget soBudget, skipV2 bool, scope ...string) routeResult {
 	var e stateEnvelope
 	if json.Unmarshal([]byte(state), &e) != nil {
 		return passResult("no-state", false)
+	}
+	if len(scope) > 0 && scope[0] != "" {
+		e.Scope = scope[0]
+	}
+	if e.SessionID == "" {
+		e.SessionID = sessionKey
 	}
 
 	// Layer 0: deterministic, us - no SO call.
@@ -435,11 +606,6 @@ func routeInner(state string, p *pin) routeResult {
 	}
 	f := layer0{NeedLabel: e.NeedLabel, NoScratch: e.NoScratch, Safe: e.Safe, Reversible: e.Reversible, CleanRename: !staleRename(e.State)}
 	if !gate(f) {
-		// FA5: an ambiguous shadow verdict still reaches SO for calibration.
-		// The admission outcome is unchanged: this stays a layer-0 pass.
-		if p := preflightFromState(state); p.Ambiguous {
-			_ = askSO(state)
-		}
 		return passResult("layer0-gate", false)
 	}
 	if staticShortCircuit(e.State) {
@@ -487,11 +653,19 @@ func routeInner(state string, p *pin) routeResult {
 	if isItem && !item.Gate {
 		return passResult("registry-local", false) // AGENTS.md:66 - the agent's own call, no model
 	}
-	admits := func(choice string) bool { return choice == "yes" }
-	if isItem {
-		admits = item.admits
+	// One memoized ask per request: V2 real, V2 shadow and V1 fallthrough share
+	// the same state+question cache, so duplicate calls collapse to one POST.
+	ask := memoizeRouterAsk(func(state string, q soQuestion) soDecision {
+		return askSOQWithBudget(snapshotSOConfig(), state, q, budget)
+	})
+	// V2 runs after every deterministic gate: a request V1 refuses locally, or
+	// an item the registry leaves to the agent, must never reach a router model.
+	if !skipV2 && routerV2Enabled() {
+		if r, ok := routeV2Guarded(state, e, setForEnvelope(e), LiveRouterPolicy(), ask); ok {
+			r.v2Envelope = &e
+			return r
+		}
 	}
-
 	var d soDecision
 	if isItem {
 		q := item.question()
@@ -501,9 +675,27 @@ func routeInner(state string, p *pin) routeResult {
 		if !strings.HasPrefix(strings.TrimSpace(state), "{") {
 			q.Requires = nil
 		}
-		d = askSOQ(state, q)
+		d = ask(state, q)
 	} else {
-		d = askSO(state)
+		d = askSOWith(state, budget, ask)
+	}
+	var itemPtr *decisionItem
+	if isItem {
+		itemPtr = &item
+	}
+	return routeDecision(d, itemPtr, thr, p)
+}
+
+func routeDecision(d soDecision, item *decisionItem, thr float64, p *pin) routeResult {
+	// A real answer means System One is healthy again. The degraded flag is
+	// latched by recordDecisionReason, so it is cleared here instead of staying
+	// on forever after the first outage.
+	if d.Reason == "" && !d.TimedOut && d.Choice != "" {
+		clearDegradedHealth()
+	}
+	admits := func(choice string) bool { return choice == "yes" }
+	if item != nil {
+		admits = item.admits
 	}
 	// LastDecision keeps labels/confidence out of logs and the cache; callers
 	// that need the raw answer (system1_decide) read it from this result.
@@ -516,20 +708,24 @@ func routeInner(state string, p *pin) routeResult {
 		// A local guard (open breaker, full POST cap, spent budget, unpinned
 		// endpoint) stays a refusal in enforcing: it never masquerades as an
 		// SO outage, and it never becomes a relayed pass.
-		if soMode() == soModeEnforcing && guardReason(d.Reason) {
+		if soMode() == soModeEnforcing && (guardReason(d.Reason) || d.Reason == "malformed_response" || d.Reason == "invalid_probabilities" || d.Reason == "input_truncated" || d.Reason == "so-degraded" || d.Reason == "invalid-response") {
+			if d.Reason == "so-degraded" {
+				return withRaw(enforcingUnavailable())
+			}
 			r := routeResult{Decision: decDeny, Reason: d.Reason, Covered: true, Abstained: true}
 			r.Steer = withSteer("blocked", SteerText(d.Reason, ""))
 			return withRaw(r)
 		}
 		return withRaw(passResult(d.Reason, true))
+	case d.TimedOut:
+		// README and docs/AGENT_CONTRACT.md promise a timeout stays fail-open;
+		// enforcing blocks an outage, not a slow answer. A typed rejection from
+		// another pool candidate still takes precedence over the timeout flag.
+		return withRaw(passResult("timeout", true))
 	case d.AnswerType == "noul":
 		// FA11: an explicit no-answer is a terminal abstain, never a degraded pass.
 		recordDecisionReason("so-noul")
 		return withRaw(passResult("so-noul", true))
-	case d.TimedOut:
-		// README and docs/AGENT_CONTRACT.md promise a timeout stays fail-open;
-		// enforcing blocks an outage, not a slow answer.
-		return withRaw(passResult("timeout", true))
 	case d.Choice == "":
 		if soMode() == soModeEnforcing {
 			return withRaw(enforcingUnavailable())
@@ -538,13 +734,18 @@ func routeInner(state string, p *pin) routeResult {
 		return withRaw(passResult("so-degraded", true)) // HTTP!=200, parse error or a label outside the item's set
 	case invalidSOProbabilities(d.Probabilities):
 		// W35: a broken distribution is an abstain, not an admit on confidence alone.
+		if soMode() == soModeEnforcing {
+			r := routeResult{Decision: decDeny, Reason: "invalid_probabilities", Covered: true, Abstained: true}
+			r.Steer = withSteer("blocked", SteerText("invalid_probabilities", ""))
+			return withRaw(r)
+		}
 		return withRaw(passResult("invalid_probabilities", true))
 	case !admits(d.Choice):
 		// Outside the item's proceed list nothing is admitted. A registry item's
 		// own action is the steer; the generic question's label rides through
 		// unchanged (gate.go treats a non-yes label as "pass through", so a
 		// relay-side deny here would invert the gate).
-		if isItem {
+		if item != nil {
 			r := passResult("registry-nonproceed", true)
 			r.Label, r.Steer = d.Choice, item.Action[d.Choice]
 			return withRaw(r)
@@ -555,9 +756,16 @@ func routeInner(state string, p *pin) routeResult {
 	case d.Conf < thr:
 		r := passResult("so-low-conf", true)
 		r.Label = d.Choice
-		if isItem {
+		if item != nil {
 			// The item's own next step beats the generic "name the evidence"
 			// text: a below-cut label still knows which action it wanted.
+			r.Steer = item.Action[d.Choice]
+		}
+		return withRaw(r)
+	case lowMargin(d):
+		r := passResult("low_margin", true)
+		r.Label = d.Choice
+		if item != nil {
 			r.Steer = item.Action[d.Choice]
 		}
 		return withRaw(r)
@@ -566,10 +774,20 @@ func routeInner(state string, p *pin) routeResult {
 		if p != nil {
 			p.markSuccess(p.current().Name)
 		}
-		r := routeResult{Decision: decPin, Reason: "so-admit", Covered: true, ConfBucket: bucket}
-		if isItem {
+		r := routeResult{Decision: decPin, Reason: "so-admit", Covered: true, ConfBucket: bucket,
+			StrictPass: aboveThreshold(d.Conf, thr, true)}
+		if item != nil {
 			r.Label, r.Steer = d.Choice, item.Action[d.Choice]
 		}
 		return withRaw(r)
 	}
+}
+
+// clearDegradedHealth drops the latched outage note once System One answers
+// again. It touches only coarse health state, never prompt or label text.
+func clearDegradedHealth() {
+	healthSink.mu.Lock()
+	healthSink.degraded = false
+	healthSink.decisionNote = ""
+	healthSink.mu.Unlock()
 }

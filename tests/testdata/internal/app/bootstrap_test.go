@@ -2,7 +2,9 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -61,6 +63,16 @@ func TestBootstrapPrintClientConfig(t *testing.T) {
 			want: []string{"-transport", "http", "-listen", "127.0.0.1:8787"},
 		},
 		{
+			name: "unix without listen falls back to tools",
+			args: []string{"walsy-system1", "-transport", "unix", "-print-client-config"},
+			want: []string{"-transport", "tools", "-dashboard-listen", "0"},
+		},
+		{
+			name: "unknown transport falls back to tools",
+			args: []string{"walsy-system1", "-transport", "bogus", "-print-client-config"},
+			want: []string{"-transport", "tools", "-dashboard-listen", "0"},
+		},
+		{
 			name: "dashboard listen emitted for MCP",
 			args: []string{"walsy-system1", "-transport", "tools", "-dashboard-listen", "0", "-print-client-config"},
 			want: []string{"-transport", "tools", "-dashboard-listen", "0"},
@@ -104,5 +116,20 @@ func TestBootstrapPrintClientConfig(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// R12-5: when the executable cannot be resolved, command[0] must still be an
+// absolute path instead of a bare name the client resolves from PATH.
+func TestBootstrapBinaryFallbackIsAbsolute(t *testing.T) {
+	oldExec, oldArgs := osExecutable, os.Args
+	t.Cleanup(func() { osExecutable, os.Args = oldExec, oldArgs })
+	osExecutable = func() (string, error) { return "", errors.New("no executable") }
+	os.Args = []string{"walsy-system1"}
+
+	raw := opencodeMCPSnippet("walsy-system1", "tools", "", "", "", nil)
+	command := parseBootstrapSnippet(t, raw).MCP.Servers["walsy-system1"].Command
+	if len(command) == 0 || !filepath.IsAbs(command[0]) {
+		t.Fatalf("command[0] = %v, want an absolute path", command)
 	}
 }

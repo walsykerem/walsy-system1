@@ -63,7 +63,7 @@ func TestAuditTailNewestErrorAfterLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, routerAuditName)
-	ok := `{"event":"relay_frame","status":"ok","mode":"initialize"}` + "\n"
+	ok := `{"event":"relay_frame","status":"ok","mode":"initialize","api_key":"sk-secret-must-not-leak"}` + "\n"
 	errLine := `{"event":"relay_frame","status":"error_-32001","code":-32001,"mode":"tools/call"}` + "\n"
 	raw := strings.Repeat(ok, maxHTTPFrame/len(ok)+1) + errLine
 	if len(raw) <= maxHTTPFrame {
@@ -80,8 +80,11 @@ func TestAuditTailNewestErrorAfterLimit(t *testing.T) {
 	if parsed.Count != 1 {
 		t.Fatalf("count = %d, want 1: %+v", parsed.Count, parsed)
 	}
-	if !strings.Contains(string(parsed.Events[0]), `"status":"error_-32001"`) || !strings.Contains(string(parsed.Events[0]), `"code":-32001`) {
+	if !strings.Contains(string(parsed.Events[0]), `"status":"error_-32001"`) || strings.Contains(string(parsed.Events[0]), `"code"`) {
 		t.Fatalf("newest error missing/first broken: %s", parsed.Events[0])
+	}
+	if strings.Contains(audEAuditReply(t, `{"limit":10}`), "sk-secret-must-not-leak") {
+		t.Fatal("audit tool returned a non-allowlisted field")
 	}
 
 	// Small files still scan newest-first from the start of the file.
@@ -92,7 +95,7 @@ func TestAuditTailNewestErrorAfterLimit(t *testing.T) {
 	if err := json.Unmarshal([]byte(audEAuditReply(t, `{"limit":2}`)), &parsed); err != nil {
 		t.Fatal(err)
 	}
-	if parsed.Count != 2 || !strings.Contains(string(parsed.Events[0]), `"code":-32001`) || !strings.Contains(string(parsed.Events[1]), `"status":"ok"`) {
+	if parsed.Count != 2 || !strings.Contains(string(parsed.Events[0]), `"status":"error_-32001"`) || !strings.Contains(string(parsed.Events[1]), `"status":"ok"`) {
 		t.Fatalf("small-file newest-first broken: %+v", parsed)
 	}
 }

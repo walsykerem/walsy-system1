@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/js_to_go_parity_test.go

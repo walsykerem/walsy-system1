@@ -2,6 +2,8 @@ package app
 
 import (
 	"bufio"
+	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,9 +33,8 @@ func runToolsServer(in io.Reader, out io.Writer) {
 	// shortcut: replay cache covers only the idempotent system1_decide tool;
 	// dynamic status/audit replies stay live. A transient first reply is
 	// replayed too, so a retry never reapplies the same client id. Full
-	// reset at 1024 keys.
-	const replayMax = 1024
-	replies := make(map[string]map[string]any, replayMax)
+	// reset at 1024 keys or 32 MiB of encoded replies.
+	replies := newReplayCache()
 	serve := func(line []byte) {
 		var req struct {
 			ID     json.RawMessage `json:"id"`
@@ -42,29 +43,52 @@ func runToolsServer(in io.Reader, out io.Writer) {
 		}
 		// A malformed frame, a non-object frame and a notification are all
 		// skipped without a reply; none of them ends the session.
+		if _, err := strictObject(line, maxStdioFrame, nil); err != nil {
+			return
+		}
 		if json.Unmarshal(line, &req) != nil || len(req.ID) == 0 {
 			return
 		}
-		idemKey := ""
+		if req.Method == "tools/call" {
+			if server, tool, ok := mcpCallTarget(req.Params); ok {
+				if allowed, reason := LiveRouterPolicy().MCPAllowed(server, tool); !allowed {
+					routerAudit("gate", "reason", reason, "mcp_server", server, "tool", tool)
+					_ = enc.Encode(map[string]any{
+						"jsonrpc": "2.0", "id": req.ID,
+						"error": rpcFailure(-32001, "blocked: "+reason, reason),
+					})
+					return
+				}
+			}
+		}
+		var idemKey [32]byte
+		cacheable := false
 		if req.Method == "tools/call" && replayableTool(req.Params) {
-			idemKey = string(req.ID) + "\x00" + strconv.FormatUint(d.pin.generation(), 10) + "\x00" + string(req.Params)
-			if cached, ok := replies[idemKey]; ok {
+			idemKey = d.replayKey(req.ID, req.Params)
+			cacheable = true
+			if cached, ok := replies.get(idemKey); ok {
 				_ = enc.Encode(cached)
 				return
 			}
 		}
-		r, dec := d.decideFrameDetailed(toolsGateFrame(line, req))
+		gated := toolsGateFrame(line, req)
+		var r routeResult
+		var dec soDecision
+		if toolName(req.Params) == "system1_decide" {
+			r, dec = d.decideFrameDetailedSkipV2(gated)
+		} else {
+			r, dec = d.decideFrameDetailed(gated)
+		}
 		if r.Reason == "no-applicable-question" && dec.Reason == "" {
 			// Bucket-only route results carry no decision; pass the typed reason
 			// so the tool can name the local refusal instead of a model failure.
 			dec.Reason = r.Reason
 		}
 		reply := toolsReply(req.ID, req.Method, req.Params, d, dec)
-		if idemKey != "" {
-			if len(replies) >= replayMax {
-				replies = make(map[string]map[string]any, replayMax)
+		if cacheable {
+			if encoded, err := json.Marshal(reply); err == nil {
+				replies.put(idemKey, reply, len(encoded))
 			}
-			replies[idemKey] = reply
 		}
 		_ = enc.Encode(reply)
 	}
@@ -79,8 +103,163 @@ func runToolsServer(in io.Reader, out io.Writer) {
 	}
 }
 
+// replayKey binds a cached tool reply to the request, engine generation and
+// pinned oracle identity, so a retry after identity rotation is not replayed.
+func (d *decisionBridge) replayKey(id, params []byte) [32]byte {
+	h := sha256.New()
+	h.Write(id)
+	h.Write([]byte{0})
+	h.Write(strconv.AppendUint([]byte{}, d.pin.generation(), 10))
+	pin, endpoint := d.pinIdentity()
+	h.Write([]byte{0})
+	h.Write(pin)
+	h.Write([]byte{0})
+	h.Write([]byte(endpoint))
+	h.Write([]byte{0})
+	h.Write([]byte(canonicalReplayJSON(params)))
+	var out [32]byte
+	h.Sum(out[:0])
+	return out
+}
+
+const (
+	replayMax      = 1024
+	replayMaxBytes = 32 << 20
+)
+
+type replayCache struct {
+	entries map[[32]byte]map[string]any
+	sizes   map[[32]byte]int
+	bytes   int
+}
+
+func newReplayCache() *replayCache {
+	return &replayCache{entries: make(map[[32]byte]map[string]any, replayMax), sizes: make(map[[32]byte]int, replayMax)}
+}
+
+func (c *replayCache) get(key [32]byte) (map[string]any, bool) {
+	reply, ok := c.entries[key]
+	return reply, ok
+}
+
+func (c *replayCache) put(key [32]byte, reply map[string]any, size int) {
+	if size > replayMaxBytes {
+		return
+	}
+	if c.entries == nil {
+		c.entries = make(map[[32]byte]map[string]any, replayMax)
+	}
+	if c.sizes == nil {
+		c.sizes = make(map[[32]byte]int, replayMax)
+	}
+	if _, ok := c.entries[key]; ok {
+		oldSize := c.sizes[key]
+		c.entries[key] = reply
+		c.sizes[key] = size
+		c.bytes += size - oldSize
+		return
+	}
+	if len(c.entries) >= replayMax || c.bytes+size > replayMaxBytes {
+		c.entries = make(map[[32]byte]map[string]any, replayMax)
+		c.sizes = make(map[[32]byte]int, replayMax)
+		c.bytes = 0
+	}
+	c.entries[key] = reply
+	c.sizes[key] = size
+	c.bytes += size
+}
+
 // replayableTool names the only tool whose repeated frame must reuse its first
 // reply; other tools read live state and must not return a cached answer.
+func canonicalReplayJSON(raw []byte) string {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if dec.Decode(&v) != nil {
+		return string(raw)
+	}
+	var b strings.Builder
+	writeCanonicalJSON(v, &b)
+	return b.String()
+}
+
+func writeCanonicalJSON(v any, b *strings.Builder) {
+	switch x := v.(type) {
+	case map[string]any:
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		for i := 1; i < len(keys); i++ {
+			for j := i; j > 0 && keys[j] < keys[j-1]; j-- {
+				keys[j], keys[j-1] = keys[j-1], keys[j]
+			}
+		}
+		b.WriteByte('{')
+		for i, k := range keys {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			kb, _ := json.Marshal(k)
+			b.Write(kb)
+			b.WriteByte(':')
+			writeCanonicalJSON(x[k], b)
+		}
+		b.WriteByte('}')
+	case []any:
+		b.WriteByte('[')
+		for i, item := range x {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			writeCanonicalJSON(item, b)
+		}
+		b.WriteByte(']')
+	case json.Number:
+		b.WriteString(canonicalJSONNumber(string(x)))
+	case string, bool, nil:
+		encoded, _ := json.Marshal(x)
+		b.Write(encoded)
+	default:
+		encoded, _ := json.Marshal(x)
+		b.Write(encoded)
+	}
+}
+
+func canonicalJSONNumber(raw string) string {
+	s := raw
+	sign := ""
+	if strings.HasPrefix(s, "-") {
+		sign, s = "-", s[1:]
+	}
+	exp := 0
+	if i := strings.IndexAny(s, "eE"); i >= 0 {
+		e, err := strconv.Atoi(s[i+1:])
+		if err != nil {
+			return raw
+		}
+		exp, s = e, s[:i]
+	}
+	intPart, frac := s, ""
+	if i := strings.IndexByte(s, '.'); i >= 0 {
+		intPart, frac = s[:i], s[i+1:]
+	}
+	digits := intPart + frac
+	pos := len(intPart) + exp
+	for len(digits) > 0 && digits[0] == '0' {
+		digits, pos = digits[1:], pos-1
+	}
+	digits = strings.TrimRight(digits, "0")
+	if digits == "" {
+		return "0"
+	}
+	mant := digits[:1]
+	if len(digits) > 1 {
+		mant += "." + digits[1:]
+	}
+	return sign + mant + "e" + strconv.Itoa(pos-1)
+}
+
 func replayableTool(params json.RawMessage) bool {
 	var call struct {
 		Name string `json:"name"`
@@ -111,12 +290,33 @@ func toolsGateFrame(raw []byte, req struct {
 	if json.Unmarshal(call.Arguments, &args) != nil || json.Unmarshal(req.Params, &params) != nil {
 		return raw
 	}
-	for _, k := range []string{"item", "state", "phase"} {
+	var item, state string
+	if v, ok := args["item"]; !ok || json.Unmarshal(v, &item) != nil || item == "" {
+		return raw
+	}
+	if v, ok := args["state"]; !ok || json.Unmarshal(v, &state) != nil || state == "" {
+		return raw
+	}
+	phase := ""
+	if v, ok := args["phase"]; ok {
+		if json.Unmarshal(v, &phase) != nil {
+			return raw
+		}
+	}
+	if v, ok := args["strict"]; ok {
+		var strict bool
+		if json.Unmarshal(v, &strict) != nil {
+			return raw
+		}
+	}
+	for _, k := range []string{"item", "state"} {
 		if v, ok := args[k]; ok && len(v) > 0 {
 			params[k] = v
 		}
 	}
-	if _, ok := params["phase"]; !ok {
+	if phase != "" {
+		params["phase"] = args["phase"]
+	} else {
 		params["phase"] = json.RawMessage(`"before-model"`)
 	}
 	for _, k := range []string{"need_label", "no_scratch", "safe", "reversible", "authority", "calibrated", "opt_in"} {
@@ -140,6 +340,14 @@ func toolsGateFrame(raw []byte, req struct {
 	return b
 }
 
+func rpcFailure(code int, message, dataCode string) map[string]any {
+	return map[string]any{
+		"code":    code,
+		"message": message,
+		"data":    map[string]any{"code": dataCode},
+	}
+}
+
 func toolsReply(id json.RawMessage, method string, params json.RawMessage, d *decisionBridge, frameDec ...soDecision) map[string]any {
 	base := map[string]any{"jsonrpc": "2.0", "id": id}
 	switch method {
@@ -147,7 +355,7 @@ func toolsReply(id json.RawMessage, method string, params json.RawMessage, d *de
 		base["result"] = map[string]any{
 			"protocolVersion": "2025-06-18",
 			"capabilities":    map[string]any{"tools": map[string]any{}},
-			"serverInfo":      map[string]any{"name": "walsy-system1", "version": "0.1.0"},
+			"serverInfo":      map[string]any{"name": "walsy-system1", "version": currentVersion()},
 		}
 	case "tools/list":
 		base["result"] = map[string]any{"tools": []any{toolStatusDef, toolAuditDef, toolDecideDef}}
@@ -157,19 +365,19 @@ func toolsReply(id json.RawMessage, method string, params json.RawMessage, d *de
 			Arguments json.RawMessage `json:"arguments"`
 		}
 		if err := json.Unmarshal(params, &call); err != nil {
-			base["error"] = map[string]any{"code": -32602, "message": "invalid params"}
+			base["error"] = rpcFailure(-32602, "invalid params", "invalid_params")
 			return base
 		}
 		text, err := callTool(call.Name, call.Arguments, d, frameDec...)
 		if err != nil {
-			base["error"] = map[string]any{"code": -32602, "message": err.Error()}
+			base["error"] = rpcFailure(-32602, err.Error(), toolErrorCode(err))
 			return base
 		}
 		base["result"] = map[string]any{"content": []any{map[string]any{"type": "text", "text": text}}}
 	case "ping":
 		base["result"] = map[string]any{}
 	default:
-		base["error"] = map[string]any{"code": -32601, "message": "method not found"}
+		base["error"] = rpcFailure(-32601, "method not found", "method_not_found")
 	}
 	return base
 }
@@ -235,6 +443,19 @@ func callTool(name string, args json.RawMessage, d *decisionBridge, frameDec ...
 	return "", errors.New("unknown tool")
 }
 
+func toolErrorCode(err error) string {
+	switch {
+	case errors.Is(err, errAuditUnavailable):
+		return "audit_unavailable"
+	case err.Error() == "unknown tool":
+		return "unknown_tool"
+	case strings.Contains(err.Error(), "unmarshal"):
+		return "invalid_params"
+	default:
+		return "tool_error"
+	}
+}
+
 // decideReply is the one reply shape; confidence 0 and empty strings are absent.
 type decideReply struct {
 	Item          string   `json:"item"`
@@ -286,18 +507,26 @@ func toolsDecideWithBridge(item, state, phase string, strict bool, bridge *decis
 			"need_label": true, "no_scratch": true, "safe": true, "reversible": true,
 			"authority": true, "calibrated": true, "opt_in": true,
 		})
-		_, d = bridge.decideFull(req)
+		d = bridge.decideItemV1(req)
 	}
 	if d.TimedOut {
 		return toolsError("model timeout")
 	}
-	if d.Choice == "" {
+	if lowMargin(d) {
+		return toolsError("low_margin")
+	}
+	if d.AnswerType == "noul" || d.Choice == "" {
 		if d.Reason == "no-applicable-question" {
 			return toolsError("question inapplicable: missing required state fields")
 		}
 		return toolsError("model unavailable or answer outside the item's label set")
 	}
 	admitted := it.admits(d.Choice) && aboveThreshold(d.Conf, thr, strict)
+	if strict && d.CacheHit {
+		// A bucket-only hit cannot reconstruct a strict comparison inside the
+		// 0.8 bucket; reuse the exact comparison the live admit recorded.
+		admitted = it.admits(d.Choice) && d.StrictPass
+	}
 	reply := decideReply{
 		Item: item, Label: d.Choice, Confidence: d.Conf, Admitted: admitted,
 		ProceedLabels: it.Proceed, Action: it.Action[d.Choice],
@@ -357,8 +586,11 @@ func toolsStatus() (string, error) {
 	}
 	target := ""
 	if path, err := buildTargetPath(); err == nil {
-		if b, err := os.ReadFile(path); err == nil {
-			target = strings.TrimSpace(string(b))
+		if b, err := readStateFile(path); err == nil {
+			id := strings.ToLower(strings.TrimSpace(string(b)))
+			if _, _, err := resolveBuildTarget(id); err == nil {
+				target = id
+			}
 		}
 	}
 	outMap := map[string]any{
@@ -375,13 +607,15 @@ func isAuditError(status string) bool {
 	return status == "malformed" || strings.HasPrefix(status, "error_")
 }
 
+var errAuditUnavailable = errors.New("audit file unavailable")
+
 func toolsAudit(limit int, errorsOnly bool) (string, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 50
 	}
-	home, err := os.UserHomeDir()
+	home, err := userHomeDir()
 	if err != nil {
-		return "", err
+		return "", errAuditUnavailable
 	}
 	path := filepath.Join(home, routerDir, routerAuditName)
 	st, err := os.Lstat(path)
@@ -389,44 +623,55 @@ func toolsAudit(limit int, errorsOnly bool) (string, error) {
 		if os.IsNotExist(err) {
 			return `{"count":0,"events":[]}`, nil
 		}
-		return "", err
+		return "", errAuditUnavailable
 	}
 	if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
-		return "", fmt.Errorf("audit path %s is not a regular file", path)
+		return "", fmt.Errorf("%w: not a regular file", errAuditUnavailable)
 	}
 	f, err := os.OpenFile(path, os.O_RDONLY|noFollowFlag|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return "", err
+		return "", errAuditUnavailable
 	}
 	defer f.Close()
 	// fstat the opened handle, not the earlier Lstat: the tail decision and the
 	// read bound must describe the inode actually opened.
 	fst, err := f.Stat()
 	if err != nil {
-		return "", err
+		return "", errAuditUnavailable
 	}
 	if !fst.Mode().IsRegular() {
-		return "", fmt.Errorf("audit path %s is not a regular file", path)
+		return "", fmt.Errorf("%w: not a regular file", errAuditUnavailable)
 	}
 	tail := fst.Size() > int64(maxHTTPFrame)
+	tailOffset := fst.Size() - int64(maxHTTPFrame)
 	if tail {
-		if _, err := f.Seek(-int64(maxHTTPFrame), io.SeekEnd); err != nil {
-			return "", err
+		if _, err := f.Seek(tailOffset, io.SeekStart); err != nil {
+			return "", errAuditUnavailable
 		}
 	}
 	data, err := io.ReadAll(io.LimitReader(f, int64(maxHTTPFrame)+1))
 	if err != nil {
-		return "", err
+		return "", errAuditUnavailable
 	}
 	if len(data) > maxHTTPFrame {
-		return "", fmt.Errorf("audit file grew during read: %s", path)
+		return "", fmt.Errorf("%w: grew during read", errAuditUnavailable)
 	}
 	if tail {
-		// Seek starts mid-line; only lines after the first newline are whole.
-		if i := strings.IndexByte(string(data), '\n'); i >= 0 {
-			data = data[i+1:]
-		} else {
-			data = nil
+		// Seek may start mid-line; drop the partial line unless the byte
+		// before the window is a newline, in which case line one is whole.
+		boundary := false
+		if tailOffset > 0 {
+			var prev [1]byte
+			if _, err := f.ReadAt(prev[:], tailOffset-1); err == nil && prev[0] == '\n' {
+				boundary = true
+			}
+		}
+		if !boundary {
+			if i := strings.IndexByte(string(data), '\n'); i >= 0 {
+				data = data[i+1:]
+			} else {
+				data = nil
+			}
 		}
 	}
 	lines := strings.Split(string(data), "\n")
@@ -436,16 +681,18 @@ func toolsAudit(limit int, errorsOnly bool) (string, error) {
 		if line == "" {
 			continue
 		}
-		var rec struct {
-			Status string `json:"status"`
-		}
-		if json.Unmarshal([]byte(line), &rec) != nil {
+		fields, ok := auditSafeFields([]byte(line))
+		if !ok {
 			continue
 		}
-		if errorsOnly && !isAuditError(rec.Status) {
+		if errorsOnly && !isAuditError(fields["status"]) {
 			continue
 		}
-		found = append(found, json.RawMessage(line))
+		raw, err := json.Marshal(fields)
+		if err != nil {
+			continue
+		}
+		found = append(found, raw)
 	}
 	out, err := json.Marshal(map[string]any{"count": len(found), "events": found})
 	return string(out), err

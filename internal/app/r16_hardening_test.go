@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/r16_hardening_test.go

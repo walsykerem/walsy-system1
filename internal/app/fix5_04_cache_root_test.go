@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/fix5_04_cache_root_test.go

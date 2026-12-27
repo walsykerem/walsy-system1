@@ -277,6 +277,37 @@ func TestUIKeyAddRefusals(t *testing.T) {
 	}
 }
 
+// A remove must follow the key the operator saw, not a list position that a
+// second tab can shift, and the sheet must carry that identity.
+func TestUIKeyRemoveUsesStableIdentity(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	h := NewDashboardHandler()
+	postFormTest(t, h, "/ui/providers", addProviderForm("KeyHost", "https://key.example/v1", "KEYHOST_KEY"))
+	for _, k := range []string{"key-a", "key-b", "key-c"} {
+		postFormTest(t, h, "/ui/providers/keys", url.Values{"name": {"KeyHost"}, "action": {"add"}, "key": {k}})
+	}
+	keys, err := loadKeys("KeyHost")
+	if err != nil || len(keys) != 3 {
+		t.Fatalf("keys = %v err = %v", keys, err)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, dashRequest(http.MethodGet, "/ui/providers/sheet?name=KeyHost", nil))
+	if !strings.Contains(rec.Body.String(), `name="id" value="`+keySlotID(keys[1])+`"`) {
+		t.Fatal("sheet did not carry the key identity")
+	}
+	// Another tab removes key-a. The stale page still shows KEY 2 for key-b,
+	// but position 2 now holds key-c.
+	postFormTest(t, h, "/ui/providers/keys", url.Values{"name": {"KeyHost"}, "action": {"remove"}, "index": {"1"}, "id": {keySlotID(keys[0])}})
+	loc := postFormTest(t, h, "/ui/providers/keys", url.Values{"name": {"KeyHost"}, "action": {"remove"}, "index": {"2"}, "id": {keySlotID(keys[1])}}).Header().Get("Location")
+	if !strings.Contains(loc, "KEY+REMOVED") {
+		t.Fatalf("stale remove: location = %q", loc)
+	}
+	left, _ := loadKeys("KeyHost")
+	if len(left) != 1 || left[0] != "key-c" {
+		t.Fatalf("after stale remove keys = %v, want key-c", left)
+	}
+}
+
 // RESET restores a baked default; a custom provider has none, so the route must
 // refuse instead of deleting the provider and orphaning its stored key.
 func TestUIEndpointResetRefusesCustomProvider(t *testing.T) {
@@ -303,6 +334,39 @@ func TestUIEndpointResetRefusesCustomProvider(t *testing.T) {
 		t.Fatal("custom provider deleted by reset")
 	}
 	if keys, _ := loadKeys("Orphan"); len(keys) != 1 {
+		t.Fatalf("reset dropped stored keys: %d", len(keys))
+	}
+}
+
+// A custom provider named exactly like the Evren alias has no baked default;
+// reset must refuse instead of deleting it and its key.
+func TestUIEndpointResetCustomEvrenIsNotBaked(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	h := NewDashboardHandler()
+	postFormTest(t, h, "/ui/providers", addProviderForm("Evren", "https://evren.example/v1", "EVREN_KEY"))
+	postFormTest(t, h, "/ui/providers/keys", url.Values{"name": {"Evren"}, "action": {"add"}, "key": {"evren-key-1"}})
+
+	view, err := providerView()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, p := range view.Providers {
+		if p.Name == "Evren" {
+			found = true
+			if p.Baked || p.DefaultBase != "" || p.CanReset {
+				t.Fatalf("custom Evren view: Baked=%v DefaultBase=%q CanReset=%v", p.Baked, p.DefaultBase, p.CanReset)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("custom Evren missing from provider view")
+	}
+	loc := postFormTest(t, h, "/ui/providers/reset", url.Values{"name": {"Evren"}}).Header().Get("Location")
+	if !strings.Contains(loc, "NO+DEFAULT+ENDPOINT+TO+RESET") {
+		t.Fatalf("custom Evren reset: location = %q", loc)
+	}
+	if keys, _ := loadKeys("Evren"); len(keys) != 1 {
 		t.Fatalf("reset dropped stored keys: %d", len(keys))
 	}
 }

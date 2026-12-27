@@ -1,0 +1,1 @@
+../../tests/testdata/internal/app/archive_legacy_test.go

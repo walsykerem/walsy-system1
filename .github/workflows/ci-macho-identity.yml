@@ -41,14 +41,14 @@ jobs:
         shell: bash
         env:
           CGO_ENABLED: "0"
-          GOFLAGS: ""
+          GOFLAGS: "-tags="
         run: |
           set -euo pipefail
           runner="$(go env GOVERSION)"
           version="$(sed -n 's/.*"toolchain":"go\([0-9.]*\) .*/\1/p' walsy-system1.digest.json)"
           [ "$runner" = "go$version" ] || { echo "runner $runner != digest toolchain go$version"; exit 1; }
           [ "$(go env GOOS)" = darwin ] && [ "$(go env GOARCH)" = arm64 ] || { echo "runner is $(go env GOOS)/$(go env GOARCH), digest pins darwin/arm64"; exit 1; }
-          GOFLAGS= CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/walsy-system1" ./cmd/walsy-system1
+          GOFLAGS='-tags=' CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/walsy-system1" ./cmd/walsy-system1
           actual="$(shasum -a 256 "$RUNNER_TEMP/walsy-system1" | awk '{print $1}')"
           size="$(stat -f %z "$RUNNER_TEMP/walsy-system1")"
           want="$(sed -n 's/.*"file_sha256":"\([0-9a-f]*\)".*/\1/p' walsy-system1.digest.json)"

@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/n17_wire_test.go

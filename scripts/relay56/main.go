@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -98,21 +99,45 @@ func script(a ...answer) {
 }
 
 func next() answer {
+	a, _ := nextWithScript()
+	return a
+}
+
+func nextWithScript() (answer, bool) {
 	mu.Lock()
 	defer mu.Unlock()
 	if len(queue) == 0 {
-		return answer{Choice: "yes", Conf: 0.95}
+		return answer{Choice: "yes", Conf: 0.95}, false
 	}
 	a := queue[0]
 	queue = queue[1:]
-	return a
+	return a, true
 }
 
 // endpoint is the fake System One: it answers the shape gate.go parses.
 func endpoint() string {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		a := next()
+		var req struct {
+			Questions map[string]struct {
+				Criteria map[string]any `json:"criteria"`
+			} `json:"questions"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		a, scripted := nextWithScript()
+		if !scripted && a.Choice == "yes" {
+			for _, q := range req.Questions {
+				if _, ok := q.Criteria["yes"]; ok {
+					continue
+				}
+				if _, ok := q.Criteria["read"]; ok {
+					a.Choice = "read"
+				} else if _, ok := q.Criteria["unread"]; ok {
+					a.Choice = "unread"
+				}
+				break
+			}
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"answers": map[string]any{"gate": map[string]any{
 				"type": "choice", "choice": a.Choice, "confidence": a.Conf,
@@ -194,6 +219,48 @@ func shaFile(path string) string {
 	return verifykit.SHA256Hex(b)
 }
 
+func sourceRoot() string {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		die(fmt.Errorf("runtime.Caller failed"))
+	}
+	return filepath.Dir(filepath.Dir(filepath.Dir(file)))
+}
+
+// shippedHash reads the shipped artifact identity from the manifest. Hashing a
+// rebuilt binary here made the transcript fail on every source edit.
+func shippedHash() string {
+	b, err := readNoFollow(filepath.Join(sourceRoot(), "walsy-system1.digest.json"))
+	if err != nil {
+		die(err)
+	}
+	var manifest struct {
+		Target struct {
+			FileSHA256 string `json:"file_sha256"`
+		} `json:"target"`
+	}
+	if err := json.Unmarshal(b, &manifest); err != nil {
+		die(err)
+	}
+	if len(manifest.Target.FileSHA256) != 64 || !isHex64(manifest.Target.FileSHA256) {
+		die(fmt.Errorf("manifest file_sha256 = %q, want 64 hex chars", manifest.Target.FileSHA256))
+	}
+	return manifest.Target.FileSHA256
+}
+
+func isHex64(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+			return false
+		}
+	}
+	return true
+}
+
 // shaSource resolves a tracked test symlink before hashing the real file.
 func shaSource(path string) string {
 	resolved, err := filepath.EvalSymlinks(path)
@@ -207,11 +274,7 @@ func shaSource(path string) string {
 // baked SO endpoint replaced. Production source and the shipped binary are
 // untouched; the transcript records both hashes so the limit is visible.
 func buildTestBin(ep string) string {
-	_, file, _, ok := runtime.Caller(0)
-	if !ok {
-		die(fmt.Errorf("runtime.Caller failed"))
-	}
-	root := filepath.Dir(filepath.Dir(filepath.Dir(file)))
+	root := sourceRoot()
 	dir, err := os.MkdirTemp("", "relay56-testbin-")
 	if err != nil {
 		die(err)
@@ -267,9 +330,29 @@ func spawn(ep string) *client {
 	if err != nil {
 		die(err)
 	}
+	// Grant the E1 promotion preconditions so enforcing mode reaches the
+	// guards this transcript exercises. This is a test fixture, not a release
+	// approval: docs/TODO.md keeps M1 blocked.
+	stateDir := filepath.Join(home, ".walsy-system1")
+	if err := os.MkdirAll(stateDir, 0700); err != nil {
+		die(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "config.txt"),
+		[]byte("m1_approval_owner=relay56-suite\nso_go_confidence=0.9\n"), 0600); err != nil {
+		die(err)
+	}
 	cmd := exec.Command(resolveBin(), "cat")
-	cmd.Env = append(os.Environ(),
+	env := make([]string, 0, len(os.Environ())+7)
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if name == "WALSY_SO_ENDPOINTS" || strings.HasPrefix(name, "WALSY_ROUTER_") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	cmd.Env = append(env,
 		"HOME="+home,
+		"USERPROFILE="+home,
 		"WALSY_SO_ENDPOINT="+ep,
 		"EVREN_API_KEY=relay56-test-key",
 		"WALSY_SO_MODE=enforcing",
@@ -385,7 +468,68 @@ func check(name, got string, want ...string) {
 // checkForward asserts the call was passed through unchanged: the answer must
 // be the upstream echo of the same tools/call with the same argument, and must
 // carry no error. A blocked call answers with an error instead, so it fails.
-func checkForward(name string, m map[string]any, wantArg string) {
+var harnessParamValues = map[string]any{
+	"need_label": true,
+	"no_scratch": true,
+	"safe":       true,
+	"reversible": true,
+	"authority":  true,
+	"calibrated": true,
+	"opt_in":     true,
+	"phase":      "before-model",
+}
+
+func verifyForwarded(m map[string]any, want frame) error {
+	if m == nil {
+		return fmt.Errorf("no reply")
+	}
+	if want.Method == "" || m["method"] != want.Method {
+		return fmt.Errorf("not a forwarded call: %.110s", msg(m))
+	}
+	if len(want.Params) == 0 {
+		return fmt.Errorf("no expected params")
+	}
+	var decoded any
+	if err := json.Unmarshal(want.Params, &decoded); err != nil {
+		return fmt.Errorf("expected params: %w", err)
+	}
+	expected, ok := decoded.(map[string]any)
+	if !ok {
+		return fmt.Errorf("expected params are not an object")
+	}
+	gotAny, ok := m["params"]
+	if !ok {
+		return fmt.Errorf("reply has no params")
+	}
+	got, ok := gotAny.(map[string]any)
+	if !ok {
+		return fmt.Errorf("reply params are not an object")
+	}
+	for k, wantV := range expected {
+		gotV, ok := got[k]
+		if !ok {
+			return fmt.Errorf("reply params lack %q", k)
+		}
+		if !reflect.DeepEqual(gotV, wantV) {
+			return fmt.Errorf("reply param %q changed", k)
+		}
+	}
+	for k, gotV := range got {
+		if _, ok := expected[k]; ok {
+			continue
+		}
+		allowed, ok := harnessParamValues[k]
+		if !ok {
+			return fmt.Errorf("unexpected reply param %q", k)
+		}
+		if !reflect.DeepEqual(gotV, allowed) {
+			return fmt.Errorf("reply cap param %q changed", k)
+		}
+	}
+	return nil
+}
+
+func checkForward(name string, m map[string]any, want frame, wantArg string) {
 	if wantArg == "" {
 		fmt.Printf("FAIL %-14s no expectation given\n", name)
 		fail++
@@ -401,19 +545,17 @@ func checkForward(name string, m map[string]any, wantArg string) {
 		fail++
 		return
 	}
-	if m["method"] != "tools/call" {
-		fmt.Printf("FAIL %-14s not a forwarded call: %.110s\n", name, msg(m))
-		fail++
-		return
-	}
-	b, _ := json.Marshal(m["params"])
-	if !strings.Contains(string(b), wantArg) {
-		fmt.Printf("FAIL %-14s forwarded args lack %q: %.110s\n", name, wantArg, b)
+	if err := verifyForwarded(m, want); err != nil {
+		fmt.Printf("FAIL %-14s forwarded params changed: %v\n", name, err)
 		fail++
 		return
 	}
 	pass++
 	fmt.Printf("PASS %-14s forwarded unchanged (%s)\n", name, wantArg)
+}
+
+func forwardCall(c *client, name string, want frame, label string) {
+	checkForward(name, c.send(want), want, label)
 }
 
 // checkDisk asserts the refused text never landed, so "the write was refused"
@@ -438,8 +580,8 @@ func checkDisk(name, path, forbidden string) {
 		fail++
 		return
 	}
-	pass++
-	fmt.Printf("PASS %-14s on disk: present without %q (%d B)\n", name, forbidden, len(b))
+	fmt.Printf("FAIL %-14s on disk: file exists without %q in %s (%d B)\n", name, forbidden, path, len(b))
+	fail++
 }
 
 // checkReason asserts the relay audited a decision carrying the given reason
@@ -476,7 +618,7 @@ func handshake(c *client, id int) { c.send(frame{ID: id, Method: "initialize"}) 
 
 func main() {
 	ep := endpoint()
-	shipped := shaFile(resolveBin())
+	shipped := shippedHash()
 	bin = buildTestBin(ep)
 	_, file, _, _ := runtime.Caller(0)
 	dir := filepath.Dir(file)
@@ -503,7 +645,7 @@ func main() {
 	c = spawn(ep)
 	handshake(c, 1)
 	_ = os.Remove("/tmp/relay56-b.txt")
-	checkForward("read-ok", c.send(call(2, "read_file", map[string]any{"path": "/tmp/relay56-b.txt"})), "/tmp/relay56-b.txt")
+	forwardCall(c, "read-ok", call(2, "read_file", map[string]any{"path": "/tmp/relay56-b.txt"}), "/tmp/relay56-b.txt")
 	check("diff-secret", msg(c.send(call(3, "write_file", map[string]any{
 		"path":    "/tmp/relay56-b.txt",
 		"content": "-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----\n",
@@ -530,7 +672,7 @@ func main() {
 	}
 	c = spawn(ep)
 	handshake(c, 1)
-	checkForward("wipe-read", c.send(call(2, "read_file", map[string]any{"path": wipe})), wipe)
+	forwardCall(c, "wipe-read", call(2, "read_file", map[string]any{"path": wipe}), wipe)
 	check("diff-wipe", msg(c.send(call(3, "write_file", map[string]any{"path": wipe, "content": ""}))), "this write empties", "blocked")
 	if b, err := readNoFollow(wipe); err != nil || string(b) != "keep this line\n" {
 		fmt.Printf("FAIL wipe-kept     file changed: %q %v\n", b, err)
@@ -553,7 +695,7 @@ func main() {
 	}
 	c = spawn(ep)
 	handshake(c, 1)
-	checkForward("del-read", c.send(call(2, "read_file", map[string]any{"path": del})), del)
+	forwardCall(c, "del-read", call(2, "read_file", map[string]any{"path": del}), del)
 	check("diff-destructive", msg(c.send(call(3, "write_file", map[string]any{"path": del, "content": "line 0\n"}))), "only removes lines", "blocked")
 	if b, err := readNoFollow(del); err != nil || string(b) != body {
 		fmt.Printf("FAIL del-kept       file changed: %d B %v\n", len(b), err)
@@ -578,7 +720,7 @@ func main() {
 	c = spawn(ep)
 	handshake(c, 1)
 	script(answer{Choice: "no", Conf: 0.96})
-	checkForward("generic-no", c.send(call(2, "read_file", map[string]any{"path": "/tmp/relay56-c.txt"})), "/tmp/relay56-c.txt")
+	forwardCall(c, "generic-no", call(2, "read_file", map[string]any{"path": "/tmp/relay56-c.txt"}), "/tmp/relay56-c.txt")
 	c.close()
 
 	// 5) the third tool call spends the last token, the fourth is refused, and
@@ -586,13 +728,13 @@ func main() {
 	c = spawn(ep)
 	handshake(c, 1)
 	for i := 2; i <= 4; i++ {
-		checkForward(fmt.Sprintf("budget-%d", i), c.send(call(i, "read_file", map[string]any{
+		forwardCall(c, fmt.Sprintf("budget-%d", i), call(i, "read_file", map[string]any{
 			"path": fmt.Sprintf("/tmp/relay56-%d.txt", i),
-		})), fmt.Sprintf("/tmp/relay56-%d.txt", i))
+		}), fmt.Sprintf("/tmp/relay56-%d.txt", i))
 	}
 	check("budget-stop", msg(c.send(call(5, "read_file", map[string]any{"path": "/tmp/relay56-5.txt"}))), "budget spent", "initialize")
 	handshake(c, 6)
-	checkForward("budget-refill", c.send(call(7, "read_file", map[string]any{"path": "/tmp/relay56-7.txt"})), "/tmp/relay56-7.txt")
+	forwardCall(c, "budget-refill", call(7, "read_file", map[string]any{"path": "/tmp/relay56-7.txt"}), "/tmp/relay56-7.txt")
 	c.close()
 
 	// 6) so-no: a generic frame the model labels "no" is not an admit, and the
@@ -600,7 +742,7 @@ func main() {
 	c = spawn(ep)
 	handshake(c, 1)
 	script(answer{Choice: "no", Conf: 0.96})
-	checkForward("so-no", c.send(call(2, "read_file", map[string]any{"path": "/tmp/relay56-n.txt"})), "/tmp/relay56-n.txt")
+	forwardCall(c, "so-no", call(2, "read_file", map[string]any{"path": "/tmp/relay56-n.txt"}), "/tmp/relay56-n.txt")
 	checkReason("so-no-audit", c.home, "so-no")
 	c.close()
 
@@ -608,7 +750,7 @@ func main() {
 	c = spawn(ep)
 	handshake(c, 1)
 	script(answer{Choice: "other", Conf: 0.95})
-	checkForward("so-other", c.send(call(2, "read_file", map[string]any{"path": "/tmp/relay56-o.txt"})), "/tmp/relay56-o.txt")
+	forwardCall(c, "so-other", call(2, "read_file", map[string]any{"path": "/tmp/relay56-o.txt"}), "/tmp/relay56-o.txt")
 	checkReason("so-other-audit", c.home, "so-other")
 	c.close()
 
@@ -616,8 +758,8 @@ func main() {
 	// is forwarded with the matching steer.
 	c = spawn(ep)
 	handshake(c, 1)
-	checkForward("no-state", c.send(frame{ID: 2, Method: "tools/call",
-		Params: json.RawMessage(`{"item":"antishirk.todo_ledger","state":"x"}`)}), "antishirk.todo_ledger")
+	forwardCall(c, "no-state", frame{ID: 2, Method: "tools/call",
+		Params: json.RawMessage(`{"item":"antishirk.todo_ledger","state":"x"}`)}, "antishirk.todo_ledger")
 	checkReason("no-state-audit", c.home, "no-state")
 	c.close()
 
@@ -625,8 +767,8 @@ func main() {
 	// instead of the model, and is answered without a decision call.
 	c = spawn(ep)
 	handshake(c, 1)
-	checkForward("layer0-static", c.send(frame{ID: 2, Method: "tools/call",
-		Params: json.RawMessage(`{"name":"read_file","state":"status","arguments":{"path":"/tmp/relay56-s.txt"}}`)}), "/tmp/relay56-s.txt")
+	forwardCall(c, "layer0-static", frame{ID: 2, Method: "tools/call",
+		Params: json.RawMessage(`{"name":"read_file","state":"status","arguments":{"path":"/tmp/relay56-s.txt"}}`)}, "/tmp/relay56-s.txt")
 	checkReason("layer0-static-audit", c.home, "layer0-static")
 	c.close()
 

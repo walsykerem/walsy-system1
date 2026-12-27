@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/diff_guard_secret_assignments_test.go

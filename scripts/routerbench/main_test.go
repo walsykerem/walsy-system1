@@ -1,0 +1,1 @@
+../../tests/testdata/scripts/routerbench/main_test.go

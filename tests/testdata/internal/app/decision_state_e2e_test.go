@@ -129,8 +129,15 @@ func checkDstReceiptChainIntegrity(t *testing.T) {
 		t.Fatalf("duplicate frame append: head=%q err=%v, want unchanged %q", h2, err, h1)
 	}
 	loaded := loadReceiptChain()
-	if loaded == nil || loaded.seq != 1 {
-		t.Fatalf("loadReceiptChain() = %+v, want seq 1", loaded)
+	if loaded == nil || loaded.seq != 1 || hex.EncodeToString(loaded.head) != h1 {
+		t.Fatalf("loadReceiptChain() = %+v, want seq 1 and head %q", loaded, h1)
+	}
+	h3, err := loaded.appendReceipt(receipt{Event: "decision", FrameID: "dst-2"})
+	if err != nil || h3 == "" || h3 == h1 {
+		t.Fatalf("append after reload: head=%q err=%v, want a new head", h3, err)
+	}
+	if reloaded := loadReceiptChain(); reloaded == nil || reloaded.seq != 2 || hex.EncodeToString(reloaded.head) != h3 {
+		t.Fatalf("second loadReceiptChain() = %+v, want seq 2 and head %q", reloaded, h3)
 	}
 
 	path, err := receiptStorePath()
@@ -155,6 +162,9 @@ func checkDstReceiptChainIntegrity(t *testing.T) {
 
 func checkDstProviderExplicitLocal(t *testing.T) {
 	home := t.TempDir()
+	if err := os.Chmod(home, 0700); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HOME", home)
 	t.Setenv("WALSY_SO_MODE", soModeAdvisory)
 	routerReset()
@@ -207,7 +217,7 @@ func checkDstComboFailover(t *testing.T) {
 	defer badBody.Close()
 	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"answers":{"gate":{}}}`))
+		_, _ = w.Write([]byte(`{"answers":{"probe":{"type":"choice","choice":"yes","confidence":0.9}}}`))
 	}))
 	defer good.Close()
 

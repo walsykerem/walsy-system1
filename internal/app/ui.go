@@ -2,11 +2,13 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"html/template"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -14,6 +16,10 @@ import (
 // This file is the entire client layer: plain forms and server-rendered pages.
 // No external assets and no client-side state; two small inline helpers only
 // (Escape closes a sheet, the combo search filters the rendered list).
+
+type uiChoice string
+
+func (e uiChoice) Error() string { return string(e) }
 
 type uiStep struct {
 	Index  int
@@ -27,6 +33,13 @@ type uiOption struct {
 	Provider string
 	Model    string
 	Active   bool
+}
+
+// uiKeySlot carries the displayed number plus the stable identity a remove
+// posts back. The number is for humans and TEST; removal follows the id.
+type uiKeySlot struct {
+	Index int
+	ID    string
 }
 
 type uiPage struct {
@@ -44,7 +57,7 @@ type uiPage struct {
 	Winner      string
 	Results     []ComboResult
 	KeyCount    int
-	KeySlots    []int
+	KeySlots    []uiKeySlot
 	BuildTarget string
 	BuildStatus string
 	// Standalone provider sheet fields mirror dashboardProvider so the shared
@@ -317,6 +330,20 @@ func uiProviderSheet(w http.ResponseWriter, r *http.Request) {
 	renderPage(w, page)
 }
 
+// uiKeySlots reads the list once so every rendered row's id belongs to the
+// number shown beside it.
+func uiKeySlots(name string) []uiKeySlot {
+	keys, err := loadKeys(name)
+	if err != nil {
+		return nil
+	}
+	slots := make([]uiKeySlot, len(keys))
+	for i, key := range keys {
+		slots[i] = uiKeySlot{Index: i + 1, ID: keySlotID(key)}
+	}
+	return slots
+}
+
 func providerSheetPage(r *http.Request) (uiPage, bool) {
 	name := r.URL.Query().Get("name")
 	view, err := providerView()
@@ -341,7 +368,7 @@ func providerSheetPage(r *http.Request) (uiPage, bool) {
 		Name:        name,
 		Models:      all[name],
 		KeyCount:    keyCount(name),
-		KeySlots:    keySlots(name),
+		KeySlots:    uiKeySlots(name),
 		Base:        provider.Base,
 		DefaultBase: provider.DefaultBase,
 		CanReset:    provider.CanReset,
@@ -349,6 +376,37 @@ func providerSheetPage(r *http.Request) (uiPage, bool) {
 		SheetMode:   true,
 		Prompt:      loadSystemPrompt(),
 	}, true
+}
+
+func withProviderKeyLock(name string, fn func(keyPath string) error) error {
+	keyPath, err := keyFilePath(name)
+	if err != nil {
+		return err
+	}
+	return withStateFileLocks([]string{"providers.txt", keyLockName(keyPath)}, func() error {
+		if view, err := providerView(); err != nil || !providerExists(view, name) {
+			return uiChoice("INVALID PROVIDER")
+		}
+		return fn(keyPath)
+	})
+}
+
+// clear must not depend on reading the key store it is about to delete.
+func withProviderKeyClearLock(name string, fn func(keyPath string) error) error {
+	keyPath, err := keyFilePath(name)
+	if err != nil {
+		return err
+	}
+	return withStateFileLocks([]string{"providers.txt", keyLockName(keyPath)}, func() error {
+		exists, err := registryProviderExists(name)
+		if err != nil {
+			return uiChoice("STATE UNAVAILABLE")
+		}
+		if !exists {
+			return uiChoice("INVALID PROVIDER")
+		}
+		return fn(keyPath)
+	})
 }
 
 func uiProviderKey(w http.ResponseWriter, r *http.Request) {
@@ -364,19 +422,39 @@ func uiProviderKey(w http.ResponseWriter, r *http.Request) {
 		uiGo(w, r, target, "INVALID PROVIDER")
 		return
 	}
-	if _, loadErr := loadKeys(name); loadErr != nil {
-		uiGo(w, r, target, "STATE UNAVAILABLE")
-		return
+	// clear deletes the file without reading it, so an unreadable key store
+	// must not trap the operator in a state they cannot clear.
+	if action != "clear" {
+		if _, loadErr := loadKeys(name); loadErr != nil {
+			uiGo(w, r, target, "STATE UNAVAILABLE")
+			return
+		}
 	}
-	if view, err := providerView(); err != nil || !providerExists(view, name) {
+	if action != "test" {
+		stateMu.Lock()
+		defer stateMu.Unlock()
+	}
+	if action == "clear" {
+		if exists, err := registryProviderExists(name); err != nil {
+			uiGo(w, r, target, "STATE UNAVAILABLE")
+			return
+		} else if !exists {
+			uiGo(w, r, target, "INVALID PROVIDER")
+			return
+		}
+	} else if view, err := providerView(); err != nil || !providerExists(view, name) {
 		uiGo(w, r, target, "INVALID PROVIDER")
 		return
 	}
 	switch action {
 	case "add":
-		stateMu.Lock()
-		err := addKey(name, form.Get("key"))
-		stateMu.Unlock()
+		key := form.Get("key")
+		err := withProviderKeyLock(name, func(string) error { return addKeyLocked(name, key) })
+		var choice uiChoice
+		if errors.As(err, &choice) {
+			uiGo(w, r, target, string(choice))
+			return
+		}
 		switch {
 		case errors.Is(err, errKeyDuplicate):
 			uiGo(w, r, target, "KEY ALREADY SAVED")
@@ -400,8 +478,8 @@ func uiProviderKey(w http.ResponseWriter, r *http.Request) {
 		}
 		uiGo(w, r, target, "KEY ADDED")
 	case "test":
-		// Read-only probe: run it without stateMu so its 2s client cannot stall
-		// every other dashboard write.
+		// The probe runs without stateMu; testProviderKey takes a short locked
+		// snapshot of the key and base so its 2s client cannot stall writes.
 		index, err := strconv.Atoi(form.Get("index"))
 		if err != nil {
 			uiGo(w, r, target, "INVALID KEY")
@@ -409,22 +487,24 @@ func uiProviderKey(w http.ResponseWriter, r *http.Request) {
 		}
 		uiGo(w, r, target, testProviderKey(name, index))
 	case "remove":
-		index, err := strconv.Atoi(form.Get("index"))
-		if err != nil {
+		id := form.Get("id")
+		if id == "" {
 			uiGo(w, r, target, "INVALID KEY")
 			return
 		}
-		stateMu.Lock()
-		removeErr := removeKeyAt(name, index-1)
-		stateMu.Unlock()
-		// A storage failure is not a bad index: only "invalid key index" is the
-		// operator's mistake. Anything else gets the same load-probe the add
-		// branch uses, so a failed write never reads as "INVALID KEY".
+		removeErr := withProviderKeyLock(name, func(string) error { return removeKeyByIDLocked(name, id) })
+		var choice uiChoice
+		if errors.As(removeErr, &choice) {
+			uiGo(w, r, target, string(choice))
+			return
+		}
+		if errors.Is(removeErr, errKeySlotStale) {
+			uiGo(w, r, target, "KEY LIST CHANGED")
+			return
+		}
+		// A storage failure gets the same load-probe the add branch uses, so a
+		// failed write never reads as "INVALID KEY".
 		if removeErr != nil {
-			if strings.Contains(removeErr.Error(), "invalid key index") {
-				uiGo(w, r, target, "INVALID KEY")
-				return
-			}
 			if _, loadErr := loadKeys(name); loadErr != nil {
 				uiGo(w, r, target, "STATE UNAVAILABLE")
 				return
@@ -434,9 +514,12 @@ func uiProviderKey(w http.ResponseWriter, r *http.Request) {
 		}
 		uiGo(w, r, target, "KEY REMOVED")
 	case "clear":
-		stateMu.Lock()
-		err := saveKey(name, "")
-		stateMu.Unlock()
+		err := withProviderKeyClearLock(name, func(keyPath string) error { return saveKeyLocked(keyPath, "") })
+		var choice uiChoice
+		if errors.As(err, &choice) {
+			uiGo(w, r, target, string(choice))
+			return
+		}
 		if err != nil {
 			uiGo(w, r, target, "STATE WRITE FAILED")
 			return
@@ -464,48 +547,85 @@ func uiProviderRemove(w http.ResponseWriter, r *http.Request) {
 		uiGo(w, r, "/", "BUILT IN PROVIDER")
 		return
 	}
-	all, err := loadModels()
+	dir, err := stateDir()
 	if err != nil {
 		uiGo(w, r, "/", "STATE UNAVAILABLE")
 		return
 	}
-	// A name with no registry line, no models and no keys is not a provider;
-	// refuse instead of reporting a removal that did nothing.
-	if view, err := providerView(); err != nil ||
-		(!providerExists(view, name) && len(all[name]) == 0 && keyCount(name) == 0) {
-		uiGo(w, r, "/", "INVALID PROVIDER")
-		return
-	}
-	path, err := keyFilePath(name)
+	keyPath, err := keyFilePath(name)
 	if err != nil {
-		uiGo(w, r, "/", "STATE UNAVAILABLE")
-		return
-	}
-	// Order matters: dependent files first, registry line last, so any failure
-	// leaves the provider listed and the rest of its state intact for a retry
-	// (removal is not atomic). Models are saved after the combo prune because a
-	// dangling combo step breaks every later run, while an empty model list does
-	// not.
-	if err := removeStateFile(path); err != nil {
 		uiGo(w, r, "/", "KEY REMOVE FAILED")
 		return
 	}
-	if err := pruneCombo(name, ""); err != nil {
-		uiGo(w, r, "/", "STATE WRITE FAILED")
-		return
-	}
-	if _, has := all[name]; has {
-		delete(all, name)
-		if err := saveModels(all); err != nil {
-			uiGo(w, r, "/", "STATE WRITE FAILED")
-			return
-		}
-	}
-	if err := removeRegistryEntry(name); err != nil {
+	regPath, err := registryPath()
+	if err != nil {
 		uiGo(w, r, "/", "PROVIDER REMOVE FAILED")
 		return
 	}
-	uiGo(w, r, "/", "PROVIDER REMOVED")
+	comboPath := filepath.Join(dir, "combo.txt")
+	modelsPath := filepath.Join(dir, "models.txt")
+	err = withStateFileLocks([]string{"combo.txt", "models.txt", "providers.txt", keyLockName(keyPath)}, func() error {
+		all, err := loadModels()
+		if err != nil {
+			return uiChoice("STATE UNAVAILABLE")
+		}
+		// A name with no registry line, no models and no keys is not a provider;
+		// refuse instead of reporting a removal that did nothing.
+		if view, err := providerView(); err != nil ||
+			(!providerExists(view, name) && len(all[name]) == 0 && keyCount(name) == 0) {
+			return uiChoice("INVALID PROVIDER")
+		}
+		snaps := make([]stateFileSnapshot, 0, 4)
+		rollback := func() {
+			for i := len(snaps) - 1; i >= 0; i-- {
+				_ = snaps[i].restore()
+			}
+		}
+		apply := func(path string, write func() error) error {
+			snap, err := snapshotStateFile(path)
+			if err != nil {
+				return err
+			}
+			snaps = append(snaps, snap)
+			return write()
+		}
+		steps, loadErr := loadCombo()
+		if loadErr != nil {
+			return uiChoice("STATE UNAVAILABLE")
+		}
+		next := pruneComboSteps(steps, name, "")
+		if len(next) != len(steps) {
+			if err := apply(comboPath, func() error { return writeComboLocked(next) }); err != nil {
+				rollback()
+				return uiChoice("STATE WRITE FAILED")
+			}
+		}
+		if _, has := all[name]; has {
+			delete(all, name)
+			if err := apply(modelsPath, func() error { return writeModelsLocked(all) }); err != nil {
+				rollback()
+				return uiChoice("STATE WRITE FAILED")
+			}
+		}
+		if err := apply(regPath, func() error { return removeRegistryEntryLocked(name) }); err != nil {
+			rollback()
+			return uiChoice("PROVIDER REMOVE FAILED")
+		}
+		if err := apply(keyPath, func() error { return removeStateFile(keyPath) }); err != nil {
+			rollback()
+			return uiChoice("KEY REMOVE FAILED")
+		}
+		return nil
+	})
+	msg := "PROVIDER REMOVED"
+	if err != nil {
+		msg = "STATE WRITE FAILED"
+		var choice uiChoice
+		if errors.As(err, &choice) {
+			msg = string(choice)
+		}
+	}
+	uiGo(w, r, "/", msg)
 }
 
 func uiProviderModel(w http.ResponseWriter, r *http.Request) {
@@ -535,48 +655,99 @@ func uiProviderModel(w http.ResponseWriter, r *http.Request) {
 		uiGo(w, r, target, "INVALID ACTION")
 		return
 	}
-	all, err := loadModels()
-	if err != nil {
+	msg := "MODEL ADDED"
+	var err error
+	if action == "remove" {
+		msg = "MODEL REMOVED"
+		err = withStateFileLocks([]string{"combo.txt", "models.txt", "providers.txt"}, func() error {
+			if view, err := providerView(); err != nil || !providerExists(view, name) {
+				return uiChoice("INVALID PROVIDER")
+			}
+			all, loadErr := loadModels()
+			if loadErr != nil {
+				return fmt.Errorf("%w: %v", errStateLoad, loadErr)
+			}
+			list := all[name]
+			index := -1
+			for i, m := range list {
+				if m == model {
+					index = i
+					break
+				}
+			}
+			if index < 0 {
+				return uiChoice("MODEL NOT FOUND")
+			}
+			steps, loadErr := loadCombo()
+			if loadErr != nil {
+				return uiChoice("STATE UNAVAILABLE")
+			}
+			next := pruneComboSteps(steps, name, model)
+			dir, dirErr := stateDir()
+			if dirErr != nil {
+				return uiChoice("STATE UNAVAILABLE")
+			}
+			comboPath := filepath.Join(dir, "combo.txt")
+			modelsPath := filepath.Join(dir, "models.txt")
+			snaps := make([]stateFileSnapshot, 0, 2)
+			rollback := func() {
+				for i := len(snaps) - 1; i >= 0; i-- {
+					_ = snaps[i].restore()
+				}
+			}
+			apply := func(path string, write func() error) error {
+				snap, err := snapshotStateFile(path)
+				if err != nil {
+					return err
+				}
+				snaps = append(snaps, snap)
+				return write()
+			}
+			if len(next) != len(steps) {
+				if writeErr := apply(comboPath, func() error { return writeComboLocked(next) }); writeErr != nil {
+					rollback()
+					return uiChoice("STATE WRITE FAILED")
+				}
+			}
+			all[name] = append(list[:index], list[index+1:]...)
+			if writeErr := apply(modelsPath, func() error { return writeModelsLocked(all) }); writeErr != nil {
+				rollback()
+				return uiChoice("STATE WRITE FAILED")
+			}
+			return nil
+		})
+	} else {
+		err = withStateFileLocks([]string{"models.txt", "providers.txt"}, func() error {
+			if view, err := providerView(); err != nil || !providerExists(view, name) {
+				return uiChoice("INVALID PROVIDER")
+			}
+			all, loadErr := loadModels()
+			if loadErr != nil {
+				return fmt.Errorf("%w: %v", errStateLoad, loadErr)
+			}
+			list := all[name]
+			for _, m := range list {
+				if m == model {
+					return uiChoice("MODEL EXISTS")
+				}
+			}
+			if len(list) >= maxModelsPerProvider {
+				return uiChoice("MODELS FULL")
+			}
+			all[name] = append(list, model)
+			return writeModelsLocked(all)
+		})
+	}
+	var choice uiChoice
+	if errors.As(err, &choice) {
+		uiGo(w, r, target, string(choice))
+		return
+	}
+	if errors.Is(err, errStateLoad) {
 		uiGo(w, r, target, "STATE UNAVAILABLE")
 		return
 	}
-	list := all[name]
-	index := -1
-	for i, m := range list {
-		if m == model {
-			index = i
-			break
-		}
-	}
-	switch {
-	case action == "remove" && index < 0:
-		uiGo(w, r, target, "MODEL NOT FOUND")
-		return
-	case action == "add" && index >= 0:
-		uiGo(w, r, target, "MODEL EXISTS")
-		return
-	case action == "add" && len(list) >= maxModelsPerProvider:
-		uiGo(w, r, target, "MODELS FULL")
-		return
-	}
-	msg := "MODEL ADDED"
-	if action == "remove" {
-		list = append(list[:index], list[index+1:]...)
-		msg = "MODEL REMOVED"
-	} else {
-		list = append(list, model)
-	}
-	all[name] = list
-	// Drop the combo entry first: a half-applied removal that leaves a step
-	// pointing at a model the provider no longer serves breaks every later run,
-	// while a dropped step for a model that survives is merely harmless.
-	if action == "remove" {
-		if err := pruneCombo(name, model); err != nil {
-			uiGo(w, r, target, "STATE WRITE FAILED")
-			return
-		}
-	}
-	if err := saveModels(all); err != nil {
+	if err != nil {
 		uiGo(w, r, target, "STATE WRITE FAILED")
 		return
 	}
@@ -659,42 +830,49 @@ func uiComboAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	provider, model := form.Get("provider"), strings.TrimSpace(form.Get("model"))
-	view, err := providerView()
-	models, err2 := loadModels()
-	if err != nil || err2 != nil || isDemoName(provider) || !providerExists(view, provider) || !validModel(model) {
-		uiGo(w, r, target, "INVALID FIELD")
-		return
-	}
-	ok = false
-	for _, m := range models[provider] {
-		if m == model {
-			ok = true
-			break
+	step := stateStep{Provider: provider, Model: model}
+	err := withStateFileLocks([]string{"combo.txt", "models.txt", "providers.txt"}, func() error {
+		view, viewErr := providerView()
+		models, modelsErr := loadModels()
+		if viewErr != nil || modelsErr != nil || isDemoName(provider) || !providerExists(view, provider) || !validModel(model) {
+			return uiChoice("INVALID FIELD")
 		}
-	}
-	if !ok {
-		uiGo(w, r, target, "INVALID FIELD")
+		ok = false
+		for _, m := range models[provider] {
+			if m == model {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return uiChoice("INVALID FIELD")
+		}
+		steps, loadErr := loadCombo()
+		if loadErr != nil {
+			return fmt.Errorf("%w: %v", errStateLoad, loadErr)
+		}
+		// Identity is the provider/model pair; Weight is only a priority hint, so
+		// a weighted stored step must still block a duplicate add.
+		for _, s := range steps {
+			if s.Provider == step.Provider && s.Model == step.Model {
+				return uiChoice("MODEL ALREADY IN COMBO")
+			}
+		}
+		if len(steps) >= maxComboSteps {
+			return uiChoice("COMBO FULL")
+		}
+		return writeComboLocked(append(steps, step))
+	})
+	var choice uiChoice
+	if errors.As(err, &choice) {
+		uiGo(w, r, target, string(choice))
 		return
 	}
-	steps, err := loadCombo()
-	if err != nil {
+	if errors.Is(err, errStateLoad) {
 		uiGo(w, r, target, "STATE UNAVAILABLE")
 		return
 	}
-	// Identity is the provider/model pair; Weight is only a priority hint, so a
-	// weighted stored step must still block a duplicate add.
-	step := stateStep{Provider: provider, Model: model}
-	for _, s := range steps {
-		if s.Provider == step.Provider && s.Model == step.Model {
-			uiGo(w, r, target, "MODEL ALREADY IN COMBO")
-			return
-		}
-	}
-	if len(steps) >= maxComboSteps {
-		uiGo(w, r, target, "COMBO FULL")
-		return
-	}
-	if err := saveCombo(append(steps, step)); err != nil {
+	if err != nil {
 		uiGo(w, r, target, "STATE WRITE FAILED")
 		return
 	}
@@ -712,39 +890,47 @@ func uiComboMove(w http.ResponseWriter, r *http.Request) {
 		uiGo(w, r, "/", "INVALID FIELD")
 		return
 	}
-	steps, err := loadCombo()
-	if err != nil || i >= len(steps) {
-		uiGo(w, r, "/", "INVALID FIELD")
+	action := form.Get("action")
+	err = updateCombo(func(steps []stateStep) ([]stateStep, error) {
+		if i >= len(steps) {
+			return nil, uiChoice("INVALID FIELD")
+		}
+		switch action {
+		case "up":
+			if i == 0 {
+				return steps, errNoComboChange
+			}
+			steps[i-1], steps[i] = steps[i], steps[i-1]
+		case "down":
+			if i == len(steps)-1 {
+				return steps, errNoComboChange
+			}
+			steps[i+1], steps[i] = steps[i], steps[i+1]
+		case "remove":
+			steps = append(steps[:i], steps[i+1:]...)
+		default:
+			return nil, uiChoice("INVALID FIELD")
+		}
+		// The combo panel promises "Order is persisted exactly as shown", and a
+		// manual move is the strongest signal of that order. comboOrder sorts by
+		// descending Weight first, so a weight set earlier through /api/combo would
+		// silently resurrect the old order after a drag: drop the hints and let the
+		// persisted line order decide.
+		for j := range steps {
+			steps[j].Weight = 0
+		}
+		return steps, nil
+	})
+	var choice uiChoice
+	if errors.As(err, &choice) {
+		uiGo(w, r, "/", string(choice))
 		return
 	}
-	switch form.Get("action") {
-	case "up":
-		if i == 0 {
-			uiGo(w, r, "/", "")
-			return
-		}
-		steps[i-1], steps[i] = steps[i], steps[i-1]
-	case "down":
-		if i == len(steps)-1 {
-			uiGo(w, r, "/", "")
-			return
-		}
-		steps[i+1], steps[i] = steps[i], steps[i+1]
-	case "remove":
-		steps = append(steps[:i], steps[i+1:]...)
-	default:
-		uiGo(w, r, "/", "INVALID FIELD")
+	if errors.Is(err, errStateLoad) {
+		uiGo(w, r, "/", "STATE UNAVAILABLE")
 		return
 	}
-	// The combo panel promises "Order is persisted exactly as shown", and a
-	// manual move is the strongest signal of that order. comboOrder sorts by
-	// descending Weight first, so a weight set earlier through /api/combo would
-	// silently resurrect the old order after a drag: drop the hints and let the
-	// persisted line order decide.
-	for j := range steps {
-		steps[j].Weight = 0
-	}
-	if err := saveCombo(steps); err != nil {
+	if err != nil {
 		uiGo(w, r, "/", "STATE WRITE FAILED")
 		return
 	}
@@ -768,21 +954,19 @@ func uiComboSheet(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func uiComboRun(w http.ResponseWriter) {
-	view, err := providerView()
+func uiComboRun(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), comboDashboardDeadline)
+	defer cancel()
+	steps, out, err := runComboSteps(ctx)
 	if err != nil {
 		renderPage(w, uiPage{Title: "Combo Run", Msg: "STATE UNAVAILABLE", ComboResultMode: true})
 		return
 	}
-	steps, err := loadCombo()
-	if err != nil {
-		renderPage(w, uiPage{Title: "Combo Run", Msg: "STATE UNAVAILABLE", ComboResultMode: true})
-		return
-	}
-	out := runComboSteps(view, steps)
 	rounds := strconv.Itoa(out.Rounds)
 	winner := out.Winner
-	if winner == "" && len(steps) == 0 {
+	if out.Canceled {
+		winner = "CANCELED"
+	} else if winner == "" && len(steps) == 0 {
 		winner = "NO COMBO STEPS TO RUN"
 	} else if winner == "" {
 		winner = "NO WINNER AFTER " + rounds + " ROUNDS"

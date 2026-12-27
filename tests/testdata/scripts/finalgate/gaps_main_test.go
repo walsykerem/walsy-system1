@@ -112,7 +112,7 @@ func TestGapScriptMain(t *testing.T) {
 	for _, want := range []string{
 		currentRunMarker,
 		fmt.Sprintf("app test functions: %d", n),
-		"lrecon digest: " + digest,
+		"artifact digest: " + digest,
 		"CLAIMTEXT " + claimTextFingerprint(claims),
 	} {
 		if !strings.Contains(out, want) {
@@ -250,8 +250,8 @@ func TestGapScriptMainRedactsSOChoiceAtSink(t *testing.T) {
 		if strings.Contains(out, sentinel) {
 			t.Fatalf("choice leaked at confidence %v:\n%s", c, out)
 		}
-		if !strings.Contains(out, "[REDACTED]") {
-			t.Fatalf("choice was not redacted at confidence %v:\n%s", c, out)
+		if !strings.Contains(out, "invalid claim answer") {
+			t.Fatalf("unknown choice was accepted at confidence %v:\n%s", c, out)
 		}
 	}
 }

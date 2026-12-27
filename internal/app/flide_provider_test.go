@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/flide_provider_test.go

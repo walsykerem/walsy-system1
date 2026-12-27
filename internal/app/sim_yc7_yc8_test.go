@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/sim_yc7_yc8_test.go

@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/sim_diff_secret_test.go

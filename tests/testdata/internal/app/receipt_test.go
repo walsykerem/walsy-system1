@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -33,6 +34,48 @@ func TestLoadReceiptChainRejectsTruncatedPopulatedStore(t *testing.T) {
 	}
 	if loadReceiptChain() != nil {
 		t.Fatal("truncated populated store must fail closed")
+	}
+}
+
+// A torn tail must not truncate a chain that already fails verification.
+func TestLoadReceiptChainKeepsBytesWhenTornTailFollowsBrokenChain(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	c := loadReceiptChain()
+	if c == nil {
+		t.Fatal("fresh chain should load")
+	}
+	if _, err := c.appendReceipt(receipt{Event: "test"}); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	path, err := receiptStorePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered := append(append([]byte(nil), valid...), []byte(`{"seq":`)...)
+	if err := os.WriteFile(path, tampered, 0600); err != nil {
+		t.Fatal(err)
+	}
+	hp, err := receiptHeadPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hp, []byte(strings.Repeat("0", 64)+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if loadReceiptChain() != nil {
+		t.Fatal("broken chain with torn tail must fail closed")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(tampered) {
+		t.Fatalf("failed load rewrote store: got %q want %q", after, tampered)
 	}
 }
 
@@ -227,6 +270,56 @@ func TestLoadReceiptChainAcceptsInitialEmptyStore(t *testing.T) {
 	if st, err := os.Lstat(lockPath); err != nil || st.Mode()&os.ModeNamedPipe == 0 {
 		t.Fatalf("lock FIFO was replaced: %v %v", err, st)
 	}
+
+	// An unsigned legacy ledger is incompatible: loading fails closed and
+	// leaves every byte untouched instead of minting a replacement key.
+	t.Run("legacy lines survive the upgrade", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		path, err := receiptStorePath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		var prev []byte
+		var lines []string
+		for i := 1; i <= 2; i++ {
+			nonce := hex.EncodeToString([]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, byte(i)})
+			body, err := canonicalJSON(legacyReceipt{
+				Seq: i, Nonce: nonce, Prev: hex.EncodeToString(prev), Event: "decision",
+				Decision: "pin", Reason: "so-admit", Method: "initialize", Bucket: "0.9",
+				ResponseID: "none",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sum := chainHash(prev, body)
+			prev = sum[:]
+			lines = append(lines, string(body))
+		}
+		original := []byte(strings.Join(lines, "\n") + "\n")
+		if err := os.WriteFile(path, original, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if c := loadReceiptChain(); c != nil {
+			t.Fatalf("unsigned legacy store loaded: %+v", c)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, original) {
+			t.Fatal("failed legacy load rewrote the store")
+		}
+		kp, err := receiptLedgerKeyPath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Lstat(kp); !os.IsNotExist(err) {
+			t.Fatalf("legacy load minted a replacement key: %v", err)
+		}
+	})
 }
 
 // A tail dropped or rewritten at a line boundary still parses as a shorter,

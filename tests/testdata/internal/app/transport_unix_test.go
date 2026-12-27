@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -209,4 +210,27 @@ func TestServeUnixConcurrencyCap(t *testing.T) {
 	}
 
 	close(release)
+}
+
+// A live listener owns the path: a second start must refuse, not unlink the
+// live socket and split clients across two servers.
+func TestListenUnixRefusesLiveSocket(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mcp.sock")
+	first, err := listenUnix(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+
+	second, err := listenUnix(path)
+	if err == nil {
+		second.Close()
+		t.Fatal("second listenUnix accepted a live socket")
+	}
+	if !strings.Contains(err.Error(), "live daemon") {
+		t.Fatalf("second listenUnix error = %v, want a live-daemon refusal", err)
+	}
+	if _, statErr := os.Lstat(path); statErr != nil {
+		t.Fatalf("live socket path vanished: %v", statErr)
+	}
 }

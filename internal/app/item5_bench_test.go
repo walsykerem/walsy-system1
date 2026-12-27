@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/item5_bench_test.go

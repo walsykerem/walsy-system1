@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/sim_so_mode_cache_test.go

@@ -14,6 +14,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	walsy "walsy-system1"
 )
 
 // v1: stdio relay. Client spawns this binary as its MCP `type:local` command
@@ -25,6 +27,7 @@ var (
 	flagListen      = flag.String("listen", "", "unix socket path or http listen addr")
 	flagUpstream    = flag.String("upstream", "", "upstream unix socket path (unix) or http(s) URL (http)")
 	flagPrintConfig = flag.Bool("print-client-config", false, "print OpenCode MCP client config and exit")
+	flagVersion     = flag.Bool("version", false, "print the release version and exit")
 	flagDashboard   = flag.Bool("dashboard", false, "run loopback combo dashboard")
 	flagDashboardIn = flag.String("dashboard-listen", "", "also serve the loopback dashboard on this port, so it comes up with the MCP server")
 )
@@ -32,6 +35,10 @@ var (
 // Main is the process entry point; cmd/walsy-system1 only calls this.
 func Main() {
 	flag.Parse()
+	if *flagVersion {
+		fmt.Println(currentVersion())
+		return
+	}
 	if *flagPrintConfig {
 		fmt.Println(opencodeMCPSnippet("walsy-system1", *flagTransport, *flagListen, *flagUpstream, *flagDashboardIn, flag.Args()))
 		return
@@ -43,38 +50,37 @@ func Main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
+	mcpOwner := true
 	if *flagTransport == "tools" {
 		claim, path, err := claimMCPInstance()
-		if errors.Is(err, errMCPInstanceLive) {
-			fmt.Fprintln(os.Stderr, err)
-			return
-		}
-		if err != nil {
+		switch {
+		case errors.Is(err, errMCPInstanceLive):
+			mcpOwner = false
+		case err != nil:
 			fmt.Fprintln(os.Stderr, "MCP instance:", err)
 			os.Exit(1)
-		}
-		defer releaseMCPInstance(path, claim)
-		// A new MCP owner starts with a clean audit view. Earlier restarts
-		// leave no log ring or audit file behind; the claim makes this once.
-		if err := clearLogs(); err != nil {
-			fmt.Fprintln(os.Stderr, "logs: clear on restart:", err)
+		default:
+			defer releaseMCPInstance(path, claim)
+			// A new MCP owner starts with a clean audit view. Earlier restarts
+			// leave no log ring or audit file behind; the claim makes this once.
+			if err := clearLogs(); err != nil {
+				fmt.Fprintln(os.Stderr, "logs: clear on restart:", err)
+			}
 		}
 	}
 	// The dashboard rides along with the MCP server instead of a boot agent:
 	// it comes up when the client starts the transport and goes down with it.
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	if *flagDashboardIn != "" && *flagTransport != "dashboard" {
-		dashboardCtx := ctx
-		if *flagTransport == "stdio" {
-			// stdio already owns SIGTERM/SIGINT to reap its child. Other
-			// transports keep the default disposition so a signal still kills
-			// the process instead of only its dashboard goroutine.
-			var stopSignals context.CancelFunc
-			dashboardCtx, stopSignals = signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
-			defer stopSignals()
+	go routerReceiptHealthLoop(ctx)
+	var cleanupDashboard func()
+	defer func() {
+		cancel()
+		if cleanupDashboard != nil {
+			cleanupDashboard()
 		}
-		startDashboardWithMCP(dashboardCtx, *flagDashboardIn)
+	}()
+	if *flagDashboardIn != "" && *flagTransport != "dashboard" && mcpOwner {
+		cleanupDashboard = startDashboardWithMCP(ctx, *flagDashboardIn)
 	}
 
 	switch *flagTransport {
@@ -97,6 +103,10 @@ func Main() {
 	}
 }
 
+func currentVersion() string {
+	return walsy.ReleaseVersion()
+}
+
 func runStdio(args []string) {
 	if len(args) < 1 {
 		fmt.Fprintln(os.Stderr, "usage: walsy-system1 [-transport stdio] <upstream MCP command> [args...]")
@@ -106,10 +116,12 @@ func runStdio(args []string) {
 	defer cancel()
 	// A signal cancels the same context as a vanished client stream, so one
 	// upstream lifecycle rule covers both: the child is always reaped.
-	sigCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer stopSignals()
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
+	defer signal.Stop(sigCh)
 
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+	cmd.WaitDelay = upstreamWaitDelay
 	// Upstream stderr shares the metric channel; give it a distinct prefix the
 	// upstream cannot forge as a session metric (metric lines start with '{').
 	cmd.Stderr = &prefixWriter{w: os.Stderr, prefix: []byte("upstream: ")}
@@ -119,33 +131,48 @@ func runStdio(args []string) {
 		fmt.Fprintln(os.Stderr, "upstream stdin:", err)
 		os.Exit(1)
 	}
-	upOut, err := cmd.StdoutPipe()
+	outR, outW, err := os.Pipe()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "upstream stdout:", err)
 		os.Exit(1)
 	}
+	cmd.Stdout = outW
 	if err := cmd.Start(); err != nil {
+		outR.Close()
+		outW.Close()
 		fmt.Fprintln(os.Stderr, "upstream start:", err)
 		os.Exit(1)
 	}
+	outW.Close()
 
 	emitMetric(metric{Seq: 1, PID: os.Getpid(), Decision: "passthrough", Reason: "shadow", Passthrough: true})
 	clientGone, relayed := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(relayed)
-		relayStdio(&notifyEOF{r: os.Stdin, gone: clientGone}, os.Stdout, upIn, upOut)
+		relayStdio(&notifyEOF{r: os.Stdin, gone: clientGone}, os.Stdout, upIn, outR)
 	}()
+	signaled := false
 	select {
 	case <-relayed:
-	case <-sigCtx.Done():
+	case <-sigCh:
+		signaled = true
 	case <-clientGone:
 		// stdin is half-closed: a well-behaved child flushes and exits. Only
 		// kill it if it still holds the relay after the drain window.
+		drain := upstreamDrainGrace
+		if upstreamWaitDelay > 0 && upstreamWaitDelay < drain {
+			drain = upstreamWaitDelay
+		}
 		select {
 		case <-relayed:
-		case <-sigCtx.Done():
-		case <-time.After(upstreamDrainGrace):
+		case <-sigCh:
+			signaled = true
+		case <-time.After(drain):
 		}
+	}
+	if signaled {
+		signal.Stop(sigCh)
+		signal.Reset(syscall.SIGTERM, syscall.SIGINT)
 	}
 	// No upstream may outlive the relay that spawned it. One cancel, one caller.
 	cancel()
@@ -153,9 +180,12 @@ func runStdio(args []string) {
 	if err := cmd.Wait(); err != nil {
 		emitMetric(metric{Seq: 2, PID: os.Getpid(), UpstreamExit: "error", Decision: "passthrough"})
 	}
+	outR.Close()
 }
 
 const upstreamDrainGrace = 2 * time.Second
+
+var upstreamWaitDelay = 2 * time.Second
 
 // notifyEOF marks a vanished client stream without killing the upstream: the
 // relay half-closes stdin first so a child can flush its last reply.
@@ -176,8 +206,9 @@ func (c *notifyEOF) Read(p []byte) (int, error) {
 // prefixWriter tags each upstream stderr Write so it cannot be mistaken for a
 // session metric line (which is always one JSON object starting with '{').
 type prefixWriter struct {
-	w      interface{ Write([]byte) (int, error) }
-	prefix []byte
+	w       interface{ Write([]byte) (int, error) }
+	prefix  []byte
+	midLine bool
 }
 
 func (p *prefixWriter) Write(b []byte) (int, error) {
@@ -187,11 +218,14 @@ func (p *prefixWriter) Write(b []byte) (int, error) {
 	// Prefix every line, not just the first: a multi-line chunk would otherwise
 	// leave unprefixed lines an upstream could pass off as metric records.
 	out := make([]byte, 0, len(b)+len(p.prefix))
-	out = append(out, p.prefix...)
-	for i, c := range b {
-		out = append(out, c)
-		if c == '\n' && i < len(b)-1 {
+	for _, c := range b {
+		if !p.midLine {
 			out = append(out, p.prefix...)
+			p.midLine = true
+		}
+		out = append(out, c)
+		if c == '\n' {
+			p.midLine = false
 		}
 	}
 	if _, err := p.w.Write(out); err != nil {
@@ -234,7 +268,12 @@ func runHTTP(addr, upstream string) {
 		fmt.Fprintln(os.Stderr, "http listen:", err)
 		os.Exit(1)
 	}
+	serveHTTPOrExit(l, upstream)
+}
+
+func serveHTTPOrExit(l net.Listener, upstream string) {
 	if err := serveHTTP(l, upstream); err != nil {
 		fmt.Fprintln(os.Stderr, "http serve:", err)
+		os.Exit(1)
 	}
 }

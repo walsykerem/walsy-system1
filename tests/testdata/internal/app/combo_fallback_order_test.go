@@ -1,9 +1,11 @@
 package app
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -63,5 +65,66 @@ func TestComboDecisionFallbackOrder(t *testing.T) {
 				t.Fatalf("provider order = %v, want %v", got, tc.wantOrder)
 			}
 		})
+	}
+	t.Run("same-endpoint-combo", func(t *testing.T) { testComboDecisionSharedEndpoint(t, false) })
+	t.Run("same-endpoint-backstop", func(t *testing.T) { testComboDecisionSharedEndpoint(t, true) })
+}
+
+func testComboDecisionSharedEndpoint(t *testing.T, backstop bool) {
+	t.Helper()
+	simGapPoolEnv(t, "advisory")
+	winner := "model-two"
+	if backstop {
+		winner = soProbeModel
+	}
+	oldTimeout := soTimeout
+	soTimeout = 2 * time.Second
+	t.Cleanup(func() { soTimeout = oldTimeout })
+
+	var mu sync.Mutex
+	var order []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Model string }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		order = append(order, req.Model)
+		mu.Unlock()
+		if req.Model != winner {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"answers":{"gate":{"type":"choice","choice":"yes","confidence":0.95}}}`))
+	}))
+	t.Cleanup(srv.Close)
+	base := srv.URL + "/v1/systemone"
+	steps := "One\tmodel-one\nOne\tmodel-one\n"
+	if backstop {
+		oldBase := soEndpointDefaultBase
+		soEndpointDefaultBase, soEndpoint = base, base
+		t.Cleanup(func() { soEndpointDefaultBase = oldBase })
+		t.Setenv("EVREN_API_KEY", "fixture-key")
+	} else {
+		steps += "One\tmodel-two\n"
+	}
+	simGapPoolCombo(t, []provider{{Name: "One", Base: base, KeyEnv: "FIX11_ONE_KEY"}}, steps)
+
+	d := askSO("combo fallback probe")
+	mu.Lock()
+	got := slices.Clone(order)
+	mu.Unlock()
+	want := []string{"model-one", winner}
+	if backstop {
+		want = []string{winner}
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("requested models = %v, want %v", got, want)
+	}
+	if d.Choice != "yes" || d.Conf != 0.95 {
+		t.Fatalf("decision = %+v, want yes/0.95", d)
 	}
 }

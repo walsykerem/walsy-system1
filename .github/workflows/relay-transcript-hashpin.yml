@@ -38,10 +38,16 @@ jobs:
 
           main_cited=$(sed -n 's/^harness: scripts\/relay56\/main\.go sha256=\([0-9a-f]\{64\}\).*/\1/p' "$transcript")
           test_cited=$(sed -n 's/^harness test: scripts\/relay56\/main_test\.go sha256=\([0-9a-f]\{64\}\).*/\1/p' "$transcript")
+          unix_cited=$(sed -n 's/^harness unix shim: scripts\/relay56\/harness_unix\.go sha256=\([0-9a-f]\{64\}\).*/\1/p' "$transcript")
+          win_cited=$(sed -n 's/^harness windows shim: scripts\/relay56\/harness_windows\.go sha256=\([0-9a-f]\{64\}\).*/\1/p' "$transcript")
           [ -n "$main_cited" ] || { echo "FAIL: no main.go harness hash in $transcript" >&2; exit 1; }
           [ -n "$test_cited" ] || { echo "FAIL: no main_test.go harness hash in $transcript" >&2; exit 1; }
+          [ -n "$unix_cited" ] || { echo "FAIL: no harness_unix.go hash in $transcript" >&2; exit 1; }
+          [ -n "$win_cited" ] || { echo "FAIL: no harness_windows.go hash in $transcript" >&2; exit 1; }
           check_hash scripts/relay56/main.go "$main_cited"
           check_hash scripts/relay56/main_test.go "$test_cited"
+          check_hash scripts/relay56/harness_unix.go "$unix_cited"
+          check_hash scripts/relay56/harness_windows.go "$win_cited"
 
           # relay56-test is a temp build the harness creates at run time and
           # never commits, so no CI checkout can hash it. Its cited hash stays a

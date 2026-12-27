@@ -3,13 +3,18 @@ package app
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 )
 
+// osExecutable is swappable so the fallback path can be tested.
+var osExecutable = os.Executable
+
 // opencodeMCPSnippet returns the JSON for mcp.servers.<name> that wires this
 // binary with the requested transport. stdio needs an upstream command to
-// proxy, so it falls back to the self-contained tools server instead of
-// printing a command that dies at startup.
+// proxy, unix needs a socket path, and an unknown transport cannot start, so
+// each falls back to the self-contained tools server instead of printing a
+// command that dies at startup.
 // Named -listen/-upstream values are emitted before positional upstream args;
 // an empty -listen is kept as an explicit "0" so the dashboard can pick a free
 // port. Only process wiring is emitted: no keys, tokens or other secrets.
@@ -20,12 +25,29 @@ func opencodeMCPSnippet(name, transport, listen, upstreamAddr, dashboardListen s
 	if transport == "" {
 		transport = "stdio"
 	}
-	if transport == "stdio" && len(upstream) == 0 {
+	switch transport {
+	case "stdio":
+		if len(upstream) == 0 {
+			transport = "tools"
+		}
+	case "unix":
+		if listen == "" {
+			transport = "tools"
+		}
+	case "http", "dashboard", "tools":
+	default:
 		transport = "tools"
 	}
-	binary, err := os.Executable()
-	if err != nil || !filepath.IsAbs(binary) {
-		binary = "walsy-system1"
+	binary, err := osExecutable()
+	if err != nil {
+		binary = os.Args[0]
+	}
+	if !filepath.IsAbs(binary) {
+		if resolved, lookErr := exec.LookPath(binary); lookErr == nil {
+			binary = resolved
+		} else if abs, absErr := filepath.Abs(binary); absErr == nil {
+			binary = abs
+		}
 	}
 	command := make([]string, 0, len(upstream)+7)
 	command = append(command, binary, "-transport", transport)

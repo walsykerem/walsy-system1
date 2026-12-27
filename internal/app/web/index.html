@@ -40,7 +40,7 @@
     <section class="config-block">
       <h2 class="config-title">WALSY-SYSTEM1 CONFIG</h2>
       <p class="sheet-note">DEFAULT ENDPOINT: {{if .DefaultBase}}{{.DefaultBase}}{{else}}NO DEFAULT ENDPOINT{{end}}</p>
-      <p class="sheet-note">Editable; {{if .CanReset}}RESET restores the default.{{else}}this endpoint has no default to reset to.{{end}} Keys are never shown.</p>
+      <p class="sheet-note">Editable; {{if .CanReset}}RESET restores the default and clears stored keys when the base changes.{{else}}this endpoint has no default to reset to.{{end}} Keys are never shown.</p>
       <form class="form config-form" method="post" action="/ui/providers/endpoint">
         <input type="hidden" name="name" value="{{.Name}}">
         <label>BASE URL
@@ -165,7 +165,7 @@
       <ul class="list">
         {{range .Providers}}
         <li class="item">
-          <a class="item-main" href="#sheet-{{urlquery .Name}}">
+          <a class="item-main" href="#sheet-{{printf "%x" .Name}}">
             <span class="item-name">{{.Name}}</span>
             {{if or .KeySet .Models}}
             <span class="item-meta">{{if .KeySet}}KEY SET{{end}}{{if .Models}} {{len .Models}} MODELS{{end}}</span>
@@ -402,7 +402,12 @@
     // A deep link (#logs) arrives with the document, before hashchange fires.
     // :target is unresolved while this inline script parses in Chrome, so read
     // the hash directly for the cold-load case.
-    var t = location.hash && document.getElementById(decodeURIComponent(location.hash.slice(1)));
+    var t = null;
+    if (location.hash) {
+      var rawHash = location.hash.slice(1);
+      try { t = document.getElementById(decodeURIComponent(rawHash)); }
+      catch (err) { t = document.getElementById(rawHash); }
+    }
     if (t) loadSheetFrame(t);
     setBackgroundInert(t);
     if (t) {
@@ -484,19 +489,16 @@
         keyBtn.disabled = true;
         fetch('/api/keytest', {method: 'POST', headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({provider: provider, model: keyModel.value})})
-          .then(function (r) { return r.json(); })
+          .then(function (r) {
+            if (!r.ok) return r.json().then(function (j) { throw new Error(j.error || ('http ' + r.status)); });
+            return r.json();
+          })
           .then(function (j) {
             keyResult.textContent = j.result || '';
-            // A model the endpoint does not serve (forbidden or missing) is
-            // worth trying the next one; a refused request (400) is the
-            // provider's answer and would fail the same way for every model.
-            if (j.status === 403 || j.status === 404) {
-              var options = keyModel.options;
-              var next = options[keyModel.selectedIndex + 1];
-              if (next) { keyModel.value = next.value; keyModel.dispatchEvent(new Event('change')); keyBtn.click(); }
-            }
           })
-          .catch(function () { keyResult.textContent = 'TEST UNAVAILABLE'; })
+          .catch(function (err) {
+            keyResult.textContent = err && err.message ? err.message : 'TEST UNAVAILABLE';
+          })
           .finally(function () { keyBtn.disabled = !keyEnabled(); });
       });
     }
@@ -642,7 +644,7 @@
 {{end}}
 
 {{define "providerSheet"}}
-<div class="sheet-backdrop" id="sheet-{{urlquery .Name}}" role="dialog" aria-modal="true" aria-label="{{.Name}}">
+<div class="sheet-backdrop" id="sheet-{{printf "%x" .Name}}" role="dialog" aria-modal="true" aria-label="{{.Name}}">
   <a class="sheet-dismiss" href="#providers" aria-label="Close sheet" tabindex="-1"></a>
   <div class="sheet">
     <div class="sheet-head">
@@ -665,10 +667,11 @@
   {{range .KeySlots}}
   <form class="key-row" method="post" action="/ui/providers/keys">
     <input type="hidden" name="name" value="{{$name}}">
-    <input type="hidden" name="index" value="{{.}}">
-    <span class="key-label">KEY {{.}}</span>
-    <button class="btn btn-small" type="submit" name="action" value="test" aria-label="Test key {{.}}">TEST</button>
-    <button class="btn btn-small" type="submit" name="action" value="remove" aria-label="Remove key {{.}}">REMOVE</button>
+    <input type="hidden" name="index" value="{{.Index}}">
+    <input type="hidden" name="id" value="{{.ID}}">
+    <span class="key-label">KEY {{.Index}}</span>
+    <button class="btn btn-small" type="submit" name="action" value="test" aria-label="Test key {{.Index}}">TEST</button>
+    <button class="btn btn-small" type="submit" name="action" value="remove" aria-label="Remove key {{.Index}}">REMOVE</button>
   </form>
   {{end}}
   <form class="form" method="post" action="/ui/providers/keys">

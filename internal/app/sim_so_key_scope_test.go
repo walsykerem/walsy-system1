@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/sim_so_key_scope_test.go

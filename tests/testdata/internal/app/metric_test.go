@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"strings"
 	"testing"
 )
 
@@ -51,5 +52,25 @@ func TestPrefixWriterTagsEveryLine(t *testing.T) {
 	want := "upstream: warn\nupstream: {\"seq\":1,\"pid\":1}\n"
 	if buf.String() != want {
 		t.Fatalf("output = %q, want %q", buf.String(), want)
+	}
+}
+
+func TestRouterV2MetricFieldsAllowlist(t *testing.T) {
+	d := RouterDecision{
+		Status:     RouterSelected,
+		Selected:   "tool.a",
+		Reason:     "highest_score",
+		Stage:      "final",
+		PolicyHash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+	}
+	m := routerV2MetricFields(&d)
+	if m.RouterV2Status != "selected" || m.RouterV2Selected != "tool.a" ||
+		m.RouterV2Reason != "highest_score" || m.RouterV2Stage != "final" ||
+		m.RouterV2PolicyHashPrefix != "0123456789ab" {
+		t.Fatalf("metric fields = %+v", m)
+	}
+	bad := RouterDecision{Status: CandidateStatus("made up"), Reason: "bad reason\nwith newline", Stage: strings.Repeat("x", 500)}
+	if got := routerV2MetricFields(&bad); got.RouterV2Status != "" || got.RouterV2Reason != "" || got.RouterV2Stage != "" {
+		t.Fatalf("disallowed values must be dropped: %+v", got)
 	}
 }

@@ -30,6 +30,23 @@ func TestToolsDecideUsesCachedTypedDecision(t *testing.T) {
 	if got := stub.count(); got != 1 {
 		t.Fatalf("SO POSTs = %d, want 1 (second frame must reuse cache)", got)
 	}
+
+	// A strict admit at 0.85 lives in the 0.8 bucket. The cache hit must keep
+	// the exact > threshold result instead of re-deciding from 0.80.
+	strictAnswer := `{"model":"clef","answers":{"gate":{"type":"choice","choice":"clear","confidence":0.85,"probabilities":{"clear":0.85,"ambiguous":0.15}}}}`
+	d2, _ := w28_env(t, strictAnswer, 0)
+	strictFrame := w28_frame(2, "strict cache clarity", `,"item":"intake.clarity"`)
+	live, cached := d2.decideFrame(strictFrame), d2.decideFrame(strictFrame)
+	for name, dec := range map[string]soDecision{"live": live.LastDecision, "cached": cached.LastDecision} {
+		text := toolsDecideWithBridge("intake.clarity", "strict cache clarity", "", true, d2, dec)
+		var reply map[string]any
+		if err := json.Unmarshal([]byte(text), &reply); err != nil {
+			t.Fatalf("%s strict reply not JSON: %q: %v", name, text, err)
+		}
+		if admitted, _ := reply["admitted"].(bool); !admitted {
+			t.Fatalf("%s strict admit flipped to refused: %v", name, reply)
+		}
+	}
 }
 
 // A terminal abstain must keep its typed answer across a cache hit; otherwise

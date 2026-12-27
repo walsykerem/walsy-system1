@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 const testSecret = "sk-test-DO-NOT-LEAK-928374"
@@ -329,7 +330,7 @@ func TestDemoModelsNeverPersisted(t *testing.T) {
 
 func getJSONTest(t *testing.T, url string, v any) int {
 	t.Helper()
-	resp, err := http.Get(url)
+	resp, err := authHTTPGet(url)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -391,6 +392,62 @@ func writeSOConfigForTest(t *testing.T, body string, mode os.FileMode) string {
 	return path
 }
 
+func TestSOConfigReaderParity(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	path := writeSOConfigForTest(t, strings.Join([]string{
+		"# comment",
+		" so_mode = enforcing ",
+		"dup=first",
+		"dup= second ",
+		"value=a=b=c",
+		"blank=   ",
+		strings.Repeat("k", 65) + "=dropped",
+		"noequals",
+	}, "\r\n"), 0600)
+	want := map[string]string{"so_mode": "enforcing", "dup": "second", "value": "a=b=c", "blank": ""}
+	strict, err := readSOConfigStrict()
+	if err != nil {
+		t.Fatalf("readSOConfigStrict: %v", err)
+	}
+	loose := readSOConfig()
+	if len(strict) != len(want) || len(loose) != len(want) {
+		t.Fatalf("config sizes strict=%d loose=%d, want %d", len(strict), len(loose), len(want))
+	}
+	for key, value := range want {
+		if strict[key] != value || loose[key] != value {
+			t.Fatalf("%s strict=%q loose=%q, want %q", key, strict[key], loose[key], value)
+		}
+		if got := ReadSOConfigValue(path, key); got != value {
+			t.Fatalf("ReadSOConfigValue(%s) = %q, want %q", key, got, value)
+		}
+	}
+	if got := ReadSOConfigValue(path, "missing"); got != "" {
+		t.Fatalf("ReadSOConfigValue(missing) = %q, want empty", got)
+	}
+	dir := filepath.Dir(path)
+	if err := os.Chmod(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if got := ReadSOConfigValue(path, "so_mode"); got != "" {
+		t.Fatalf("ReadSOConfigValue on permissive dir = %q, want empty", got)
+	}
+	if _, err := readSOConfigStrict(); err == nil {
+		t.Fatal("readSOConfigStrict accepted permissive dir")
+	}
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if got := ReadSOConfigValue(path, "so_mode"); got != "" {
+		t.Fatalf("ReadSOConfigValue on permissive file = %q, want empty", got)
+	}
+	if _, err := readSOConfigStrict(); err == nil {
+		t.Fatal("readSOConfigStrict accepted permissive file")
+	}
+}
+
 // validKey is the field shape check used by the sheet handler; "" is the
 // keep/clear sentinel there, so storage boundaries reject empty instead.
 func TestAddKeyRejectsMultilineKey(t *testing.T) {
@@ -443,7 +500,7 @@ func TestSheetModelReplacementPrunesCombo(t *testing.T) {
 	s, _ := dashboardTestServer(t)
 
 	if code := postJSONTest(t, s.URL+"/api/providers/sheet", sheetProviderRequest{
-		Name: "Evren System One", Models: []string{"m1", "m2"},
+		Name: "Evren System One", Key: "sk-old", Models: []string{"m1", "m2"},
 	}, nil); code != http.StatusOK {
 		t.Fatalf("sheet add: %d", code)
 	}
@@ -457,10 +514,28 @@ func TestSheetModelReplacementPrunesCombo(t *testing.T) {
 		t.Fatalf("combo before prune = %v (%v)", combo, err)
 	}
 
-	if code := postJSONTest(t, s.URL+"/api/providers/sheet", sheetProviderRequest{
-		Name: "Evren System One", Models: []string{"m1"},
-	}, nil); code != http.StatusOK {
-		t.Fatalf("sheet replace: %d", code)
+	_, _, comboPath, _ := statePaths(t)
+	if err := os.Chmod(comboPath, 0644); err != nil {
+		t.Fatal(err)
+	}
+	replace := sheetProviderRequest{Name: "Evren System One", Key: "sk-new", Models: []string{"m1"}}
+	if code := postJSONTest(t, s.URL+"/api/providers/sheet", replace, nil); code != http.StatusBadRequest {
+		t.Fatalf("sheet replace with unavailable combo: %d", code)
+	}
+	if models, err := loadModels(); err != nil || len(models["Evren System One"]) != 2 {
+		t.Fatalf("failed sheet replace changed models = %v (err %v)", models, err)
+	}
+	if keys, err := loadKeys("Evren System One"); err != nil || len(keys) != 1 || keys[0] != "sk-old" {
+		t.Fatalf("failed sheet replace changed keys = %v (err %v)", keys, err)
+	}
+	if err := os.Chmod(comboPath, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if combo, err := loadCombo(); err != nil || len(combo) != 2 {
+		t.Fatalf("failed sheet replace changed combo = %v (err %v)", combo, err)
+	}
+	if code := postJSONTest(t, s.URL+"/api/providers/sheet", replace, nil); code != http.StatusOK {
+		t.Fatalf("sheet replace retry: %d", code)
 	}
 	combo, err := loadCombo()
 	if err != nil {
@@ -468,6 +543,63 @@ func TestSheetModelReplacementPrunesCombo(t *testing.T) {
 	}
 	if len(combo) != 1 || combo[0].Provider != "Evren System One" || combo[0].Model != "m1" {
 		t.Fatalf("combo after sheet drop = %v, want only m1", combo)
+	}
+	if models, err := loadModels(); err != nil || len(models["Evren System One"]) != 1 || models["Evren System One"][0] != "m1" {
+		t.Fatalf("models after sheet drop = %v (err %v), want only m1", models, err)
+	}
+	if keys, err := loadKeys("Evren System One"); err != nil || len(keys) != 2 || keys[0] != "sk-old" || keys[1] != "sk-new" {
+		t.Fatalf("keys after sheet drop = %v (err %v), want both", keys, err)
+	}
+	t.Run("key write failure rollback", testSheetRollbackOnKeyWriteFailure)
+}
+
+func testSheetRollbackOnKeyWriteFailure(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	s, _ := dashboardTestServer(t)
+	if code := postJSONTest(t, s.URL+"/api/providers/sheet", sheetProviderRequest{
+		Name: "Evren System One", Key: "sk-old", Models: []string{"m1", "m2"},
+	}, nil); code != http.StatusOK {
+		t.Fatalf("sheet add: %d", code)
+	}
+	if code := postJSONTest(t, s.URL+"/api/combo", map[string]any{"steps": []comboStepJSON{
+		{Provider: "Evren System One", Model: "m1"},
+		{Provider: "Evren System One", Model: "m2"},
+	}}, nil); code != http.StatusOK {
+		t.Fatalf("combo save: %d", code)
+	}
+	keysDir := keysDirForHome(t)
+	if err := os.Chmod(keysDir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(keysDir, 0700) })
+	replace := sheetProviderRequest{Name: "Evren System One", Key: "sk-new", Models: []string{"m1"}}
+	if code := postJSONTest(t, s.URL+"/api/providers/sheet", replace, nil); code != http.StatusBadRequest {
+		t.Fatalf("sheet replace with unwritable keys dir: %d", code)
+	}
+	if err := os.Chmod(keysDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if models, err := loadModels(); err != nil || len(models["Evren System One"]) != 2 {
+		t.Fatalf("failed key write left models = %v (err %v), want [m1 m2]", models, err)
+	}
+	if combo, err := loadCombo(); err != nil || len(combo) != 2 {
+		t.Fatalf("failed key write left combo = %v (err %v), want two steps", combo, err)
+	}
+	if keys, err := loadKeys("Evren System One"); err != nil || len(keys) != 1 || keys[0] != "sk-old" {
+		t.Fatalf("failed key write left keys = %v (err %v), want sk-old", keys, err)
+	}
+	if code := postJSONTest(t, s.URL+"/api/providers/sheet", replace, nil); code != http.StatusOK {
+		t.Fatalf("sheet replace retry: %d", code)
+	}
+	if models, err := loadModels(); err != nil || len(models["Evren System One"]) != 1 || models["Evren System One"][0] != "m1" {
+		t.Fatalf("models after retry = %v (err %v), want only m1", models, err)
+	}
+	if combo, err := loadCombo(); err != nil || len(combo) != 1 || combo[0].Model != "m1" {
+		t.Fatalf("combo after retry = %v (err %v), want only m1", combo, err)
+	}
+	if keys, err := loadKeys("Evren System One"); err != nil || len(keys) != 2 || keys[1] != "sk-new" {
+		t.Fatalf("keys after retry = %v (err %v), want sk-new", keys, err)
 	}
 }
 
@@ -547,5 +679,52 @@ func TestLoadKeysToleratesCRLFFile(t *testing.T) {
 	}
 	if n := keyCount(name); n != 2 {
 		t.Fatalf("keyCount = %d, want 2", n)
+	}
+}
+
+func TestProviderModelRemoveWaitsForComboWithoutHoldingModelsLock(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const provider = "Evren System One"
+	if err := saveModels(map[string][]string{provider: {"m1"}}); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := stateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	comboHeld := make(chan struct{})
+	releaseCombo := make(chan struct{})
+	go func() {
+		_ = withStateFileNamedLock("combo.txt", func() error {
+			close(comboHeld)
+			<-releaseCombo
+			return nil
+		})
+	}()
+	<-comboHeld
+	form := "name=Evren+System+One&action=remove&model=m1"
+	req := httptest.NewRequest(http.MethodPost, "/ui/providers/models", strings.NewReader(form))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		uiProviderModel(httptest.NewRecorder(), req)
+	}()
+	time.Sleep(100 * time.Millisecond)
+	if err := withStateFileLock(filepath.Join(dir, "models.txt"), 100*time.Millisecond, func() error { return nil }); err != nil {
+		close(releaseCombo)
+		<-done
+		t.Fatalf("models lock held while waiting for combo: %v", err)
+	}
+	close(releaseCombo)
+	<-done
+	all, err := loadModels()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range all[provider] {
+		if m == "m1" {
+			t.Fatal("model was not removed")
+		}
 	}
 }

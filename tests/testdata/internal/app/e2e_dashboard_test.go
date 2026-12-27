@@ -211,6 +211,21 @@ func TestDshClearDropsRotatedAuditTail(t *testing.T) {
 		t.Fatalf("rotation precondition failed: %v", err)
 	}
 
+	lf, err := lockAuditFile(live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		defer unlockAuditFile(lf)
+		blocked := feReq(t, c, http.MethodPost, srv.URL+"/api/logs/clear", nil, "")
+		if blocked.code != http.StatusBadRequest {
+			t.Fatalf("clear while audit lock is held = %d %s, want 400", blocked.code, blocked.body)
+		}
+	}()
+	if st, err := os.Stat(live + ".1"); err != nil || st.Size() != routerAuditMaxBytes+1 {
+		t.Fatalf("locked clear changed rotated audit tail: %v", err)
+	}
+
 	cleared := feReq(t, c, http.MethodPost, srv.URL+"/api/logs/clear", nil, "")
 	if cleared.code != http.StatusOK {
 		t.Fatalf("POST /api/logs/clear = %d %s", cleared.code, cleared.body)
@@ -224,6 +239,24 @@ func TestDshClearDropsRotatedAuditTail(t *testing.T) {
 	if st, err := os.Stat(live); err == nil && st.Size() != 0 {
 		t.Errorf("live audit size after clear = %d, want 0", st.Size())
 	}
+
+	t.Run("failed clear preserves history", func(t *testing.T) {
+		logCall("dsh", "OK", time.Millisecond, 7, 9, nil)
+		if err := os.Rename(live, live+".1"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(live, 0700); err != nil {
+			t.Fatal(err)
+		}
+		failed := feReq(t, c, http.MethodPost, srv.URL+"/api/logs/clear", nil, "")
+		if failed.code != http.StatusBadRequest {
+			t.Fatalf("failed clear = %d %s, want 400", failed.code, failed.body)
+		}
+		totals, entries := logsView()
+		if _, err := os.Stat(live + ".1"); err != nil || totals.Calls != 1 || len(entries) != 1 {
+			t.Fatalf("failed clear lost history: calls=%d, entries=%d, rotated file error=%v", totals.Calls, len(entries), err)
+		}
+	})
 }
 
 // TestDshPromptAddCapBoundary: the byte caps are inclusive; one byte over is
@@ -293,8 +326,10 @@ func TestDshPromptPostCapsMatchAdd(t *testing.T) {
 }
 
 // TestDshPromptsLoadToleratesHostileFile: a corrupt, oversized, oddly
-// permissioned or symlinked prompts.json must degrade to "no prompts", never a
-// panic or a 500.
+// permissioned or symlinked prompts.json must degrade to "no prompts" in
+// loadPrompts, never a panic. The API reports the unreadable file as an error
+// instead of presenting it as an empty operator state; null and an empty file
+// are readable states and keep answering 200.
 func TestDshPromptsLoadToleratesHostileFile(t *testing.T) {
 	valid := []byte(`[{"name":"keep","text":"body"}]`)
 	cases := []struct {
@@ -349,8 +384,16 @@ func TestDshPromptsLoadToleratesHostileFile(t *testing.T) {
 				}
 			}()
 			r := feGet(t, c, srv, "/api/prompts")
-			if r.code != http.StatusOK {
-				t.Fatalf("GET /api/prompts on %s = %d %s", tc.label, r.code, r.body)
+			want := http.StatusInternalServerError
+			switch tc.label {
+			case "null", "empty file":
+				want = http.StatusOK
+			}
+			if r.code != want {
+				t.Fatalf("GET /api/prompts on %s = %d %s, want %d", tc.label, r.code, r.body, want)
+			}
+			if want != http.StatusOK {
+				return
 			}
 			var ps []Prompt
 			if err := json.Unmarshal([]byte(r.body), &ps); err != nil {
@@ -546,15 +589,17 @@ func TestDashSavePromptsKeepsUnreadableBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	corrupt := []byte("not json at all")
-	if err := os.WriteFile(path, corrupt, 0o600); err != nil {
-		t.Fatal(err)
+	for i := 0; i < 3; i++ {
+		if err := os.WriteFile(path, corrupt, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := savePrompts([]Prompt{{Name: "sim", Text: "alpha"}}); err != nil {
+			t.Fatalf("save %d over a corrupt file failed: %v", i+1, err)
+		}
 	}
-	if err := savePrompts([]Prompt{{Name: "sim", Text: "alpha"}}); err != nil {
-		t.Fatalf("save over a corrupt file failed: %v", err)
-	}
-	all, err := filepath.Glob(path + ".corrupt-*")
+	all, err := filepath.Glob(path + ".corrupt*")
 	if err != nil || len(all) != 1 {
-		t.Fatalf("no single backup of the unreadable file: %v %v", all, err)
+		t.Fatalf("backups = %v (%v), want one bounded backup", all, err)
 	}
 	if got, err := os.ReadFile(all[0]); err != nil || string(got) != string(corrupt) {
 		t.Fatalf("backup = %q (%v), want the original bytes", got, err)

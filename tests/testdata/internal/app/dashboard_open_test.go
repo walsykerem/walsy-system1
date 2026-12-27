@@ -60,7 +60,7 @@ func TestDashboardAutoOpensOnceForLiveOwner(t *testing.T) {
 	logPath := fakeDashboardOpener(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	startDashboardWithMCP(ctx, "0")
+	startTestDashboard(t, ctx, cancel)
 	addr, ok := mcpDashboardAddr.Load().(string)
 	if !ok || addr == "" {
 		t.Fatal("dashboard addr was not published")
@@ -73,7 +73,7 @@ func TestDashboardAutoOpensOnceForLiveOwner(t *testing.T) {
 	if urls[0] != wantURL {
 		t.Fatalf("opened URL = %q, want %q", urls[0], wantURL)
 	}
-	resp, err := http.Get(wantURL)
+	resp, err := authHTTPGet(wantURL)
 	if err != nil {
 		t.Fatalf("GET %q: %v", wantURL, err)
 	}
@@ -84,7 +84,7 @@ func TestDashboardAutoOpensOnceForLiveOwner(t *testing.T) {
 
 	otherCtx, otherCancel := context.WithCancel(context.Background())
 	defer otherCancel()
-	startDashboardWithMCP(otherCtx, "0")
+	startTestDashboard(t, otherCtx, otherCancel)
 	time.Sleep(300 * time.Millisecond)
 	if got := openedURLs(logPath); len(got) != 1 {
 		t.Fatalf("opener called %d times, want 1: %v", len(got), got)
@@ -96,7 +96,7 @@ func TestDashboardOpenOptOut(t *testing.T) {
 	t.Setenv(dashboardOpenOptOut, "1")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	startDashboardWithMCP(ctx, "0")
+	startTestDashboard(t, ctx, cancel)
 	time.Sleep(300 * time.Millisecond)
 	if got := openedURLs(logPath); len(got) != 0 {
 		t.Fatalf("opener called despite opt-out: %v", got)
@@ -118,7 +118,7 @@ func TestDashboardOpenReclaimsStaleClaim(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	startDashboardWithMCP(ctx, "0")
+	startTestDashboard(t, ctx, cancel)
 	waitForOpenedURLs(t, logPath, 1)
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -141,11 +141,22 @@ func TestDashboardOpenReleasesClaimAfterShutdown(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	startDashboardWithMCP(ctx, "0")
+	startTestDashboard(t, ctx, cancel)
 	waitForOpenedURLs(t, logPath, 1)
 	addr := mcpDashboardAddr.Load().(string)
-	if !dashboardClaimMatches(path, addr) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claim dashboardClaim
+	if err := json.Unmarshal(b, &claim); err != nil {
+		t.Fatal(err)
+	}
+	if !dashboardClaimMatches(path, addr, claim.Nonce) {
 		t.Fatal("claim file does not match live dashboard owner")
+	}
+	if dashboardClaimMatches(path, addr, claim.Nonce+"x") {
+		t.Fatal("stale nonce matched the live claim")
 	}
 	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0600 {
 		t.Fatalf("claim mode = %v, err = %v", st, err)
@@ -159,8 +170,27 @@ func TestDashboardOpenReleasesClaimAfterShutdown(t *testing.T) {
 
 	nextCtx, nextCancel := context.WithCancel(context.Background())
 	defer nextCancel()
-	startDashboardWithMCP(nextCtx, "0")
+	startTestDashboard(t, nextCtx, nextCancel)
 	waitForOpenedURLs(t, logPath, 2)
+}
+
+func TestDashboardOpenExplicitCleanupRemovesClaim(t *testing.T) {
+	logPath := fakeDashboardOpener(t)
+	path, err := dashboardClaimPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cleanup := startDashboardWithMCP(ctx, "0")
+	waitForOpenedURLs(t, logPath, 1)
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("claim file missing before cleanup: %v", err)
+	}
+	cleanup()
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("claim file survived explicit cleanup: %v", err)
+	}
 }
 
 func TestDashboardOpenDoesNotReleaseForeignClaim(t *testing.T) {
@@ -171,7 +201,7 @@ func TestDashboardOpenDoesNotReleaseForeignClaim(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	startDashboardWithMCP(ctx, "0")
+	startTestDashboard(t, ctx, cancel)
 	waitForOpenedURLs(t, logPath, 1)
 	foreign, err := json.Marshal(dashboardClaim{PID: -1, Addr: "127.0.0.1:1", ClaimedAt: time.Now().Unix()})
 	if err != nil {
@@ -190,6 +220,17 @@ func TestDashboardOpenDoesNotReleaseForeignClaim(t *testing.T) {
 	if string(got) != string(foreign) {
 		t.Fatalf("foreign claim changed: %s", got)
 	}
+}
+
+// startTestDashboard cancels and waits for claim release before t.TempDir
+// cleanup runs, so a shutdown write never races RemoveAll.
+func startTestDashboard(t *testing.T, ctx context.Context, cancel context.CancelFunc) {
+	t.Helper()
+	cleanup := startDashboardWithMCP(ctx, "0")
+	t.Cleanup(func() {
+		cancel()
+		cleanup()
+	})
 }
 
 func waitForClaimReleased(t *testing.T, path string) {

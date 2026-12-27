@@ -63,6 +63,12 @@ func TestResolveFailsClosed(t *testing.T) {
 	if err := resolve(claim{"K", "see internal/app/decision_bridge.go:99999"}); err == nil {
 		t.Fatal("out-of-range cited line did not fail closed")
 	}
+	if err := resolve(claim{"K", "see internal/app/decision_bridge.go:0"}); err == nil {
+		t.Fatal("zero cited line did not fail closed")
+	}
+	if err := resolve(claim{"K", "see internal/app/decision_bridge.go:0-1"}); err == nil {
+		t.Fatal("zero-start cited range did not fail closed")
+	}
 	// A real file and a real line are not evidence: the window around the cited
 	// line has to name something the claim names. A blank window must fail.
 	dir := t.TempDir()
@@ -115,12 +121,12 @@ func TestResolveRejectsStaleK12Digest(t *testing.T) {
 	}
 	k12 := filepath.Join(evdir, "K12.txt")
 	write := func(digest string) {
-		body := "FINALGATE RUN CURRENT\napp test functions: 886\nlrecon digest: " + digest + "\nPASS 9/10, skipped: 9\nEXIT=0\n"
+		body := "FINALGATE RUN CURRENT\napp test functions: 886\nartifact digest: " + digest + "\nPASS 9/10, skipped: 9\nEXIT=0\n"
 		if err := os.WriteFile(k12, []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	claimText := "lrecon digest equal to walsy-system1.digest.json:1; cited scripts/finalgate/evidence/K12.txt"
+	claimText := "artifact digest equal to walsy-system1.digest.json:1; cited scripts/finalgate/evidence/K12.txt"
 	write(stale)
 	t.Chdir(dir)
 	if err := resolve(claim{"K12", claimText}); err == nil || !strings.Contains(err.Error(), "evidence stale") {

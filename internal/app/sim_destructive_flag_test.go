@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/sim_destructive_flag_test.go

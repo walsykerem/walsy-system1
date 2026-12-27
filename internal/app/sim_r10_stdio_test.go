@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/sim_r10_stdio_test.go

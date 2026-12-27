@@ -20,12 +20,13 @@ ok() { echo "PASS $1"; pass=$((pass + 1)); }
 no() { echo "FAIL $1"; fail=$((fail + 1)); }
 sk() { echo "SKIP $1"; skips=$((skips + 1)); }
 
-# 1. Test inventory floor: 750+ checker tests must be discoverable (758 at
-# fix8). The floor catches mass deletion, not small edits.
+# 1. Test inventory floor: 757+ checker tests must be discoverable (757 after
+# the fix14 sim_/fix prune dropped the redundant duplicate copies). The floor
+# catches mass deletion, not small edits.
 # Count the repo's own sources, not `go test -list ./...`: that output silently
 # shrinks to the packages that happen to compile (24 vs 516 under contention).
 n="$(grep -h '^func Test' internal/app/*_test.go 2>/dev/null | wc -l | tr -d ' ')" || n=0
-if [ "$n" -ge 758 ]; then ok "tests>=758 ($n)"; else no "tests>=758 ($n)"; fi
+if [ "$n" -ge 757 ]; then ok "tests>=757 ($n)"; else no "tests>=757 ($n)"; fi
 
 # 2. Cache dir wiped on both stdin transports, persistent state untouched.
 # Both tests pin TMPDIR/HOME to their own t.TempDir(); nothing here shares a path.

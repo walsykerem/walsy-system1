@@ -462,3 +462,19 @@ func auditChain(t *testing.T) string {
 	}
 	return string(b)
 }
+
+func TestAboveLowR3H1ReceiptUsesComboCandidateIdentity(t *testing.T) {
+	pinned := &sessionIdentity{keySet: true, pin: bytes.Repeat([]byte{1}, 32), endpoint: "https://pinned.example/v1", valid: true}
+	cand := soCandidate{Base: "https://combo.example/v1", Key: "combo-key"}
+	want := candidateIdentity(cand)
+	first := routeResult{Decision: decPin, Reason: "so-admit",
+		LastDecision: soDecision{Choice: "yes", Identity: want}}
+	got := decisionReceiptIdentity(pinned, first)
+	if got == nil || !bytes.Equal(got.pin, want.pin) || got.endpoint != cand.Base || bytes.Equal(got.pin, pinned.pin) {
+		t.Fatalf("receipt identity = %+v, want combo candidate pin %x endpoint %s", got, want.pin, cand.Base)
+	}
+	skip := decisionReceiptIdentity(pinned, routeResult{Decision: decPin, Reason: "so-admit"})
+	if skip == nil || !bytes.Equal(skip.pin, pinned.pin) {
+		t.Fatalf("skip receipt identity = %+v, want pinned pin", skip)
+	}
+}

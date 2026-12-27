@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"embed"
 	"encoding/json"
@@ -9,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"mime"
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,6 +28,7 @@ type dashboardProvider struct {
 	Base        string   `json:"base"`
 	KeyEnv      string   `json:"key_env"`
 	Baked       bool     `json:"baked"`
+	Cost        int      `json:"cost"`
 	Models      []string `json:"models"`
 	KeySet      bool     `json:"keySet"`
 	KeyCount    int      `json:"-"`
@@ -75,6 +77,15 @@ func isBakedName(name string) bool {
 	return false
 }
 
+// bakedDefaultBase is the default only for a baked provider: the Evren alias
+// in bakedBase must not make a custom provider named Evren look resettable.
+func bakedDefaultBase(name string) string {
+	if !isBakedName(name) {
+		return ""
+	}
+	return bakedBase(name)
+}
+
 // providerView tolerates a missing state file, but a corrupt or rejected state
 // must surface in the API response instead of being hidden.
 func providerView() (providersResponse, error) {
@@ -102,9 +113,9 @@ func providerView() (providersResponse, error) {
 			slots = append(slots, i)
 		}
 		out.Providers = append(out.Providers, dashboardProvider{
-			Name: p.Name, Base: p.Base, KeyEnv: p.KeyEnv, Baked: baked,
+			Name: p.Name, Base: p.Base, KeyEnv: p.KeyEnv, Baked: baked, Cost: p.Cost,
 			Models: list, KeySet: count > 0, KeyCount: count, KeySlots: slots,
-			DefaultBase: bakedBase(p.Name), CanReset: overrides[p.Name] && bakedBase(p.Name) != "",
+			DefaultBase: bakedDefaultBase(p.Name), CanReset: overrides[p.Name] && bakedDefaultBase(p.Name) != "",
 		})
 		if !baked {
 			out.CustomSlot = p.Name
@@ -122,6 +133,19 @@ func providerExists(view providersResponse, name string) bool {
 	return false
 }
 
+func registryProviderExists(name string) (bool, error) {
+	list, err := loadRegistry()
+	if err != nil {
+		return false, err
+	}
+	for _, p := range list {
+		if p.Name == name {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func providerBase(view providersResponse, name string) string {
 	for _, p := range view.Providers {
 		if p.Name == name {
@@ -129,6 +153,15 @@ func providerBase(view providersResponse, name string) string {
 		}
 	}
 	return ""
+}
+
+func providerCost(view providersResponse, name string) int {
+	for _, p := range view.Providers {
+		if p.Name == name {
+			return p.Cost
+		}
+	}
+	return 0
 }
 
 // saveCustomProvider upserts one registry line without touching the others.
@@ -151,39 +184,80 @@ func saveCustomProvider(name, base, keyEnv string) error {
 	default:
 		return fmt.Errorf("base rejected: %s", baseRejectReason(base))
 	}
-	path, err := registryPath()
+	keyPath, err := keyFilePath(name)
 	if err != nil {
 		return err
 	}
-	data, err := readRegistryData(path)
-	if err != nil {
-		return err
-	}
-	lines, err := parseRegistryLines(data)
-	if err != nil {
-		return err
-	}
-	next := provider{Name: name, Base: base, KeyEnv: keyEnv}
-	if soMode() == soModeEnforcing && soProviderOverrideDeniedLine(next) {
-		// loadRegistry already drops such a line; refusing the write keeps the
-		// operator from believing a baked provider was replaced.
-		return fmt.Errorf("baked provider override denied in enforcing mode")
-	}
-	found := false
-	for i := range lines {
-		if lines[i].Name == name {
-			// The form has no cost field; replacing a line must not silently
-			// drop an explicit loopback slot marker.
-			next.Cost = lines[i].Cost
-			lines[i] = next
-			found = true
-			break
+	return withStateFileLocks([]string{"providers.txt", keyLockName(keyPath)}, func() error {
+		path, err := registryPath()
+		if err != nil {
+			return err
 		}
+		data, err := readRegistryData(path)
+		if err != nil {
+			return err
+		}
+		// A poisoned line must not block overwriting its own provider: the
+		// rewrite below writes only the lines that still parse.
+		lines, _, err := parseRegistryLinesForEdit(data)
+		if err != nil {
+			return err
+		}
+		next := provider{Name: name, Base: base, KeyEnv: keyEnv}
+		if soMode() == soModeEnforcing && soProviderOverrideDeniedLine(next) {
+			// loadRegistry already drops such a line; refusing the write keeps the
+			// operator from believing a baked provider was replaced.
+			return fmt.Errorf("baked provider override denied in enforcing mode")
+		}
+		prevBase := bakedBase(name)
+		for _, p := range lines {
+			if p.Name == name {
+				// The form has no cost or meta field; replacing a line must not
+				// silently drop an explicit loopback slot marker or the data
+				// policy V2 routing reads. Later duplicate lines win on load, so
+				// the last values are the effective ones.
+				next.Cost = p.Cost
+				next.Meta = p.Meta
+				prevBase = p.Base
+			}
+		}
+		// A stored key belongs to the base it was entered for. Re-pointing the
+		// provider must not carry it to a new host, so drop it first: a failed
+		// registry write then costs a re-paste, never a leak.
+		if prevBase != base {
+			if err := dropKeyForBaseChangeLocked(name, keyPath); err != nil {
+				return err
+			}
+		}
+		found := false
+		out := make([]provider, 0, len(lines))
+		for _, p := range lines {
+			if p.Name == name {
+				if !found {
+					out = append(out, next)
+					found = true
+				}
+				continue
+			}
+			out = append(out, p)
+		}
+		if !found {
+			out = append(out, next)
+		}
+		return writeRegistryLines(out)
+	})
+}
+
+func dropKeyForBaseChangeLocked(name, keyPath string) error {
+	count, err := keyCountErr(name)
+	if err != nil || count == 0 {
+		return err
 	}
-	if !found {
-		lines = append(lines, next)
+	if err := saveKeyLocked(keyPath, ""); err != nil {
+		return err
 	}
-	return writeRegistryLines(lines)
+	routerAudit("provider", "provider", name, "reason", "base-changed", "outcome", "key-dropped")
+	return nil
 }
 
 func existingKeyEnv(name string) string {
@@ -242,13 +316,38 @@ func uiProviderEndpointReset(w http.ResponseWriter, r *http.Request) {
 		uiGo(w, r, target, "INVALID PROVIDER")
 		return
 	}
-	if bakedBase(name) == "" {
+	defaultBase := bakedDefaultBase(name)
+	if defaultBase == "" {
 		// A custom slot has no default: resetting it used to delete the provider
 		// and leave its stored key behind on disk.
 		uiGo(w, r, target, "NO DEFAULT ENDPOINT TO RESET")
 		return
 	}
-	if err := removeRegistryEntry(name); err != nil {
+	keyPath, err := keyFilePath(name)
+	if err != nil {
+		uiGo(w, r, target, "ENDPOINT RESET FAILED")
+		return
+	}
+	err = withStateFileLocks([]string{"providers.txt", keyLockName(keyPath)}, func() error {
+		list, loadErr := loadRegistry()
+		if loadErr != nil {
+			return loadErr
+		}
+		currentBase := ""
+		for _, p := range list {
+			if p.Name == name {
+				currentBase = p.Base
+				break
+			}
+		}
+		if currentBase != "" && currentBase != defaultBase {
+			if err := dropKeyForBaseChangeLocked(name, keyPath); err != nil {
+				return err
+			}
+		}
+		return removeRegistryEntryLocked(name)
+	})
+	if err != nil {
 		uiGo(w, r, target, "ENDPOINT RESET FAILED")
 		return
 	}
@@ -260,6 +359,7 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	// a stale provider list after a write.
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
 }
@@ -268,19 +368,57 @@ func writeAPIError(w http.ResponseWriter, msg string) {
 	writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": msg})
 }
 
+// promptStateProblem reports why prompts.json cannot be read. loadPrompts
+// swallows every read error and returns no prompts, so without this check the
+// API would answer 200 with the built-in default while the operator's file is
+// corrupt or unreadable.
+func promptStateProblem() string {
+	path, err := promptsPath()
+	if err != nil {
+		return "unavailable"
+	}
+	data, err := readStateFile(path)
+	if err != nil {
+		return "unreadable"
+	}
+	if len(data) == 0 {
+		return ""
+	}
+	var ps []Prompt
+	if json.Unmarshal(data, &ps) != nil {
+		return "corrupt"
+	}
+	return ""
+}
+
 const maxRequestBytes = 1 << 16
 
 // decodeRequest accepts only a single JSON value with the expected content
 // type. A trailing value is rejected so a request cannot hide a second body.
 func decodeRequest(w http.ResponseWriter, r *http.Request, v any) bool {
-	if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+	raw, ok := decodeRequestRaw(w, r)
+	if !ok {
 		return false
+	}
+	return json.Unmarshal(raw, v) == nil
+}
+
+// decodeRequestRaw applies the same media type, size and strict-object checks,
+// and returns the body so a caller can scan it before unmarshalling.
+func decodeRequestRaw(w http.ResponseWriter, r *http.Request) (json.RawMessage, bool) {
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || !strings.EqualFold(mediaType, "application/json") {
+		return nil, false
 	}
 	dec := json.NewDecoder(boundTransportBody(w, r, maxRequestBytes))
-	if dec.Decode(v) != nil {
-		return false
+	var raw json.RawMessage
+	if dec.Decode(&raw) != nil || dec.Decode(&struct{}{}) != io.EOF {
+		return nil, false
 	}
-	return dec.Decode(&struct{}{}) == io.EOF
+	if _, err := strictObject(raw, maxRequestBytes, nil); err != nil {
+		return nil, false
+	}
+	return raw, true
 }
 
 // stateMu serializes dashboard writes. Every mutating POST is a
@@ -329,15 +467,13 @@ func keyTestResult(status int) string {
 // unlockedPost lists POST routes the router leaves unlocked. The probe/run
 // routes never write state; /ui/providers/keys takes stateMu itself for its
 // add/remove/clear actions so a 2s key TEST cannot stall every other save.
-// /api/release writes no state either and makes an outbound SO call, so the
-// write lock must not be held across it.
 var unlockedPost = map[string]bool{
-	"/api/keytest":       true,
-	"/api/combo/run":     true,
-	"/ui/combo/run":      true,
-	"/ui/build":          true,
-	"/ui/providers/keys": true,
-	"/api/release":       true,
+	"/api/keytest":              true,
+	"/api/combo/run":            true,
+	"/ui/combo/run":             true,
+	"/ui/build":                 true,
+	"/ui/providers/keys":        true,
+	"/api/router/v2/route-test": true,
 }
 
 // unlockedGet lists the only routes readable from another origin; every other
@@ -387,17 +523,36 @@ var (
 	errInvalidProvider  = errors.New("invalid provider")
 	errInvalidField     = errors.New("invalid field")
 	errInvalidModel     = errors.New("invalid model")
+	errInvalidStep      = errors.New("invalid step")
 	errStateWriteFailed = errors.New("state write failed")
 )
 
 // applyProviderSheet is the single trust boundary for both JSON and form saves.
 // preserveModels=true keeps the stored model list (form posts only edit the key).
+// rollbackSnapshots restores in reverse order and names every file it could not
+// restore. It never echoes the restored values, only their base names.
+func rollbackSnapshots(applied []stateFileSnapshot) error {
+	failed := make([]string, 0)
+	for i := len(applied) - 1; i >= 0; i-- {
+		if err := applied[i].restore(); err != nil {
+			failed = append(failed, filepath.Base(applied[i].path))
+		}
+	}
+	if len(failed) == 0 {
+		return nil
+	}
+	return fmt.Errorf("rollback failed for %s", strings.Join(failed, ", "))
+}
+
 func applyProviderSheet(req sheetProviderRequest, preserveModels bool) error {
-	view, err := providerView()
+	if req.Name == "" || isDemoName(req.Name) {
+		return errInvalidProvider
+	}
+	exists, err := registryProviderExists(req.Name)
 	if err != nil {
 		return errStateUnavailable
 	}
-	if req.Name == "" || isDemoName(req.Name) || !providerExists(view, req.Name) {
+	if !exists {
 		return errInvalidProvider
 	}
 	// An empty key field means "keep", so only a non-empty one is validated.
@@ -412,47 +567,125 @@ func applyProviderSheet(req sheetProviderRequest, preserveModels bool) error {
 		}
 		models = append(models, m)
 	}
-	// The key is written first: a duplicate or over-limit key is an operator
-	// mistake, and rewriting the model list before rejecting it left the sheet
-	// half-applied. An empty key field means "keep" unless the user explicitly
-	// asks to clear; append instead of replace so the other slots survive.
-	if req.ClearKey {
-		if err := saveKey(req.Name, ""); err != nil {
-			return errStateWriteFailed
-		}
-	} else if req.Key != "" {
-		// Return the typed refusal: errKeyDuplicate and errKeyLimit are what the
-		// operator can act on, and flattening them into "state write failed"
-		// sends them hunting a storage fault that does not exist.
-		if err := addKey(req.Name, req.Key); err != nil {
-			return err
-		}
+	keyAction := req.ClearKey || req.Key != ""
+	needModels := !preserveModels
+	if !keyAction && !needModels {
+		return nil
 	}
-	if !preserveModels {
-		all, err := loadModels()
+	keyPath, err := keyFilePath(req.Name)
+	if err != nil {
+		return errStateUnavailable
+	}
+	dir, err := stateDir()
+	if err != nil {
+		return errStateUnavailable
+	}
+	locks := make([]string, 0, 4)
+	locks = append(locks, "providers.txt")
+	if keyAction {
+		locks = append(locks, keyLockName(keyPath))
+	}
+	if needModels {
+		locks = append(locks, "combo.txt", "models.txt")
+	}
+	return withStateFileLocks(locks, func() error {
+		exists, err := registryProviderExists(req.Name)
 		if err != nil {
 			return errStateUnavailable
 		}
-		previous := all[req.Name]
-		all[req.Name] = models
-		if err := saveModels(all); err != nil {
-			return errStateWriteFailed
+		if !exists {
+			return errInvalidProvider
 		}
-		// A model the sheet dropped must leave the combo too, exactly as the
-		// form path prunes on remove (uiProviderModel).
-		kept := make(map[string]bool, len(models))
-		for _, m := range models {
-			kept[m] = true
-		}
-		for _, m := range previous {
-			if !kept[m] {
-				if err := pruneCombo(req.Name, m); err != nil {
-					return errStateWriteFailed
+		var keys []string
+		if keyAction {
+			var loadErr error
+			keys, loadErr = loadKeys(req.Name)
+			if loadErr != nil {
+				return loadErr
+			}
+			if !req.ClearKey {
+				for _, existing := range keys {
+					if existing == req.Key {
+						return errKeyDuplicate
+					}
+				}
+				if len(keys) >= maxKeysPerProvider {
+					return errKeyLimit
 				}
 			}
 		}
-	}
-	return nil
+		var nextModels map[string][]string
+		var nextCombo []stateStep
+		comboChanged := false
+		if needModels {
+			all, loadErr := loadModels()
+			if loadErr != nil {
+				return errStateUnavailable
+			}
+			all[req.Name] = models
+			nextModels = all
+			steps, loadErr := loadCombo()
+			if loadErr != nil {
+				return errStateUnavailable
+			}
+			kept := make(map[string]bool, len(models))
+			for _, m := range models {
+				kept[m] = true
+			}
+			next := steps[:0]
+			for _, s := range steps {
+				if s.Provider != req.Name || s.Model == "" || kept[s.Model] {
+					next = append(next, s)
+				}
+			}
+			if len(next) != len(steps) {
+				nextCombo = next
+				comboChanged = true
+			}
+		}
+		applied := make([]stateFileSnapshot, 0, 3)
+		rollback := func(base error) error {
+			if rbErr := rollbackSnapshots(applied); rbErr != nil {
+				return fmt.Errorf("%w (%v)", base, rbErr)
+			}
+			return base
+		}
+		apply := func(path string, write func() error) error {
+			snap, err := snapshotStateFile(path)
+			if err != nil {
+				return err
+			}
+			applied = append(applied, snap)
+			return write()
+		}
+		comboPath := filepath.Join(dir, "combo.txt")
+		modelsPath := filepath.Join(dir, "models.txt")
+		if needModels {
+			if comboChanged {
+				if err := apply(comboPath, func() error { return writeComboLocked(nextCombo) }); err != nil {
+					return rollback(errStateWriteFailed)
+				}
+			}
+			if err := apply(modelsPath, func() error { return writeModelsLocked(nextModels) }); err != nil {
+				return rollback(errStateWriteFailed)
+			}
+		}
+		// The key is committed last: duplicate and limit checks happen before
+		// any state changes, and a failed retry can safely re-apply the rest.
+		if keyAction {
+			if req.ClearKey {
+				if err := apply(keyPath, func() error { return removeStateFile(keyPath) }); err != nil {
+					return rollback(errStateWriteFailed)
+				}
+			} else {
+				nextKeys := append(keys, req.Key)
+				if err := apply(keyPath, func() error { return writeKeyList(req.Name, nextKeys) }); err != nil {
+					return rollback(err)
+				}
+			}
+		}
+		return nil
+	})
 }
 
 func handleProviderSheet(w http.ResponseWriter, r *http.Request) {
@@ -493,21 +726,29 @@ func handleComboSave(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, "too many steps")
 		return
 	}
-	view, err := providerView()
-	if err != nil {
+	err := withStateFileLocks([]string{"combo.txt", "providers.txt"}, func() error {
+		view, err := providerView()
+		if err != nil {
+			return errStateUnavailable
+		}
+		steps := make([]stateStep, 0, len(*req.Steps))
+		for _, s := range *req.Steps {
+			if s.Provider == "" || isDemoName(s.Provider) || !providerExists(view, s.Provider) ||
+				(s.Model != "" && !validModel(s.Model)) {
+				return errInvalidStep
+			}
+			steps = append(steps, stateStep{Provider: s.Provider, Model: s.Model, Weight: s.Weight})
+		}
+		return writeComboLocked(steps)
+	})
+	switch {
+	case errors.Is(err, errStateUnavailable):
 		writeAPIError(w, "state unavailable")
 		return
-	}
-	steps := make([]stateStep, 0, len(*req.Steps))
-	for _, s := range *req.Steps {
-		if s.Provider == "" || isDemoName(s.Provider) || !providerExists(view, s.Provider) ||
-			(s.Model != "" && !validModel(s.Model)) {
-			writeAPIError(w, "invalid step")
-			return
-		}
-		steps = append(steps, stateStep{Provider: s.Provider, Model: s.Model, Weight: s.Weight})
-	}
-	if err := saveCombo(steps); err != nil {
+	case errors.Is(err, errInvalidStep):
+		writeAPIError(w, "invalid step")
+		return
+	case err != nil:
 		writeAPIError(w, "state write failed")
 		return
 	}
@@ -528,10 +769,24 @@ func handleComboRun(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, "too many steps")
 		return
 	}
+	view, steps, keys, errMsg := comboRunSnapshot(req)
+	if errMsg != "" {
+		writeAPIError(w, errMsg)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), comboDashboardDeadline)
+	defer cancel()
+	writeJSON(w, http.StatusOK, RunComboContext(ctx, toComboStepsWithKeys(view, steps, keys), 0))
+}
+
+// comboRunSnapshot validates steps and captures bases plus stored keys under
+// stateMu, so the network run uses one consistent credential/base pair.
+func comboRunSnapshot(req comboRequest) (providersResponse, []stateStep, map[string][]string, string) {
+	stateMu.Lock()
+	defer stateMu.Unlock()
 	view, err := providerView()
 	if err != nil {
-		writeAPIError(w, "state unavailable")
-		return
+		return providersResponse{}, nil, nil, "state unavailable"
 	}
 	steps := make([]stateStep, 0)
 	switch {
@@ -539,154 +794,105 @@ func handleComboRun(w http.ResponseWriter, r *http.Request) {
 		for _, s := range *req.Steps {
 			if s.Provider == "" || isDemoName(s.Provider) || !providerExists(view, s.Provider) ||
 				(s.Model != "" && !validModel(s.Model)) {
-				writeAPIError(w, "invalid step")
-				return
+				return providersResponse{}, nil, nil, "invalid step"
 			}
 			steps = append(steps, stateStep{Provider: s.Provider, Model: s.Model, Weight: s.Weight})
 		}
 	case len(req.Names) > 0:
 		for _, name := range req.Names {
 			if name == "" || !providerExists(view, name) {
-				writeAPIError(w, "invalid name")
-				return
+				return providersResponse{}, nil, nil, "invalid name"
 			}
 			steps = append(steps, stateStep{Provider: name})
 		}
 	default:
 		stored, err := loadCombo()
 		if err != nil {
-			writeAPIError(w, "state unavailable")
-			return
+			return providersResponse{}, nil, nil, "state unavailable"
 		}
 		steps = append(steps, stored...)
 	}
-	writeJSON(w, http.StatusOK, runComboSteps(view, steps))
+	names := make([]string, 0, len(steps))
+	for _, s := range steps {
+		names = append(names, s.Provider)
+	}
+	keys, err := snapshotKeysLocked(names)
+	if err != nil {
+		return providersResponse{}, nil, nil, "state unavailable"
+	}
+	return view, steps, keys, ""
+}
+
+// snapshotKeysLocked reads the first stored keys while stateMu is held. An
+// unreadable key store fails the run instead of degrading to a keyless probe.
+func snapshotKeysLocked(names []string) (map[string][]string, error) {
+	keys := make(map[string][]string, len(names))
+	for _, name := range names {
+		if _, ok := keys[name]; ok {
+			continue
+		}
+		ks, err := loadKeys(name)
+		if err != nil {
+			return nil, err
+		}
+		keys[name] = ks
+	}
+	return keys, nil
 }
 
 // toComboSteps maps stored steps onto probe steps; separated from the run so
 // ordering can be asserted without a network call.
-func toComboSteps(view providersResponse, steps []stateStep) []ComboStep {
+func toComboSteps(view providersResponse, steps []stateStep) ([]ComboStep, error) {
+	names := make([]string, 0, len(steps))
+	for _, s := range steps {
+		names = append(names, s.Provider)
+	}
+	stateMu.Lock()
+	keys, err := snapshotKeysLocked(names)
+	stateMu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return toComboStepsWithKeys(view, steps, keys), nil
+}
+
+func toComboStepsWithKeys(view providersResponse, steps []stateStep, keys map[string][]string) []ComboStep {
 	runSteps := make([]ComboStep, 0, len(steps))
 	for _, s := range steps {
-		name := s.Provider
-		if s.Model != "" {
-			name += "/" + s.Model
-		}
-		step := ComboStep{Name: name, Base: providerBase(view, s.Provider), Weight: s.Weight, Model: s.Model}
+		name := providerBreakerKey(s.Provider, s.Model)
+		step := ComboStep{Name: name, Base: providerBase(view, s.Provider), Weight: s.Weight, Cost: providerCost(view, s.Provider), Model: s.Model}
 		// First stored key of the provider; a rejected key then fails over to the
 		// next step instead of being reported as a reachable winner.
-		if keys, err := loadKeys(s.Provider); err == nil && len(keys) > 0 {
-			step.Key = keys[0]
+		if ks := keys[s.Provider]; len(ks) > 0 {
+			step.Key = ks[0]
 		}
 		runSteps = append(runSteps, step)
 	}
 	return runSteps
 }
 
-func runComboSteps(view providersResponse, steps []stateStep) ComboOutcome {
-	return RunCombo(toComboSteps(view, steps), 0)
-}
-
-// soReleaseComplete asks the same SO endpoint the decision hub uses for a
-// typed "complete" verdict. A client-supplied verdict is never trusted.
-func soReleaseComplete() bool {
-	// Snapshot endpoint/key under the read lock, then release it: the SO call
-	// is bounded by seconds and must not stall config rotation.
-	soConfigMu.RLock()
-	endpoint, client := soEndpoint, soClient
-	key := soAPIKey()
-	soConfigMu.RUnlock()
-	if endpoint == "" || baseRejectReason(endpoint) != "" {
-		return false
-	}
-	if key == "" {
-		return false
-	}
-	if client == nil {
-		client = &http.Client{}
-	}
-	// Refuse redirects: a 30x would replay x-api-key to whatever host it names.
-	probe := *client
-	probe.CheckRedirect = transportRefuseRedirect
-	body, err := json.Marshal(map[string]any{
-		"model": "clef",
-		"state": "stable release gate: verify all four attestations",
-		"questions": map[string]soQuestion{
-			"release": {Type: "choice", Criteria: map[string]string{
-				"complete":   "every attestation verified",
-				"incomplete": "one or more attestations missing",
-			}},
-		},
-	})
+func runComboSteps(ctx context.Context) ([]stateStep, ComboOutcome, error) {
+	stateMu.Lock()
+	view, err := providerView()
 	if err != nil {
-		return false
+		stateMu.Unlock()
+		return nil, ComboOutcome{}, err
 	}
-	deadline := soTimeout
-	if soMode() == soModeEnforcing {
-		// An enforcing release gate must not call a slow-but-healthy SO
-		// incomplete at the advisory 150ms cap.
-		deadline = soEnforcingTimeout
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), deadline)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	steps, err := loadCombo()
 	if err != nil {
-		return false
+		stateMu.Unlock()
+		return nil, ComboOutcome{}, err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("x-api-key", key)
-	resp, err := probe.Do(req)
+	names := make([]string, 0, len(steps))
+	for _, s := range steps {
+		names = append(names, s.Provider)
+	}
+	keys, err := snapshotKeysLocked(names)
+	stateMu.Unlock()
 	if err != nil {
-		return false
+		return nil, ComboOutcome{}, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return false
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
-	if err != nil || len(raw) > 1<<20 {
-		return false
-	}
-	if _, err := StrictSOObject(raw, map[string]bool{
-		"model": true, "routed_model": true, "answers": true, "usage": true,
-		"session_id": true, "prompt_cache_key": true, "id": true,
-	}); err != nil {
-		return false
-	}
-	var out struct {
-		Model          string              `json:"model"`
-		RoutedModel    string              `json:"routed_model"`
-		Answers        map[string]soAnswer `json:"answers"`
-		Usage          json.RawMessage     `json:"usage"`
-		SessionID      string              `json:"session_id"`
-		PromptCacheKey string              `json:"prompt_cache_key"`
-		ID             string              `json:"id"`
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&out); err != nil {
-		return false
-	}
-	a, ok := out.Answers["release"]
-	if !ok || a.Type != "choice" || !strings.EqualFold(a.Choice, "complete") || a.Confidence < 0.8 || a.Confidence > 1 {
-		return false
-	}
-	models := []string{out.Model, out.RoutedModel}
-	seen := false
-	for _, got := range models {
-		if got == "" {
-			continue
-		}
-		seen = true
-		last := got
-		if i := strings.LastIndex(got, "/"); i >= 0 {
-			last = got[i+1:]
-		}
-		if last != "clef" {
-			return false
-		}
-	}
-	return seen
+	return steps, RunComboContext(ctx, toComboStepsWithKeys(view, steps, keys), 0), nil
 }
 
 // feedbackMutationReject is the single guard for every feedback mutation path.
@@ -733,6 +939,14 @@ func NewDashboardHandler() http.Handler {
 				return
 			}
 			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		case "/api/router/receipts/verify":
+			if r.Method != http.MethodGet {
+				writeAPIError(w, "method not allowed")
+				return
+			}
+			handleRouterReceiptsVerify(w)
+		case "/api/router/v2/route-test":
+			handleRouterRouteTest(w, r)
 		case "/api/keytest":
 			if r.Method != http.MethodPost || !sameOrigin(r) {
 				writeAPIError(w, "method or origin not allowed")
@@ -746,14 +960,34 @@ func NewDashboardHandler() http.Handler {
 				writeAPIError(w, "invalid request")
 				return
 			}
-			models, err := loadModels()
-			if err != nil || len(models[req.Provider]) == 0 {
-				writeJSON(w, http.StatusOK, map[string]any{"status": 400, "result": "NO MODEL CONFIGURED", "winner": ""})
-				return
+			stateMu.Lock()
+			var models map[string][]string
+			var keys []string
+			var err, keyErr, lockErr error
+			var view providersResponse
+			var viewErr error
+			keyPath, pathErr := keyFilePath(req.Provider)
+			if pathErr == nil {
+				lockErr = withStateFileLocks([]string{"providers.txt", keyLockName(keyPath)}, func() error {
+					models, err = loadModels()
+					keys, keyErr = loadKeys(req.Provider)
+					view, viewErr = providerView()
+					return nil
+				})
+			} else {
+				lockErr = pathErr
 			}
-			keys, keyErr := loadKeys(req.Provider)
+			stateMu.Unlock()
+			if lockErr != nil {
+				viewErr = lockErr
+				keyErr = lockErr
+			}
 			if keyErr != nil {
 				writeJSON(w, http.StatusOK, map[string]any{"status": 500, "result": "STATE UNAVAILABLE", "winner": ""})
+				return
+			}
+			if err != nil || len(models[req.Provider]) == 0 {
+				writeJSON(w, http.StatusOK, map[string]any{"status": 400, "result": "NO MODEL CONFIGURED", "winner": ""})
 				return
 			}
 			if len(keys) == 0 {
@@ -782,8 +1016,7 @@ func NewDashboardHandler() http.Handler {
 			// itself (400/404/422/429/5xx) ends it: another key would not change it.
 			// A 429 is quota, not the credential: back off once, audit it, and
 			// retry the same key before giving up.
-			view, err := providerView()
-			if err != nil {
+			if viewErr != nil {
 				writeJSON(w, http.StatusOK, map[string]any{"status": 0, "result": keyTestResult(0), "winner": ""})
 				return
 			}
@@ -831,7 +1064,7 @@ func NewDashboardHandler() http.Handler {
 						routerAudit("quota", "provider", req.Provider, "status", "429", "reason", "retry-after", "count", fmt.Sprintf("%d", secs), "outcome", "exhausted")
 					}
 				}
-				if status == http.StatusOK {
+				if status >= 200 && status < 300 {
 					writeJSON(w, http.StatusOK, map[string]any{"status": 200, "result": "WINNER " + selected, "winner": selected})
 					return
 				}
@@ -844,6 +1077,10 @@ func NewDashboardHandler() http.Handler {
 		case "/api/system-prompt":
 			switch r.Method {
 			case http.MethodGet:
+				if why := promptStateProblem(); why != "" {
+					writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "prompt state " + why})
+					return
+				}
 				writeJSON(w, http.StatusOK, map[string]any{"prompt": loadSystemPrompt()})
 			case http.MethodPost:
 				if !sameOrigin(r) {
@@ -896,6 +1133,10 @@ func NewDashboardHandler() http.Handler {
 		case "/api/prompts":
 			switch r.Method {
 			case http.MethodGet:
+				if why := promptStateProblem(); why != "" {
+					writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "prompt state " + why})
+					return
+				}
 				writeJSON(w, http.StatusOK, loadPrompts())
 			case http.MethodPost:
 				if !sameOrigin(r) {
@@ -949,25 +1190,6 @@ func NewDashboardHandler() http.Handler {
 				return
 			}
 			writeAPIError(w, "method not allowed")
-		case "/api/release":
-			if r.Method != http.MethodPost || !sameOrigin(r) {
-				writeAPIError(w, "method or origin not allowed")
-				return
-			}
-			var rel struct {
-				Criteria map[string]bool `json:"criteria"`
-			}
-			if !decodeRequest(w, r, &rel) {
-				writeAPIError(w, "invalid request")
-				return
-			}
-			for _, name := range []string{"f1_build_equivalence", "verify_pass", "so_final_complete", "m1_approval"} {
-				if !rel.Criteria[name] {
-					writeJSON(w, http.StatusOK, map[string]any{"stable_release": false})
-					return
-				}
-			}
-			writeJSON(w, http.StatusOK, map[string]any{"stable_release": soReleaseComplete()})
 		case "/api/providers":
 			if r.Method == http.MethodPost {
 				if !sameOrigin(r) {
@@ -1139,7 +1361,7 @@ func NewDashboardHandler() http.Handler {
 				writeAPIError(w, "cross-origin request rejected")
 				return
 			}
-			uiComboRun(w)
+			uiComboRun(w, r)
 		case "/ui/build-target":
 			if r.Method != http.MethodPost || !sameOrigin(r) {
 				writeAPIError(w, "method or origin not allowed")
@@ -1156,6 +1378,184 @@ func NewDashboardHandler() http.Handler {
 			writeNotFound(w, r)
 		}
 	})
+}
+
+// handleRouterReceiptsVerify reports the V2 receipt chain's health from the
+// same verifier the gate trusts, plus the count and head hash a reviewer would
+// cite. The request never names a path: only the sidecar this process writes is
+// read, so the route cannot become a file oracle.
+func handleRouterReceiptsVerify(w http.ResponseWriter) {
+	path := RouterReceiptPath()
+	if path == "" {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "verified": false, "error": "receipt path unavailable"})
+		return
+	}
+	count, head, err := verifyRouterReceipts(path)
+	if err != nil {
+		// Chain errors are safe to show. OS errors embed the path, so they
+		// collapse to one category instead.
+		msg := err.Error()
+		if !strings.HasPrefix(msg, "router receipt:") {
+			msg = "receipt chain unreadable"
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "verified": false, "receipts": count, "head": head, "error": msg})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "verified": true, "receipts": count, "head": head})
+}
+
+// handleRouterRouteTest replays staged selection. It persists no policy, score
+// or request text, and makes an SO call only when the caller asks for one.
+func handleRouterRouteTest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost || !sameOrigin(r) {
+		writeAPIError(w, "forbidden")
+		return
+	}
+	raw, ok := decodeRequestRaw(w, r)
+	if !ok {
+		writeAPIError(w, "invalid request")
+		return
+	}
+	if guardrailSecretHit(string(raw)) {
+		writeAPIError(w, "secret in request")
+		return
+	}
+	var req routerCLIInput
+	if json.Unmarshal(raw, &req) != nil {
+		writeAPIError(w, "invalid request")
+		return
+	}
+	// The raw scan sees only pre-unescape text, and the assignment regex knows
+	// only its listed key names. Scan the decoded values too, so an escape or an
+	// unknown key cannot carry a credential into the router.
+	var decoded any
+	if json.Unmarshal(raw, &decoded) == nil && guardrailSecretHitValue(decoded) {
+		writeAPIError(w, "secret in request")
+		return
+	}
+	policy := DefaultRouterPolicy()
+	if req.Policy != nil {
+		if err := ValidateRouterPolicy(*req.Policy); err != nil {
+			writeAPIError(w, err.Error())
+			return
+		}
+		policy = *req.Policy
+	}
+	if req.CallSO && soMode() == soModeEnforcing {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":   "route-test live SO disabled in enforcing mode",
+			"so_mode": soMode(),
+		})
+		return
+	}
+	set := NewCandidateSet("route-test", req.Candidates)
+	if len(set.Items) == 0 {
+		writeAPIError(w, "no candidates")
+		return
+	}
+	// Replay and live SO use the same hard filters as the production route.
+	signals := mergeRouterInputSignals(req.State, req.Signals)
+	allowed, _ := FilterCandidatesWithSignals(set, policy, req.ActorPermissions, signals.Codes())
+	allowed, _ = FilterHealthy(allowed)
+	filtered := NewCandidateSet("route-test", allowed)
+	filtered.SnapshotHash = set.SnapshotHash
+	filtered.ManifestHash = set.ManifestHash
+	confirm := ConfirmationCandidatesWithSignals(set, policy, req.ActorPermissions, signals.Codes())
+	var (
+		dec RouterDecision
+		err error
+	)
+	decisionSource := "replay"
+	if len(filtered.Items) == 0 {
+		dec = RouterDecision{Status: RouterNoDecision, Reason: "no_candidates",
+			Candidates: set.IDs(), SnapshotHash: set.SnapshotHash,
+			ManifestHash: set.ManifestHash, PolicyHash: policy.Hash()}
+		if len(confirm) > 0 {
+			dec.Status = RouterNeedsConfirmation
+			dec.Reason = "confirmation_required"
+			dec.Selected = confirm[0].ID
+			dec.Candidates = candidateIDs(confirm)
+		}
+		if req.CallSO {
+			decisionSource = "live_so"
+		}
+	} else if req.CallSO {
+		stateRequest, _ := json.Marshal(map[string]string{"state": req.State})
+		state, serr := buildSOStateDetailed(string(stateRequest))
+		if serr != nil || state == "" {
+			writeAPIError(w, "state unavailable")
+			return
+		}
+		decisionSource = "live_so"
+		var env stateEnvelope
+		if err := json.Unmarshal([]byte(state), &env); err != nil {
+			writeAPIError(w, "state unavailable")
+			return
+		}
+		env.Permissions = req.ActorPermissions
+		if signals != nil {
+			env.Signals = signals
+		}
+		dec = routeV2Select(state, env, set, policy, askSOQ)
+	} else {
+		dec, err = ReplayRouterDecision(filtered, policy, req.Scores)
+	}
+	if err != nil {
+		writeAPIError(w, "route test failed")
+		return
+	}
+	if !req.CallSO && !dec.IsSelected() && len(confirm) > 0 {
+		dec.Status = RouterNeedsConfirmation
+		dec.Reason = "confirmation_required"
+		dec.Selected = confirm[0].ID
+		dec.Candidates = candidateIDs(confirm)
+	}
+	policySource := "default"
+	if req.Policy != nil {
+		policySource = "request"
+	}
+	writeJSON(w, http.StatusOK, routerRouteTestResponse{
+		RouterDecision: dec,
+		SOMode:         soMode(),
+		PolicySource:   policySource,
+		DecisionSource: decisionSource,
+	})
+}
+
+type routerRouteTestResponse struct {
+	RouterDecision
+	SOMode         string `json:"so_mode"`
+	PolicySource   string `json:"policy_source"`
+	DecisionSource string `json:"decision_source"`
+}
+
+// guardrailSecretHitValue scans every string in a decoded JSON value. A string
+// field is judged as "key: value" as well, so the assignment heuristic still
+// applies after unescaping changed the text the raw scan saw.
+func guardrailSecretHitValue(v any) bool {
+	switch x := v.(type) {
+	case string:
+		return guardrailSecretHit(x)
+	case []any:
+		for _, e := range x {
+			if guardrailSecretHitValue(e) {
+				return true
+			}
+		}
+	case map[string]any:
+		for k, e := range x {
+			if s, ok := e.(string); ok {
+				if guardrailSecretHit(k + ": " + s) {
+					return true
+				}
+				continue
+			}
+			if guardrailSecretHitValue(e) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // writeNotFound answers a browser with the styled page and anything else with
@@ -1176,11 +1576,30 @@ func writeNotFound(w http.ResponseWriter, r *http.Request) {
 // the MCP HTTP server, so a slow client cannot pin a connection. The write
 // deadline outlasts buildTimeout or a slow build's status page is cut off.
 func RunDashboard(addr string) error {
-	ln, err := net.Listen("tcp", "127.0.0.1:"+strings.TrimPrefix(addr, ":"))
+	ln, err := dashboardListener(addr)
 	if err != nil {
 		return err
 	}
 	return serveDashboard(ln)
+}
+
+// dashboardListener accepts the documented bare port and the host:port form a
+// user is likely to pass to -listen, and refuses to bind off loopback.
+func dashboardListener(addr string) (net.Listener, error) {
+	host, port := "127.0.0.1", strings.TrimPrefix(addr, ":")
+	if addr == "" {
+		port = "0"
+	}
+	if h, p, err := net.SplitHostPort(addr); err == nil {
+		host, port = h, p
+	}
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	if !isLoopbackHost(host) {
+		return nil, fmt.Errorf("dashboard listen host must be loopback")
+	}
+	return net.Listen("tcp", net.JoinHostPort(host, port))
 }
 
 // serveDashboard serves the dashboard on an already bound loopback listener.
@@ -1217,42 +1636,90 @@ func serveDashboardContext(ctx context.Context, ln net.Listener) error {
 // OS pick a free loopback port; a busy explicit port is retried so another live
 // MCP instance takes over. The caller owns the lifecycle context: a signal
 // handler here would swallow SIGTERM for every transport without its own.
-func startDashboardWithMCP(ctx context.Context, port string) {
+func startDashboardWithMCP(ctx context.Context, port string) func() {
 	port = strings.TrimPrefix(port, ":")
 	if port == "" {
 		port = "0"
 	}
+	var cleanupMu sync.Mutex
+	cleanup := func() {}
+	closed := false
+	stopRetry := make(chan struct{})
+	var stopRetryOnce sync.Once
+	var retryDone chan struct{}
 	serve := func(ln net.Listener) {
 		addr := ln.Addr().String()
+		openDone := make(chan struct{})
+		nonce := ""
+		release := func() {
+			<-openDone
+			releaseDashboardClaimNonce(addr, nonce)
+		}
+		cleanupMu.Lock()
+		if closed {
+			cleanupMu.Unlock()
+			_ = ln.Close()
+			return
+		}
+		cleanup = release
+		cleanupMu.Unlock()
 		mcpDashboardAddr.Store(addr)
 		emitMetric(metric{Seq: 1, PID: os.Getpid(), Decision: "passthrough", Reason: "shadow", Passthrough: true, ListenAddr: addr})
-		go maybeOpenDashboard(addr)
+		go func() {
+			defer close(openDone)
+			nonce = maybeOpenDashboard(ctx, addr)
+		}()
 		go func() {
 			if err := serveDashboardContext(ctx, ln); err != nil && err != http.ErrServerClosed {
 				fmt.Fprintln(os.Stderr, "dashboard:", err)
 			}
+			if cur, ok := mcpDashboardAddr.Load().(string); ok && cur == addr {
+				mcpDashboardAddr.Store("")
+			}
+			release()
 		}()
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:"+port)
+	cleanupFn := func() {
+		cleanupMu.Lock()
+		closed = true
+		rd := retryDone
+		cleanupMu.Unlock()
+		stopRetryOnce.Do(func() { close(stopRetry) })
+		if rd != nil {
+			<-rd
+		}
+		cleanupMu.Lock()
+		fn := cleanup
+		cleanupMu.Unlock()
+		fn()
+	}
+	ln, err := dashboardListener(port)
 	if err == nil {
 		serve(ln)
-		return
+		return cleanupFn
 	}
 	if port == "0" || !errors.Is(err, syscall.EADDRINUSE) {
 		fmt.Fprintln(os.Stderr, "dashboard: not started:", err)
-		return
+		return func() {}
 	}
 	fmt.Fprintln(os.Stderr, "dashboard: port busy, waiting:", err)
+	cleanupMu.Lock()
+	retryDone = make(chan struct{})
+	rd := retryDone
+	cleanupMu.Unlock()
 	go func() {
+		defer close(rd)
 		ticker := time.NewTicker(dashboardRetryInterval)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
+			case <-stopRetry:
+				return
 			case <-ticker.C:
 			}
-			ln, err := net.Listen("tcp", "127.0.0.1:"+port)
+			ln, err := dashboardListener(port)
 			if err == nil {
 				serve(ln)
 				return
@@ -1263,4 +1730,5 @@ func startDashboardWithMCP(ctx context.Context, port string) {
 			}
 		}
 	}()
+	return cleanupFn
 }

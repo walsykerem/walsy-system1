@@ -141,3 +141,24 @@ func TestMarshalSOStateDistillsOverCapVerbatim(t *testing.T) {
 		t.Fatalf("over-cap without usable line: %v, want ErrStateTruncated", err)
 	}
 }
+
+func TestStateSkeletonKeepsV2RoutingInputs(t *testing.T) {
+	env := stateEnvelope{
+		State: "x", Method: "tools/call", Scope: "tenant-a",
+		Permissions: []string{"fs.read"},
+		Signals:     &ContentSignals{PII: true, Jailbreak: true},
+		Override:    &requestOverride{Tenant: "t1", Region: "eu"},
+	}
+	so, err := soStateFromEnvelope(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back stateEnvelope
+	if err := json.Unmarshal([]byte(so), &back); err != nil {
+		t.Fatal(err)
+	}
+	if len(back.Permissions) != 1 || back.Permissions[0] != "fs.read" || back.Scope != "tenant-a" ||
+		back.Signals == nil || !back.Signals.PII || back.Override == nil || back.Override.Tenant != "t1" {
+		t.Fatalf("V2 inputs lost in the SO-state round trip: %+v", back)
+	}
+}

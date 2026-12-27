@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	neturl "net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -41,7 +42,7 @@ func TestHTTPPostJSONRPC(t *testing.T) {
 	defer srv.Close()
 
 	frame := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x"}}`)
-	req, err := http.NewRequest(http.MethodPost, "http://"+addr, bytes.NewReader(frame))
+	req, err := authHTTPNewRequest(http.MethodPost, "http://"+addr, bytes.NewReader(frame))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +94,7 @@ func TestHTTPUpstreamProxy(t *testing.T) {
 
 	frame := []byte(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"x"}}`)
 	rec := httptest.NewRecorder()
-	mcpHTTPHandlerUpstream(up.URL).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(frame)))
+	mcpHTTPHandlerUpstream(up.URL).ServeHTTP(rec, authTestRequest(http.MethodPost, "/", bytes.NewReader(frame)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d", rec.Code)
 	}
@@ -108,7 +109,7 @@ func TestHTTPSEP2243Mirror(t *testing.T) {
 	routerReset()
 	defer routerReset()
 	frame := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x"}}`)
-	r := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(frame))
+	r := authTestRequest(http.MethodPost, "/", bytes.NewReader(frame))
 	r.Header.Set(mcpMethodHeader, "tools/call")
 	r.Header.Set(mcpNameHeader, "x")
 	rec := httptest.NewRecorder()
@@ -129,7 +130,7 @@ func (failingReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
 // status (which net/http renders as a 200 with no frame).
 func TestHTTPUnreadableBodyRejected(t *testing.T) {
 	rec := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPost, "/", nil)
+	r := authTestRequest(http.MethodPost, "/", nil)
 	r.Body = io.NopCloser(failingReader{})
 	mcpHTTPHandler().ServeHTTP(rec, r)
 	if rec.Code != http.StatusBadRequest {
@@ -139,7 +140,7 @@ func TestHTTPUnreadableBodyRejected(t *testing.T) {
 
 func TestProxyHTTPFailureEchoesID(t *testing.T) {
 	body := []byte(`{"jsonrpc":"2.0","id":42,"method":"tools/list"}`)
-	r := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
+	r := authTestRequest(http.MethodPost, "/", bytes.NewReader(body))
 	res := proxyHTTP(context.Background(), "http://127.0.0.1:1/mcp", body, r)
 	if res.status != http.StatusOK {
 		t.Fatalf("want 200, got %d", res.status)
@@ -178,7 +179,7 @@ func TestProxyHTTPExactCapUpstream(t *testing.T) {
 	defer up.Close()
 
 	reqBody := []byte(`{"jsonrpc":"2.0","id":11,"method":"tools/list"}`)
-	r := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(reqBody))
+	r := authTestRequest(http.MethodPost, "/", bytes.NewReader(reqBody))
 	res := proxyHTTP(context.Background(), up.URL, reqBody, r)
 	if res.status != http.StatusOK {
 		t.Fatalf("want 200, got %d", res.status)
@@ -197,7 +198,7 @@ func TestProxyHTTPOversizedUpstream(t *testing.T) {
 	defer up.Close()
 
 	body := []byte(`{"jsonrpc":"2.0","id":11,"method":"tools/list"}`)
-	r := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
+	r := authTestRequest(http.MethodPost, "/", bytes.NewReader(body))
 	res := proxyHTTP(context.Background(), up.URL, body, r)
 	if res.status != http.StatusOK {
 		t.Fatalf("want 200, got %d", res.status)
@@ -214,5 +215,180 @@ func TestProxyHTTPOversizedUpstream(t *testing.T) {
 	}
 	if string(out.ID) != "11" || out.Error.Code != -32001 || out.Error.Message != "upstream response too large" {
 		t.Fatalf("want id 11 with -32001 overflow error, got %s", res.body)
+	}
+}
+
+func TestProxyHTTPMCPPolicyBlocksUnknownUpstream(t *testing.T) {
+	var hits int
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer up.Close()
+	writeMCPPolicy(t, RouterPolicy{MCPServers: map[string]MCPPolicy{
+		"github": {AllowedTools: []string{"read_file"}, AllowedHosts: []string{"api.github.com"}},
+	}})
+	body := []byte(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"github/read_file"}}`)
+	res := proxyHTTP(context.Background(), up.URL, body, httptest.NewRequest(http.MethodPost, "/", nil))
+	if !res.failed || !strings.Contains(string(res.body), "mcp_policy") {
+		t.Fatalf("unknown upstream not refused: %+v", res)
+	}
+	if hits != 0 {
+		t.Fatalf("upstream contacted %d times despite policy", hits)
+	}
+}
+
+func TestProxyHTTPMCPAuthorizationOnlyForAllowedHost(t *testing.T) {
+	var gotAuth string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer up.Close()
+	u, _ := neturl.Parse(up.URL)
+	writeMCPPolicy(t, RouterPolicy{MCPServers: map[string]MCPPolicy{
+		"local": {AllowedTools: []string{"read_file"}, AllowedHosts: []string{u.Hostname()}, RequireAuth: true},
+	}})
+	body := []byte(`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"local/read_file"}}`)
+	r := authTestRequest(http.MethodPost, "/", nil)
+	r.Header.Set("Authorization", "Bearer secret")
+	res := proxyHTTP(context.Background(), up.URL, body, r)
+	if res.failed {
+		t.Fatalf("allowed upstream refused: %s", res.body)
+	}
+	if gotAuth != "Bearer secret" {
+		t.Fatalf("authorization = %q, want forwarded to matching server", gotAuth)
+	}
+}
+
+func TestProxyHTTPMCPPolicyRequiresAuthorization(t *testing.T) {
+	var hits int
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer up.Close()
+	u, _ := neturl.Parse(up.URL)
+	writeMCPPolicy(t, RouterPolicy{MCPServers: map[string]MCPPolicy{
+		"local": {AllowedTools: []string{"read_file"}, AllowedHosts: []string{u.Hostname()}, RequireAuth: true},
+	}})
+	body := []byte(`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"local/read_file"}}`)
+	res := proxyHTTP(context.Background(), up.URL, body, httptest.NewRequest(http.MethodPost, "/", nil))
+	if !res.failed {
+		t.Fatalf("missing authorization was not refused: %+v", res)
+	}
+	var out struct {
+		Error struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+			Data    struct {
+				Reason string `json:"reason"`
+			} `json:"data"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(res.body, &out); err != nil {
+		t.Fatalf("refusal is not JSON: %q", res.body)
+	}
+	if out.Error.Code != -32001 || out.Error.Data.Reason != "mcp_policy" || !strings.Contains(out.Error.Message, "auth_required") {
+		t.Fatalf("want -32001 mcp_policy auth_required, got %s", res.body)
+	}
+	if hits != 0 {
+		t.Fatalf("upstream contacted %d times despite missing authorization", hits)
+	}
+}
+
+func TestHTTPMCPPolicyAuthCheckedBeforeSessionPin(t *testing.T) {
+	t.Setenv("MCP_PROXY_HTTP_TOKEN", "secret")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("WALSY_SO_MODE", "")
+	t.Setenv("EVREN_API_KEY", "")
+	routerReset()
+	defer routerReset()
+	var hits int
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer up.Close()
+	u, _ := neturl.Parse(up.URL)
+	writeMCPPolicy(t, RouterPolicy{MCPServers: map[string]MCPPolicy{
+		"local": {AllowedTools: []string{"read_file"}, AllowedHosts: []string{u.Hostname()}, RequireAuth: true},
+	}})
+	h := mcpHTTPHandlerUpstream(up.URL)
+	frame := []byte(`{"jsonrpc":"2.0","id":10,"method":"tools/list"}`)
+	const sid = "auth-before-pin"
+	post := func(auth string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(frame))
+		r.Header.Set(mcpSessionHeader, sid)
+		if auth != "" {
+			r.Header.Set("Authorization", auth)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec
+	}
+	if rec := post(""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("missing authorization: code %d body %q", rec.Code, rec.Body.String())
+	}
+	if hits != 0 {
+		t.Fatalf("upstream contacted %d times despite missing authorization", hits)
+	}
+	del := httptest.NewRequest(http.MethodDelete, "/", nil)
+	del.Header.Set(mcpSessionHeader, sid)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, del)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("refused request reserved a session pin: DELETE code = %d", rec.Code)
+	}
+	if rec := post("Bearer secret"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
+		t.Fatalf("authorized request: code %d body %q", rec.Code, rec.Body.String())
+	}
+	if hits != 1 {
+		t.Fatalf("upstream hits = %d, want 1", hits)
+	}
+}
+
+func TestHTTPDeleteEndsSession(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("WALSY_SO_MODE", "")
+	t.Setenv("EVREN_API_KEY", "")
+	routerReset()
+	defer routerReset()
+	upstreamDeletes := 0
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			if r.Header.Get(mcpSessionHeader) != "delete-me" {
+				t.Errorf("upstream DELETE session = %q", r.Header.Get(mcpSessionHeader))
+			}
+			upstreamDeletes++
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer up.Close()
+	h := mcpHTTPHandlerUpstream(up.URL)
+	const sid = "delete-me"
+	frame := []byte(`{"jsonrpc":"2.0","id":12,"method":"tools/list"}`)
+	post := func() *httptest.ResponseRecorder {
+		r := authTestRequest(http.MethodPost, "/", bytes.NewReader(frame))
+		r.Header.Set(mcpSessionHeader, sid)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec
+	}
+	if rec := post(); rec.Code != http.StatusOK {
+		t.Fatalf("initial request: code %d body %q", rec.Code, rec.Body.String())
+	}
+	del := authTestRequest(http.MethodDelete, "/", nil)
+	del.Header.Set(mcpSessionHeader, sid)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, del)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE: code %d body %q", rec.Code, rec.Body.String())
+	}
+	if upstreamDeletes != 1 {
+		t.Fatalf("upstream DELETE hits = %d, want 1", upstreamDeletes)
+	}
+	if rec := post(); rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "unknown session") {
+		t.Fatalf("request after DELETE: code %d body %q", rec.Code, rec.Body.String())
 	}
 }

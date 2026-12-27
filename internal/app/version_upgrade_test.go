@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/version_upgrade_test.go

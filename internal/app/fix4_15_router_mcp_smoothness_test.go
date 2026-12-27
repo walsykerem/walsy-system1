@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/fix4_15_router_mcp_smoothness_test.go

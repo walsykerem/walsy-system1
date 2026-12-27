@@ -57,7 +57,7 @@ func nplusoneKeytest(t *testing.T, provider string) (int, string) {
 	dash := httptest.NewServer(NewDashboardHandler())
 	defer dash.Close()
 	body := `{"provider":"` + provider + `","model":"probe-model"}`
-	req, err := http.NewRequest(http.MethodPost, dash.URL+"/api/keytest", strings.NewReader(body))
+	req, err := authHTTPNewRequest(http.MethodPost, dash.URL+"/api/keytest", strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}

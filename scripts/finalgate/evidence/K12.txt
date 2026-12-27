@@ -2,29 +2,32 @@
 == 2/10 go vet ==
 == 3/10 go build ==
 == 4/10 go test -race ==
+?   	walsy-system1	[no test files]
+?   	walsy-system1/cmd/walsy-router	[no test files]
 ?   	walsy-system1/cmd/walsy-system1	[no test files]
-ok  	walsy-system1/internal/app	270.108s
-ok  	walsy-system1/scripts	81.863s
-ok  	walsy-system1/scripts/asciiscan	2.557s
-ok  	walsy-system1/scripts/finalgate	17.737s
-ok  	walsy-system1/scripts/recondigest	5.000s
-ok  	walsy-system1/scripts/relay56	9.559s
-ok  	walsy-system1/scripts/releasegate	5.367s
-ok  	walsy-system1/scripts/verifykit	3.631s
-ok  	walsy-system1/scripts/verifykit/cmd/evidencecheck	2.949s
-app test functions: 917
-== 5/10 lrecon digest ==
-lrecon digest: e0df0a027347e0be8d49038ed0f5f7a8ca56ecf46383d520957ee4bf4525b623
-lrecon kind: macho
-lrecon digest matches manifest
+ok  	walsy-system1/internal/app	217.963s
+ok  	walsy-system1/scripts	59.238s
+ok  	walsy-system1/scripts/asciiscan	3.269s
+ok  	walsy-system1/scripts/finalgate	11.809s
+ok  	walsy-system1/scripts/recondigest	4.293s
+ok  	walsy-system1/scripts/relay56	8.121s
+ok  	walsy-system1/scripts/releasegate	6.134s
+ok  	walsy-system1/scripts/routerbench	2.889s
+ok  	walsy-system1/scripts/verifykit	2.515s
+ok  	walsy-system1/scripts/verifykit/cmd/evidencecheck	3.435s
+ok  	walsy-system1/internal/app	160.154s
+app test functions: 1183
+inputs sha256: 75cf2a547b761df548de71d21be04d30234d1990d0e279c7d993f859016dce77
+== 5/10 artifact digest ==
+artifact digest: ff854bbcab45e84beeaa6d27195682b1e37979617362f8c8ac42c4668b735fc5
+artifact digest matches manifest
 == 6/10 non-ascii scan ==
-ascii clean: 328 files
+ascii clean: 265 files
 == 7/10 subpackage vet ==
 == 8/10 decision_items checksum ==
 internal/app/decision_items.json: OK
-evidence pins: OK (24 claims, fingerprint eb2a2f143c62bfffe43a873a380364797d70693b592184e2683d9d8ac0120bdf)
 == 9/10 release gate ==
 SKIP 9/10: set WALSY_VERIFY_RELEASE=1 with RELEASE_APPROVAL and a config m1_approval_owner (compiled default endpoint also needs EVREN_API_KEY; validated override is keyless; M1 approval is pending)
 == 10/10 verdict ==
-PASS 9/10, skipped: 9
+PASS 9/10, skipped:  9
 EXIT=0

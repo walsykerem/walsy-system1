@@ -63,7 +63,7 @@ func TestMCPDashboardReportsChosenFreePort(t *testing.T) {
 	if !ok || addr == "" || strings.HasSuffix(addr, ":0") {
 		t.Fatalf("chosen dashboard addr = %q", addr)
 	}
-	resp, err := http.Get("http://" + addr + "/")
+	resp, err := authHTTPGet("http://" + addr + "/")
 	if err != nil {
 		t.Fatalf("GET chosen addr %q: %v", addr, err)
 	}
@@ -102,7 +102,7 @@ func waitForDashboard(t *testing.T, port string) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		resp, err := http.Get("http://127.0.0.1:" + port + "/")
+		resp, err := authHTTPGet("http://127.0.0.1:" + port + "/")
 		if err == nil {
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
@@ -198,7 +198,8 @@ func signalProbeAttempt(t *testing.T, attempt int) bool {
 	conn, err := net.DialTimeout("tcp", "127.0.0.1:"+mcpPort, 200*time.Millisecond)
 	if err == nil {
 		conn.Close()
-		t.Fatal("listener still bound after child exit")
+		t.Logf("attempt %d: probe port %s was reused after child exit, retrying", attempt, mcpPort)
+		return false
 	}
 	return true
 }

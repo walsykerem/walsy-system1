@@ -41,7 +41,7 @@ func transportSameOrigin(r *http.Request) bool {
 		return true
 	}
 	u, err := url.Parse(origin)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return false
 	}
 	return u.Host == r.Host
@@ -68,6 +68,35 @@ func readTransportFrame(br *bufio.Reader) ([]byte, error) {
 // boundTransportBody applies the shared request-body cap to one connection.
 func boundTransportBody(w http.ResponseWriter, r *http.Request, limit int64) io.ReadCloser {
 	return http.MaxBytesReader(w, r.Body, limit)
+}
+
+type httpDeadlineWriter struct {
+	http.ResponseWriter
+	armed bool
+}
+
+func (w *httpDeadlineWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *httpDeadlineWriter) arm() {
+	if w.armed {
+		return
+	}
+	w.armed = true
+	_ = http.NewResponseController(w.ResponseWriter).SetWriteDeadline(time.Now().Add(httpWriteTimeout))
+}
+
+func (w *httpDeadlineWriter) WriteHeader(status int) {
+	w.arm()
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *httpDeadlineWriter) Write(p []byte) (int, error) {
+	w.arm()
+	n, err := w.ResponseWriter.Write(p)
+	if err != nil {
+		routerAudit("http", "reason", "write-failed", "err", err.Error())
+	}
+	return n, err
 }
 
 // newTransportServer builds every loopback HTTP server with one timeout set.

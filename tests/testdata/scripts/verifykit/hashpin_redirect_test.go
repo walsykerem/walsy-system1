@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -76,5 +77,27 @@ func TestGERefuseRedirectEndToEnd(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != "/target" {
 		t.Fatalf("redirect response = %d %q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+}
+
+func TestFix14ManifestDigestRejectsMalformedHashAndKeys(t *testing.T) {
+	const good = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+	cases := []struct{ name, body string }{
+		{"short hex", `{"target":{"file_sha256":"abcd"}}`},
+		{"uppercase hex", `{"target":{"file_sha256":"` + strings.ToUpper(good) + `"}}`},
+		{"case-variant target", `{"Target":{"file_sha256":"` + good + `"}}`},
+		{"case-variant field", `{"target":{"FILE_SHA256":"` + good + `"}}`},
+		{"duplicate nested key", `{"target":{"file_sha256":"` + good + `","file_sha256":"` + good + `"}}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "digest.json")
+			if err := os.WriteFile(path, []byte(tc.body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := ManifestDigest(path); err == nil {
+				t.Fatalf("ManifestDigest = %q, want error", got)
+			}
+		})
 	}
 }

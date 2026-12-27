@@ -1,0 +1,1 @@
+../../tests/testdata/internal/app/register_fixes_test.go

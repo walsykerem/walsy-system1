@@ -1,7 +1,10 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -241,8 +244,9 @@ func TestUirProviderKeyRoute(t *testing.T) {
 	uirRedirect(t, uirForm(t, h, "/ui/providers/keys", url.Values{"name": {"Ghost"}, "action": {"add"}, "key": {"k"}}), "INVALID PROVIDER")
 	uirRedirect(t, uirForm(t, h, "/ui/providers/keys", url.Values{"action": {"add"}, "key": {"k"}}), "INVALID PROVIDER")
 
-	// remove index is 1-based in the form and removes exactly that slot.
-	uirRedirect(t, uirForm(t, h, "/ui/providers/keys", url.Values{"name": {name}, "action": {"remove"}, "index": {"1"}}), "KEY REMOVED")
+	// Remove follows the rendered key id, so a shifted list cannot delete the
+	// wrong credential.
+	uirRedirect(t, uirForm(t, h, "/ui/providers/keys", url.Values{"name": {name}, "action": {"remove"}, "index": {"1"}, "id": {keySlotID(paritySecret)}}), "KEY REMOVED")
 	list := uirRead(t, filepath.Join(keysDir, keyFileName(name, t)))
 	if list != "k2\nk3\nk4\nk5\nk6\nk7\nk8" {
 		t.Fatalf("remove key left %q", list)
@@ -279,6 +283,47 @@ func TestUirProviderKeyTestProbesLoopback(t *testing.T) {
 	}
 	// Index past the stored list is a refusal, not a probe.
 	uirRedirect(t, uirForm(t, h, "/ui/providers/keys", url.Values{"name": {"UIR-OK"}, "action": {"test"}, "index": {"9"}}), "INVALID KEY")
+}
+
+// TEST must take its key-and-base snapshot under the provider locks that
+// endpoint saves hold, so an old key can never be paired with a new host.
+func TestUirKeytestSnapshotWaitsForProviderLocks(t *testing.T) {
+	h, _ := uirHandler(t)
+	up := uirLoopback(t, http.StatusOK)
+	uirRedirect(t, uirForm(t, h, "/ui/providers", addProviderForm("UIR-SNAP", up.URL, "K")), "PROVIDER SAVED")
+	uirRedirect(t, uirForm(t, h, "/ui/providers/keys", url.Values{"name": {"UIR-SNAP"}, "action": {"add"}, "key": {paritySecret}}), "KEY ADDED")
+	keyPath, err := keyFilePath("UIR-SNAP")
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked, release := make(chan struct{}), make(chan struct{})
+	lockDone := make(chan struct{})
+	go func() {
+		_ = withStateFileLocks([]string{"providers.txt", keyLockName(keyPath)}, func() error {
+			close(locked)
+			<-release
+			return nil
+		})
+		close(lockDone)
+	}()
+	<-locked
+	result := make(chan string, 1)
+	go func() { result <- testProviderKey("UIR-SNAP", 1) }()
+	select {
+	case got := <-result:
+		t.Fatalf("probe finished while provider locks were held: %q", got)
+	case <-time.After(150 * time.Millisecond):
+	}
+	close(release)
+	<-lockDone
+	select {
+	case got := <-result:
+		if got != "KEY OK" {
+			t.Fatalf("probe after unlock = %q", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("probe did not finish after unlock")
+	}
 }
 
 // --- provider add / endpoint / reset / remove ---------------------------
@@ -328,7 +373,9 @@ func TestUirProviderRemoveKeyFailure(t *testing.T) {
 	up := uirLoopback(t, http.StatusOK)
 	const name = "UIR-STUCK"
 	uirRedirect(t, uirForm(t, h, "/ui/providers", addProviderForm(name, up.URL, "K")), "PROVIDER SAVED")
+	uirRedirect(t, uirForm(t, h, "/ui/providers/models", url.Values{"name": {name}, "action": {"add"}, "model": {"m1"}}), "MODEL ADDED")
 	uirRedirect(t, uirForm(t, h, "/ui/providers/keys", url.Values{"name": {name}, "action": {"add"}, "key": {"k1"}}), "KEY ADDED")
+	uirRedirect(t, uirForm(t, h, "/ui/combo/add", url.Values{"provider": {name}, "model": {"m1"}}), "MODEL ADDED")
 	keysDir := filepath.Join(uirStateDir(t, home), "keys")
 	if err := os.Chmod(keysDir, 0500); err != nil {
 		t.Fatal(err)
@@ -340,6 +387,276 @@ func TestUirProviderRemoveKeyFailure(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(keysDir, keyFileName(name, t))); err != nil {
 		t.Fatalf("key file vanished despite the refusal: %v", err)
+	}
+	if view, err := providerView(); err != nil || !providerExists(view, name) {
+		t.Fatalf("failed removal lost provider registry: err=%v", err)
+	}
+	models, err := loadModels()
+	if err != nil || len(models[name]) != 1 || models[name][0] != "m1" {
+		t.Fatalf("failed removal lost models: models=%v err=%v", models, err)
+	}
+	steps, err := loadCombo()
+	if err != nil || len(steps) != 1 || steps[0].Provider != name || steps[0].Model != "m1" {
+		t.Fatalf("failed removal lost combo step: steps=%v err=%v", steps, err)
+	}
+	uirRedirect(t, uirForm(t, h, "/ui/providers/remove", url.Values{"name": {name}}), "PROVIDER REMOVED")
+	if _, err := os.Stat(filepath.Join(keysDir, keyFileName(name, t))); !os.IsNotExist(err) {
+		t.Fatalf("key survived successful removal: %v", err)
+	}
+}
+
+func TestUirProviderRemoveComboFailureKeepsKey(t *testing.T) {
+	h, home := uirHandler(t)
+	up := uirLoopback(t, http.StatusOK)
+	const name = "UIR-COMBO-FAIL"
+	uirRedirect(t, uirForm(t, h, "/ui/providers", addProviderForm(name, up.URL, "K")), "PROVIDER SAVED")
+	uirRedirect(t, uirForm(t, h, "/ui/providers/models", url.Values{"name": {name}, "action": {"add"}, "model": {"m1"}}), "MODEL ADDED")
+	uirRedirect(t, uirForm(t, h, "/ui/providers/keys", url.Values{"name": {name}, "action": {"add"}, "key": {"k1"}}), "KEY ADDED")
+	uirRedirect(t, uirForm(t, h, "/ui/combo/add", url.Values{"provider": {name}, "model": {"m1"}}), "MODEL ADDED")
+
+	err := withStateFileNamedLock("combo.txt", func() error {
+		uirRedirect(t, uirForm(t, h, "/ui/providers/remove", url.Values{"name": {name}}), "STATE WRITE FAILED")
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := loadKeys(name)
+	if err != nil || len(keys) != 1 || keys[0] != "k1" {
+		t.Fatalf("failed combo prune destroyed key: keys=%v err=%v", keys, err)
+	}
+	if view, err := providerView(); err != nil || !providerExists(view, name) {
+		t.Fatalf("failed removal lost provider registry: err=%v", err)
+	}
+
+	uirRedirect(t, uirForm(t, h, "/ui/providers/remove", url.Values{"name": {name}}), "PROVIDER REMOVED")
+	keysDir := filepath.Join(uirStateDir(t, home), "keys")
+	if _, err := os.Stat(filepath.Join(keysDir, keyFileName(name, t))); !os.IsNotExist(err) {
+		t.Fatalf("key survived successful removal: %v", err)
+	}
+}
+
+func TestUirKeyAddCannotResurrectRemovedProvider(t *testing.T) {
+	h, home := uirHandler(t)
+	up := uirLoopback(t, http.StatusOK)
+	const name = "UIR-REMOVE-RACE"
+	uirRedirect(t, uirForm(t, h, "/ui/providers", addProviderForm(name, up.URL, "K")), "PROVIDER SAVED")
+	uirRedirect(t, uirForm(t, h, "/ui/providers/models", url.Values{"name": {name}, "action": {"add"}, "model": {"m1"}}), "MODEL ADDED")
+
+	stateMu.Lock()
+	addRec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		req := dashRequest(http.MethodPost, "/ui/providers/keys", strings.NewReader(url.Values{"name": {name}, "action": {"add"}, "key": {"late-key"}}.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		uiProviderKey(addRec, req)
+	}()
+	time.Sleep(100 * time.Millisecond)
+	if err := pruneCombo(name, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := updateModels(func(all map[string][]string) error { delete(all, name); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeRegistryEntry(name); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveKey(name, ""); err != nil {
+		t.Fatal(err)
+	}
+	stateMu.Unlock()
+	<-done
+
+	if got := uirMsg(t, addRec); got != "INVALID PROVIDER" {
+		t.Fatalf("add after removal = %q, want INVALID PROVIDER", got)
+	}
+	if _, err := os.Stat(filepath.Join(uirStateDir(t, home), "keys", keyFileName(name, t))); !os.IsNotExist(err) {
+		t.Fatalf("orphan key survived provider removal: %v", err)
+	}
+}
+
+func TestUirKeyAddRechecksProviderUnderRegistryLock(t *testing.T) {
+	h, home := uirHandler(t)
+	up := uirLoopback(t, http.StatusOK)
+	const name = "UIR-KEY-REGISTRY-RACE"
+	uirRedirect(t, uirForm(t, h, "/ui/providers", addProviderForm(name, up.URL, "K")), "PROVIDER SAVED")
+
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	early := false
+	err := withStateFileNamedLock("providers.txt", func() error {
+		go func() {
+			defer close(done)
+			req := dashRequest(http.MethodPost, "/ui/providers/keys", strings.NewReader(url.Values{"name": {name}, "action": {"add"}, "key": {"late-key"}}.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			uiProviderKey(rec, req)
+		}()
+		select {
+		case <-done:
+			early = true
+		case <-time.After(100 * time.Millisecond):
+		}
+		return removeRegistryEntryLocked(name)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("key add did not finish after releasing providers.txt")
+	}
+	if early {
+		t.Fatal("key add bypassed providers.txt registry lock")
+	}
+	if got := uirMsg(t, rec); got != "INVALID PROVIDER" {
+		t.Fatalf("add after concurrent removal = %q, want INVALID PROVIDER", got)
+	}
+	if _, err := os.Stat(filepath.Join(uirStateDir(t, home), "keys", keyFileName(name, t))); !os.IsNotExist(err) {
+		t.Fatalf("orphan key survived concurrent provider removal: %v", err)
+	}
+}
+
+func TestProviderSheetRechecksProviderUnderRegistryLock(t *testing.T) {
+	h, _ := uirHandler(t)
+	up := uirLoopback(t, http.StatusOK)
+	const name = "UIR-SHEET-REGISTRY-RACE"
+	uirRedirect(t, uirForm(t, h, "/ui/providers", addProviderForm(name, up.URL, "K")), "PROVIDER SAVED")
+
+	done := make(chan error, 1)
+	early := false
+	err := withStateFileNamedLock("providers.txt", func() error {
+		go func() {
+			done <- applyProviderSheet(sheetProviderRequest{Name: name, Models: []string{"m1"}}, false)
+		}()
+		select {
+		case <-done:
+			early = true
+		case <-time.After(100 * time.Millisecond):
+		}
+		return removeRegistryEntryLocked(name)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sheetErr error
+	select {
+	case sheetErr = <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("provider sheet save did not finish after releasing providers.txt")
+	}
+	if early {
+		t.Fatal("provider sheet save bypassed providers.txt registry lock")
+	}
+	if !errors.Is(sheetErr, errInvalidProvider) {
+		t.Fatalf("sheet save after concurrent removal = %v, want invalid provider", sheetErr)
+	}
+	models, err := loadModels()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models[name]) != 0 {
+		t.Fatalf("orphan models survived concurrent provider removal: %v", models[name])
+	}
+}
+
+func TestProviderSaveAndRemoveDoNotInvertLocks(t *testing.T) {
+	h, _ := uirHandler(t)
+	up1 := uirLoopback(t, http.StatusOK)
+	up2 := uirLoopback(t, http.StatusOK)
+	const name = "UIR-LOCK-ORDER"
+	uirRedirect(t, uirForm(t, h, "/ui/providers", addProviderForm(name, up1.URL, "K")), "PROVIDER SAVED")
+	uirRedirect(t, uirForm(t, h, "/ui/providers/keys", url.Values{"name": {name}, "action": {"add"}, "key": {"k1"}}), "KEY ADDED")
+
+	keyPath, err := keyFilePath(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked := make(chan struct{})
+	release := make(chan struct{})
+	holdDone := make(chan error, 1)
+	go func() {
+		holdDone <- withStateFileNamedLock(keyLockName(keyPath), func() error {
+			close(locked)
+			<-release
+			return nil
+		})
+	}()
+	<-locked
+
+	saveDone := make(chan error, 1)
+	go func() { saveDone <- saveCustomProvider(name, up2.URL, "K") }()
+	time.Sleep(100 * time.Millisecond)
+
+	removeRec := httptest.NewRecorder()
+	removeDone := make(chan struct{})
+	go func() {
+		defer close(removeDone)
+		req := dashRequest(http.MethodPost, "/ui/providers/remove", strings.NewReader(url.Values{"name": {name}}.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		uiProviderRemove(removeRec, req)
+	}()
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+	if err := <-holdDone; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-saveDone:
+		if err != nil {
+			t.Fatalf("provider save failed: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("provider save deadlocked")
+	}
+	select {
+	case <-removeDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("provider remove deadlocked")
+	}
+	if got := uirMsg(t, removeRec); got != "PROVIDER REMOVED" {
+		t.Fatalf("provider remove = %q, want PROVIDER REMOVED", got)
+	}
+}
+
+func TestUirKeyAddWaitsForCrossProcessLock(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	path, err := keyFilePath("UIR-KEY-LOCK")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockName := "key-" + filepath.Base(path)
+	locked := make(chan struct{})
+	release := make(chan struct{})
+	holdDone := make(chan error, 1)
+	go func() {
+		holdDone <- withStateFileNamedLock(lockName, func() error {
+			close(locked)
+			<-release
+			return nil
+		})
+	}()
+	<-locked
+	addDone := make(chan error, 1)
+	go func() { addDone <- addKey("UIR-KEY-LOCK", "k1") }()
+	select {
+	case err := <-addDone:
+		close(release)
+		<-holdDone
+		t.Fatalf("addKey bypassed inter-process lock: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	if err := <-holdDone; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-addDone; err != nil {
+		t.Fatal(err)
+	}
+	keys, err := loadKeys("UIR-KEY-LOCK")
+	if err != nil || len(keys) != 1 || keys[0] != "k1" {
+		t.Fatalf("locked key add lost key: keys=%v err=%v", keys, err)
 	}
 }
 
@@ -493,7 +810,10 @@ func TestUirComboMoveBeatsStoredWeight(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		run := toComboSteps(view, steps)
+		run, err := toComboSteps(view, steps)
+		if err != nil {
+			t.Fatal(err)
+		}
 		order := comboOrder(run)
 		out := make([]string, 0, len(order))
 		for _, i := range order {
@@ -857,7 +1177,7 @@ func TestUirCorruptComboDegradesLoudly(t *testing.T) {
 	uirPage(t, uirGet(t, h, "/ui/combo/add/sheet"), "STATE UNAVAILABLE")
 	uirPage(t, uirGet(t, h, "/ui/combo/sheet"), "STATE UNAVAILABLE")
 	uirPage(t, uirForm(t, h, "/ui/combo/run", url.Values{}), "STATE UNAVAILABLE")
-	uirRedirect(t, uirForm(t, h, "/ui/combo", url.Values{"action": {"up"}, "index": {"0"}}), "INVALID FIELD")
+	uirRedirect(t, uirForm(t, h, "/ui/combo", url.Values{"action": {"up"}, "index": {"0"}}), "STATE UNAVAILABLE")
 	// No model list is stored, so the pair is rejected before the combo is read.
 	uirRedirect(t, uirForm(t, h, "/ui/combo/add", url.Values{"provider": {"Evren System One"}, "model": {"clef"}}), "INVALID FIELD")
 	// Removing a model must prune the combo; that read fails, so nothing is written.
@@ -908,13 +1228,13 @@ func TestUirWriteFailuresAreReported(t *testing.T) {
 	if err := os.Chmod(comboPath, 0644); err != nil {
 		t.Fatal(err)
 	}
-	uirRedirect(t, uirForm(t, h, "/ui/providers/models", url.Values{"name": {name}, "action": {"remove"}, "model": {"m1"}}), "STATE WRITE FAILED")
+	uirRedirect(t, uirForm(t, h, "/ui/providers/models", url.Values{"name": {name}, "action": {"remove"}, "model": {"m1"}}), "STATE UNAVAILABLE")
 	if got := uirRead(t, filepath.Join(dir, "models.txt")); !strings.Contains(got, name+"\tm1") {
 		t.Fatalf("failed prune removed the model anyway: %q", got)
 	}
 	// An unreadable combo blocks provider removal before the registry line goes:
 	// the provider must stay listed so a later retry can finish the job.
-	uirRedirect(t, uirForm(t, h, "/ui/providers/remove", url.Values{"name": {name}}), "STATE WRITE FAILED")
+	uirRedirect(t, uirForm(t, h, "/ui/providers/remove", url.Values{"name": {name}}), "STATE UNAVAILABLE")
 	if got := uirRead(t, filepath.Join(dir, "providers.txt")); !strings.Contains(got, name) {
 		t.Fatalf("failed removal still edited the registry: %q", got)
 	}
@@ -973,4 +1293,474 @@ func TestUirKeySaveFailureIsNotBlamedOnTheKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	uirRedirect(t, uirForm(t, h, "/ui/providers/keys", url.Values{"name": {name}, "action": {"add"}, "key": {"k-good"}}), "STATE UNAVAILABLE")
+	// clear must still delete the unreadable key file.
+	uirRedirect(t, uirForm(t, h, "/ui/providers/keys", url.Values{"name": {name}, "action": {"clear"}}), "KEYS CLEARED")
+	if _, err := os.Stat(filepath.Join(keysDir, keyFileName(name, t))); !os.IsNotExist(err) {
+		t.Fatalf("clear left the unreadable key file: %v", err)
+	}
+}
+
+// cssBlock returns the declaration body of the first rule whose selector list
+// contains sel, so assertions cannot be satisfied by an unrelated rule.
+func cssBlock(t *testing.T, css, sel string) string {
+	t.Helper()
+	for _, chunk := range strings.Split(css, "}") {
+		head, body, ok := strings.Cut(chunk, "{")
+		if !ok {
+			continue
+		}
+		for _, s := range strings.Split(head, ",") {
+			if strings.TrimSpace(s) == sel {
+				return body
+			}
+		}
+	}
+	t.Fatalf("internal/app/web/style.css has no rule for %q", sel)
+	return ""
+}
+
+// The add-provider form must keep one left/right edge: an overlaid form and a
+// bordered hint indented its text 16px away from the field labels. Both are
+// layout bugs the user reported, so pin the CSS that prevents them.
+func TestAddProviderFormAlignment(t *testing.T) {
+	raw, err := os.ReadFile("internal/app/web/style.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css := string(raw)
+	for {
+		start := strings.Index(css, "/*")
+		end := strings.Index(css, "*/")
+		if start < 0 || end < start {
+			break
+		}
+		css = css[:start] + css[end+2:]
+	}
+
+	form := cssBlock(t, css, ".add-provider > form")
+	if !strings.Contains(form, "position: absolute") || !strings.Contains(form, "inset: 100% 0 auto 0") {
+		t.Fatalf(".add-provider > form must overlay so opening does not move BUILD TARGET: %q", form)
+	}
+	if !strings.Contains(form, "max-height: 80vh") || !strings.Contains(form, "overflow-y: auto") {
+		t.Fatalf(".add-provider > form lost its spacing below the summary: %q", form)
+	}
+
+	hint := cssBlock(t, css, ".add-provider > form > .hint")
+	for _, want := range []string{"padding: 0", "border: 0", "background: none", "margin: 0"} {
+		if !strings.Contains(hint, want) {
+			t.Fatalf(".add-provider hint must not indent its text (%q missing): %q", want, hint)
+		}
+	}
+
+	if !strings.Contains(css, ".btn {") || !strings.Contains(css, "display: inline-flex") {
+		t.Fatal(".btn base rule changed; SAVE PROVIDER may stop stretching to the field width")
+	}
+}
+
+// A rewrite must not silently drop the fixed markup or the form's single
+// accessible name.
+func TestAddProviderMarkup(t *testing.T) {
+	raw, err := os.ReadFile("internal/app/web/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(raw)
+	for _, want := range []string{
+		"- ADD PROVIDER",
+		"SAVE PROVIDER",
+		`aria-label="Add provider"`,
+		`<span class="add-open" aria-hidden="true">`,
+		`<span class="add-close" aria-hidden="true">`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("internal/app/web/index.html missing %q", want)
+		}
+	}
+}
+
+const paritySecret = "sk-test-DO-NOT-LEAK-928374"
+
+func parityServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	s := httptest.NewServer(NewDashboardHandler())
+	t.Cleanup(s.Close)
+	return s
+}
+
+func parityPostJSON(t *testing.T, s *httptest.Server, path string, payload any, out any) int {
+	t.Helper()
+	body, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := authHTTPPost(s.URL+path, "application/json", strings.NewReader(string(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(resp.Body)
+	if out != nil && json.Unmarshal(data, out) != nil {
+		t.Fatalf("decode %s: %s", path, data)
+	}
+	return resp.StatusCode
+}
+
+func parityForm(t *testing.T, s *httptest.Server, path string, form url.Values) int {
+	t.Helper()
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	resp, err := client.PostForm(s.URL+path, form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode
+}
+
+func parityPostPage(t *testing.T, s *httptest.Server, path string, form url.Values) string {
+	t.Helper()
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	resp, err := client.PostForm(s.URL+path, form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST %s = %d: %s", path, resp.StatusCode, data)
+	}
+	return string(data)
+}
+
+func parityGet(t *testing.T, s *httptest.Server, path string) string {
+	t.Helper()
+	resp, err := authHTTPGet(s.URL + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s = %d: %s", path, resp.StatusCode, data)
+	}
+	return string(data)
+}
+
+func parityPaths(t *testing.T) (models, combo, keys string) {
+	t.Helper()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(home, ".walsy-system1")
+	return filepath.Join(base, "models.txt"), filepath.Join(base, "combo.txt"), filepath.Join(base, "keys")
+}
+
+func parityNoSecret(t *testing.T, bodies ...string) {
+	t.Helper()
+	for _, b := range bodies {
+		if strings.Contains(b, paritySecret) {
+			t.Fatal("secret leaked into response")
+		}
+	}
+}
+
+// Baseline: the JSON contract app.js used before migration stays unchanged.
+func TestJSParityJSONBaselineFlows(t *testing.T) {
+	s := parityServer(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("OK"))
+	}))
+	defer up.Close()
+	modelsPath, comboPath, _ := parityPaths(t)
+	var out map[string]any
+
+	if c := parityPostJSON(t, s, "/api/providers", saveProviderRequest{
+		Name: "LOCAL-A", Base: up.URL, KeyEnv: "EVREN_API_KEY",
+	}, &out); c != http.StatusOK {
+		t.Fatalf("add provider = %d %v", c, out)
+	}
+	if c := parityPostJSON(t, s, "/api/providers/sheet", sheetProviderRequest{
+		Name: "LOCAL-A", Key: paritySecret, Models: []string{"m1", "m2"},
+	}, &out); c != http.StatusOK {
+		t.Fatalf("sheet save = %d %v", c, out)
+	}
+	data, err := os.ReadFile(modelsPath)
+	if err != nil || !strings.Contains(string(data), "LOCAL-A\tm1\n") {
+		t.Fatalf("models = %q err = %v", data, err)
+	}
+	steps := []comboStepJSON{{Provider: "LOCAL-A", Model: "m2"}, {Provider: "LOCAL-A", Model: "m1"}}
+	if c := parityPostJSON(t, s, "/api/combo", map[string]any{"steps": steps}, &out); c != http.StatusOK {
+		t.Fatalf("combo save = %d %v", c, out)
+	}
+	saved, err := os.ReadFile(comboPath)
+	if err != nil || !strings.HasPrefix(string(saved), "LOCAL-A\tm2\n") {
+		t.Fatalf("combo order = %q err = %v", saved, err)
+	}
+	var run ComboOutcome
+	if c := parityPostJSON(t, s, "/api/combo/run", comboRequest{}, &run); c != http.StatusOK {
+		t.Fatalf("combo run = %d", c)
+	}
+	if run.Winner != "LOCAL-A/m2" {
+		t.Fatalf("winner = %q, want LOCAL-A/m2", run.Winner)
+	}
+	parityNoSecret(t, parityGet(t, s, "/api/providers"))
+}
+
+// After migration: every app.js DOM action is a form POST and a server-rendered page.
+func TestJSParityUIForms(t *testing.T) {
+	s := parityServer(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("OK"))
+	}))
+	defer up.Close()
+	modelsPath, comboPath, keysDir := parityPaths(t)
+
+	home := parityGet(t, s, "/")
+	// One inline handler is allowed: Escape clears the :target sheet. Anything
+	// that loads a script file or binds a DOM event attribute is not.
+	for _, bad := range []string{"/app.js", "onclick=", "onkeydown=", "<script src="} {
+		if strings.Contains(home, bad) {
+			t.Fatalf("HTML still depends on JS (%s)", bad)
+		}
+	}
+	if !strings.Contains(home, "/style.css") {
+		t.Fatal("style.css link missing")
+	}
+	for _, anchor := range []string{`href="#sheet-457672656e2053797374656d204f6e65"`, `id="sheet-457672656e2053797374656d204f6e65"`, `src="/ui/providers/sheet?name=Evren&#43;System&#43;One"`, `id="combo-result"`, `src="/ui/combo/sheet"`} {
+		if !strings.Contains(home, anchor) {
+			t.Fatalf("home sheet iframe missing: %s", anchor)
+		}
+	}
+	if strings.Contains(home, "ADD API KEY") || strings.Contains(home, "CLEAR ALL KEYS") || strings.Contains(home, "/ui/combo/run") {
+		t.Fatal("sheet content leaked into home document")
+	}
+	sheet := parityGet(t, s, "/ui/providers/sheet?name=Evren+System+One")
+	for _, anchor := range []string{"ADD API KEY", "WALSY-SYSTEM1 CONFIG", "SAVE ENDPOINT", "KEY TEST"} {
+		if !strings.Contains(sheet, anchor) {
+			t.Fatalf("provider sheet document missing: %s", anchor)
+		}
+	}
+	if strings.Contains(sheet, "CLEAR ALL KEYS") || strings.Contains(sheet, `formaction="/ui/providers/reset"`) {
+		t.Fatal("empty sheet shows key/reset controls")
+	}
+	if !strings.Contains(parityGet(t, s, "/ui/combo/sheet"), `action="/ui/combo/run"`) {
+		t.Fatal("combo sheet form missing")
+	}
+
+	if c := parityForm(t, s, "/ui/providers", url.Values{
+		"name": {"LOCAL-A"}, "base": {up.URL}, "keyEnv": {"EVREN_API_KEY"},
+	}); c != http.StatusSeeOther {
+		t.Fatalf("add provider = %d", c)
+	}
+	for _, m := range []string{"m1", "m2"} {
+		if c := parityForm(t, s, "/ui/providers/models", url.Values{
+			"name": {"LOCAL-A"}, "model": {m}, "action": {"add"},
+		}); c != http.StatusSeeOther {
+			t.Fatalf("add model %s = %d", m, c)
+		}
+	}
+	data, _ := os.ReadFile(modelsPath)
+	if !strings.Contains(string(data), "LOCAL-A\tm1\n") || !strings.Contains(string(data), "LOCAL-A\tm2\n") {
+		t.Fatalf("models after add = %q", data)
+	}
+
+	keyPath := filepath.Join(keysDir, keyFileName("LOCAL-A", t))
+	for _, key := range []string{paritySecret, paritySecret + "2"} {
+		if c := parityForm(t, s, "/ui/providers/keys", url.Values{
+			"name": {"LOCAL-A"}, "action": {"add"}, "key": {key},
+		}); c != http.StatusSeeOther {
+			t.Fatalf("add key = %d", c)
+		}
+	}
+	keyData, err := os.ReadFile(keyPath)
+	if err != nil || strings.Count(string(keyData), "\n") != 1 {
+		t.Fatalf("two-key save failed: %v", err)
+	}
+	parityNoSecret(t, parityGet(t, s, "/"))
+	if c := parityForm(t, s, "/ui/providers/keys", url.Values{
+		"name": {"LOCAL-A"}, "action": {"remove"}, "index": {"1"}, "id": {keySlotID(paritySecret)},
+	}); c != http.StatusSeeOther {
+		t.Fatalf("remove key = %d", c)
+	}
+	keyData, _ = os.ReadFile(keyPath)
+	if strings.Contains(string(keyData), "\n") {
+		t.Fatalf("one key should remain")
+	}
+	if c := parityForm(t, s, "/ui/providers/keys", url.Values{
+		"name": {"LOCAL-A"}, "action": {"clear"},
+	}); c != http.StatusSeeOther {
+		t.Fatalf("clear keys = %d", c)
+	}
+	entries, _ := os.ReadDir(keysDir)
+	if len(entries) != 0 {
+		t.Fatalf("keys not cleared: %v", entries)
+	}
+
+	if c := parityForm(t, s, "/ui/providers/models", url.Values{
+		"name": {"LOCAL-A"}, "model": {"m2"}, "action": {"remove"},
+	}); c != http.StatusSeeOther {
+		t.Fatalf("remove model = %d", c)
+	}
+	data, _ = os.ReadFile(modelsPath)
+	if strings.Contains(string(data), "LOCAL-A\tm2\n") {
+		t.Fatalf("model not removed: %q", data)
+	}
+
+	if c := parityForm(t, s, "/ui/combo/add", url.Values{
+		"provider": {"LOCAL-A"}, "model": {"m1"},
+	}); c != http.StatusSeeOther {
+		t.Fatalf("combo add = %d", c)
+	}
+	if data, _ = os.ReadFile(comboPath); !strings.Contains(string(data), "LOCAL-A\tm1\n") {
+		t.Fatalf("combo after add = %q", data)
+	}
+	if c := parityForm(t, s, "/ui/combo", url.Values{"action": {"remove"}, "index": {"0"}}); c != http.StatusSeeOther {
+		t.Fatalf("combo remove = %d", c)
+	}
+	if data, _ = os.ReadFile(comboPath); strings.Contains(string(data), "LOCAL-A") {
+		t.Fatalf("combo not empty: %q", data)
+	}
+
+	if c := parityForm(t, s, "/ui/combo/add", url.Values{
+		"provider": {"LOCAL-A"}, "model": {"m1"},
+	}); c != http.StatusSeeOther {
+		t.Fatalf("combo re-add = %d", c)
+	}
+	runPage := parityPostPage(t, s, "/ui/combo/run", url.Values{})
+	if !strings.Contains(runPage, "WINNER ON ROUND 1: LOCAL-A/m1") {
+		t.Fatalf("server-rendered winner missing: %q", runPage)
+	}
+	if strings.Contains(runPage, "BACK") || strings.Contains(runPage, `class="topbar"`) {
+		t.Fatalf("combo result must stay a bare iframe document: %q", runPage)
+	}
+	parityNoSecret(t, home, runPage)
+
+	resp, err := authHTTPGet(s.URL + "/api/providers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var view providersResponse
+	if err := json.NewDecoder(resp.Body).Decode(&view); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range view.Providers {
+		if p.Name == "LOCAL-A" {
+			if p.KeySet {
+				t.Fatal("keySet true after clear")
+			}
+			return
+		}
+	}
+	t.Fatal("LOCAL-A missing from unchanged JSON API")
+}
+
+// Names with quotes or ampersands cannot use percent-encoding in an id: a
+// browser percent-decodes the fragment before matching, so #sheet-O%27Brien
+// never opens. The id and href must use the hex form instead.
+func TestJSParityProviderSheetIDHandlesPunctuation(t *testing.T) {
+	s := parityServer(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("OK"))
+	}))
+	defer up.Close()
+	if c := parityForm(t, s, "/ui/providers", url.Values{
+		"name": {"O'Brien & Co"}, "base": {up.URL}, "keyEnv": {"EVREN_API_KEY"},
+	}); c != http.StatusSeeOther {
+		t.Fatalf("add provider = %d", c)
+	}
+	home := parityGet(t, s, "/")
+	const hexID = "4f27427269656e202620436f"
+	if !strings.Contains(home, `href="#sheet-`+hexID+`"`) || !strings.Contains(home, `id="sheet-`+hexID+`"`) {
+		t.Fatal("home provider sheet id/href missing hex form for a punctuated name")
+	}
+	if strings.Contains(home, "#sheet-O%27Brien") {
+		t.Fatal("home uses a percent-encoded fragment id")
+	}
+}
+
+// Item 3+6: DOM markup and the shared enable rule must stay in sync.
+func TestJSGoParityItems36(t *testing.T) {
+	s := parityServer(t)
+	if err := saveCustomProvider("PARITY-P", "https://example.invalid", "key"); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveModels(map[string][]string{"PARITY-P": {"m1"}}); err != nil {
+		t.Fatal(err)
+	}
+	home := parityGet(t, s, "/") + parityGet(t, s, "/ui/providers/sheet?name=PARITY-P") + parityGet(t, s, "/ui/logs")
+	for _, anchor := range []string{
+		`data-test="keytest"`,
+		`id="keytest-model"`,
+		`id="keytest-provider"`,
+		`id="system-prompt"`,
+		`class="logs-layout"`,
+	} {
+		if !strings.Contains(home, anchor) {
+			t.Fatalf("home DOM missing %q", anchor)
+		}
+	}
+	css := parityGet(t, s, "/style.css")
+	for _, anchor := range []string{`.logs-layout { display: flex`, `.system-prompt-panel { display: flex`, `#system-prompt`} {
+		if !strings.Contains(css, anchor) {
+			t.Fatalf("style.css missing %q", anchor)
+		}
+	}
+	// Same condition as the inline JS function keyEnabled().
+	if keytestEnabled("") || !keytestEnabled("cloudflare/clef") {
+		t.Fatal("Go/JS keytest enable rule diverged")
+	}
+	// Inline handler contract stays unchanged.
+	for _, bad := range []string{"onclick=", "onkeydown=", "<script src="} {
+		if strings.Contains(home, bad) {
+			t.Fatalf("inline handler appeared: %s", bad)
+		}
+	}
+}
+
+func TestJSParityNoSOConfigPanel(t *testing.T) {
+	s := parityServer(t)
+	page := parityGet(t, s, "/")
+	for _, gone := range []string{`id="so-config"`, `action="/ui/so"`, "SAVE SO CONFIG"} {
+		if strings.Contains(page, gone) {
+			t.Fatalf("SO config control still rendered: %q", gone)
+		}
+	}
+	lower := strings.ToLower(page)
+	for _, bad := range []string{"<script src=", "onclick", "onkeydown", "javascript:"} {
+		if strings.Contains(lower, bad) {
+			t.Fatalf("dashboard must not load external JS or inline handlers (%s)", bad)
+		}
+	}
+	parityNoSecret(t, page)
+}
+
+func TestAcceptanceGap5HTTPOriginAndMethod(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("EVREN_API_KEY", "")
+	frame := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)
+
+	cases := []struct {
+		name string
+		mut  func(*http.Request)
+	}{
+		{"origin", func(r *http.Request) { r.Header.Set("Origin", "https://evil.example") }},
+		{"method", func(r *http.Request) { r.Header.Set("Mcp-Method", "tools/call") }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			req := authTestRequest(http.MethodPost, "/", bytes.NewReader(frame))
+			tc.mut(req)
+			mcpHTTPHandler().ServeHTTP(rec, req)
+			if rec.Code == http.StatusOK {
+				t.Fatalf("bad %s accepted with 200", tc.name)
+			}
+		})
+	}
 }

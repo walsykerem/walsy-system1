@@ -1,6 +1,8 @@
 package app
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -77,7 +79,11 @@ var routerAuditKeys = map[string]bool{
 	"method": true, "allow": true, "credits": true,
 	"source": true, "id": true, "nonce": true,
 	"prev": true, "head": true, "response_id": true,
-	"approver": true, "hash": true, "label": true,
+	"approver": true, "hash": true, "label": true, "trace_id": true,
+	"router_v2_status": true, "router_v2_selected": true, "router_v2_reason": true,
+	"router_v2_stage": true, "router_v2_policy_hash_prefix": true,
+	"policy": true, "policy_version": true, "span_id": true,
+	"shadow": true, "experiment": true, "tenant": true, "region": true,
 }
 
 // routerReset clears per-process counters. Tests call it between cases.
@@ -103,9 +109,15 @@ func routerInitLocked() {
 	routerState.threshold = routerIntConfig("breaker_threshold", routerDefaultFailures, 1, 32)
 	routerState.cooldown = routerDurationConfig("breaker_cooldown", routerDefaultCooldown)
 	routerState.latencyRing = routerIntConfig("latency_ring_size", routerDefaultLatencyRing, 2, routerDefaultLatencyRing)
+	rawLatency := strings.TrimSpace(routerConfigValue("latency_threshold_ms"))
 	routerState.latencyThreshold = time.Duration(routerIntConfig("latency_threshold_ms", routerDefaultLatencyMS, 1, 10000)) * time.Millisecond
+	if rawLatency == "" && soMode() == soModeEnforcing && routerState.latencyThreshold < soEnforcingTimeout {
+		// Enforcing waits up to the full SO budget, so a successful answer slower
+		// than the advisory 200ms default must not open the latency breaker.
+		routerState.latencyThreshold = soEnforcingTimeout
+	}
 	routerState.mirror = routerMirrorConfig()
-	var dropped []string
+	var rawDeny []string
 	for _, n := range strings.Split(routerConfigValue("deny"), ",") {
 		n = strings.TrimSpace(n)
 		if n == "" {
@@ -115,13 +127,12 @@ func routerInitLocked() {
 			routerState.deny[name] = true
 			continue
 		}
-		dropped = append(dropped, n)
+		// Keep unsafe deny names raw so routerAllow still matches them.
+		routerState.deny[n] = true
+		rawDeny = append(rawDeny, n)
 	}
-	if len(dropped) > 0 {
-		// An operator deny entry that cannot be normalized is dropped, so
-		// an unsafe tool name would be allowed. Say which names were ignored
-		// in one stderr line instead of failing open silently.
-		fmt.Fprintln(os.Stderr, "walsy-system1: router deny entries dropped (unsafe name): "+strings.Join(dropped, ","))
+	if len(rawDeny) > 0 {
+		fmt.Fprintln(os.Stderr, "walsy-system1: router deny entries kept raw (unsafe name): "+strings.Join(rawDeny, ","))
 	}
 }
 
@@ -192,24 +203,6 @@ func routerBudgetOK() bool {
 	return spent
 }
 
-// routerBudgetSpendLatency spends one extra retry token when an observed SO
-// call exceeds the latency threshold. It is additive to routerBudgetSpend.
-//
-// Nothing in the production decision path calls this: an oracle's latency is
-// the oracle's problem, and charging it here let three slow SO answers refuse
-// the agent's next tools/call with "router tool budget spent". Only the
-// concurrency-invariant test still exercises it.
-func routerBudgetSpendLatency(latency time.Duration) (left, max int, spent bool) {
-	routerMu.Lock()
-	defer routerMu.Unlock()
-	routerInitLocked()
-	if latency <= 0 || latency <= routerState.latencyThreshold || routerState.budgetLeft <= 0 {
-		return routerState.budgetLeft, routerState.budgetMax, false
-	}
-	routerState.budgetLeft--
-	return routerState.budgetLeft, routerState.budgetMax, true
-}
-
 // latencyMedian is the median of the samples currently in the rolling ring.
 func (b *routerBreaker) latencyMedian() time.Duration {
 	if b.latencyCount <= 0 {
@@ -225,7 +218,11 @@ func (b *routerBreaker) latencyMedian() time.Duration {
 		return 0
 	}
 	sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
-	return samples[len(samples)/2]
+	mid := len(samples) / 2
+	if len(samples)%2 == 1 {
+		return samples[mid]
+	}
+	return samples[mid-1] + (samples[mid]-samples[mid-1])/2
 }
 
 // routerEvictLocked drops the oldest breaker not holding a probe lease.
@@ -256,7 +253,7 @@ func routerRecord(tool string, ok bool, observed ...time.Duration) {
 	routerMu.Lock()
 	defer routerMu.Unlock()
 	routerInitLocked()
-	name, safe := routerSafeField(tool)
+	name, safe := routerBreakerKey(tool)
 	if !safe {
 		return
 	}
@@ -333,7 +330,7 @@ func routerBreakerOpen(tool string) bool {
 	routerMu.Lock()
 	defer routerMu.Unlock()
 	routerInitLocked()
-	name, ok := routerSafeField(tool)
+	name, ok := routerBreakerKey(tool)
 	if !ok {
 		return false
 	}
@@ -355,6 +352,67 @@ func routerBreakerOpen(tool string) bool {
 	b.last = time.Now()
 	routerState.breakers[name] = b
 	return false
+}
+
+// routerBreakerOpenState is the read-only view of one breaker: a tripped
+// failure or latency circuit stays open through its cooldown, and an
+// outstanding half-open lease reads as open without being renewed.
+func routerBreakerOpenState(b routerBreaker, now time.Time) bool {
+	if b.failures < routerState.threshold {
+		if b.latencyCount < 2 || b.latencyMedian() <= routerState.latencyThreshold {
+			return false
+		}
+	}
+	if now.Sub(b.last) < routerState.cooldown {
+		return true
+	}
+	return b.halfOpen
+}
+
+// routerBreakerOpenReadOnly reports breaker state without leasing a half-open
+// probe, for health reads that must not consume the next real call's lease.
+func routerBreakerOpenReadOnly(tool string) bool {
+	routerMu.Lock()
+	defer routerMu.Unlock()
+	routerInitLocked()
+	name, ok := routerBreakerKey(tool)
+	if !ok {
+		return false
+	}
+	return routerBreakerOpenState(routerState.breakers[name], time.Now())
+}
+
+// routerRecentLatencyReadOnly returns the breaker's median latency in whole
+// milliseconds, or zero when the provider has no samples. Read-only: it never
+// probes or consumes a half-open lease.
+func routerRecentLatencyReadOnly(tool string) int64 {
+	routerMu.Lock()
+	defer routerMu.Unlock()
+	routerInitLocked()
+	name, ok := routerBreakerKey(tool)
+	if !ok {
+		return 0
+	}
+	b := routerState.breakers[name]
+	if b.latencyCount == 0 {
+		return 0
+	}
+	return b.latencyMedian().Milliseconds()
+}
+
+// breakerSnapshotReadOnly copies every breaker name and its open state without
+// leasing a probe, so one health read covers SO, provider, combo and MCP
+// upstream breakers without changing any of them.
+func breakerSnapshotReadOnly() map[string]bool {
+	routerMu.Lock()
+	defer routerMu.Unlock()
+	routerInitLocked()
+	now := time.Now()
+	out := make(map[string]bool, len(routerState.breakers))
+	for name, b := range routerState.breakers {
+		out[name] = routerBreakerOpenState(b, now)
+	}
+	return out
 }
 
 // routerRouteOrder ranks candidate names without probing or consuming a
@@ -417,6 +475,30 @@ func warnAuditUnavailable(err error) {
 	})
 }
 
+// routerTraceID derives trace_id from what routerAudit already receives: the
+// request frame is not in scope here and callers are outside this file, so the
+// strongest correlation field the caller passed wins, and a row with none gets
+// a stable digest of its own allowlisted fields.
+func routerTraceID(fields map[string]string) string {
+	for _, k := range []string{"id", "response_id", "nonce", "hash", "prev", "head"} {
+		if v := fields[k]; v != "" {
+			return v
+		}
+	}
+	keys := make([]string, 0, len(fields))
+	for k := range fields {
+		if k != "ts" && k != "trace_id" {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	h := sha256.New()
+	for _, k := range keys {
+		_, _ = fmt.Fprintf(h, "%d:%s%d:%s", len(k), k, len(fields[k]), fields[k])
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
 // routerAudit appends a redacted JSONL record to ~/.walsy-system1/audit.jsonl.
 // Only allowlisted keys and sanitized name/bucket values reach disk.
 func routerAudit(event string, kv ...string) {
@@ -435,16 +517,22 @@ func routerAudit(event string, kv ...string) {
 		if !ok {
 			value = "redacted"
 		}
+		if routerV2Enabled() {
+			value = minimizePII(value)
+		}
 		fields[key] = value
 	}
 	if len(kv)%2 != 0 {
 		fields["bucket"] = "odd_kv"
 	}
+	if _, ok := fields["trace_id"]; !ok {
+		fields["trace_id"] = routerTraceID(fields)
+	}
 	line, err := json.Marshal(fields)
 	if err != nil {
 		return
 	}
-	home, err := os.UserHomeDir()
+	home, err := userHomeDir()
 	if err != nil {
 		return
 	}
@@ -471,18 +559,23 @@ var (
 	auditDirPath string
 )
 
-// auditDirReady creates ~/.walsy-system1 once per HOME. Auditing every relay
-// frame makes MkdirAll's stat per row pure overhead; a changed HOME re-runs it,
-// and a vanished directory is retried by the caller.
+// auditDirReady creates ~/.walsy-system1 and proves every time that the root
+// is still the private real directory, so swapping it for a symlink after the
+// first row cannot redirect later audit writes.
 func auditDirReady(home string) bool {
 	dir := filepath.Join(home, routerDir)
 	auditDirMu.Lock()
 	defer auditDirMu.Unlock()
-	if auditDirPath == dir {
-		return true
+	if _, err := os.Lstat(dir); os.IsNotExist(err) {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			warnAuditUnavailable(err)
+			auditDirPath = ""
+			return false
+		}
 	}
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	if _, err := stateRootIfSafe(dir); err != nil {
 		warnAuditUnavailable(err)
+		auditDirPath = ""
 		return false
 	}
 	auditDirPath = dir
@@ -603,28 +696,24 @@ func openAuditFileLocked(path string) (*os.File, error) {
 	}
 	if st.Size() > routerAuditMaxBytes {
 		if err := os.Rename(path, path+".1"); err != nil {
-			// ".1" cannot be replaced (for example it is a directory).
-			// Truncating in place keeps the live audit bounded and still
-			// lands new rows: unbounded growth on the relay hot path is the
-			// worse failure, and a dropped row is an audit gap.
-			if err := f.Truncate(0); err != nil {
-				f.Close()
-				return nil, err
-			}
-		} else {
-			// The rename moved the open inode to ".1"; open a fresh live file.
+			// The rotation target is blocked (for example it is a directory).
+			// Truncating here would erase every prior audit row, so fail the
+			// write instead: the old log stays intact and the caller warns.
 			f.Close()
-			if f, err = os.OpenFile(path, flags, 0600); err != nil {
-				return nil, err
-			}
-			if st, err = f.Stat(); err != nil {
-				f.Close()
-				return nil, err
-			}
-			if !st.Mode().IsRegular() {
-				f.Close()
-				return nil, fmt.Errorf("audit path is not a regular file")
-			}
+			return nil, err
+		}
+		// The rename moved the open inode to ".1"; open a fresh live file.
+		f.Close()
+		if f, err = os.OpenFile(path, flags, 0600); err != nil {
+			return nil, err
+		}
+		if st, err = f.Stat(); err != nil {
+			f.Close()
+			return nil, err
+		}
+		if !st.Mode().IsRegular() {
+			f.Close()
+			return nil, fmt.Errorf("audit path is not a regular file")
 		}
 	}
 	if st.Mode().Perm() != 0600 {
@@ -632,6 +721,27 @@ func openAuditFileLocked(path string) (*os.File, error) {
 		_ = f.Chmod(0600)
 	}
 	return f, nil
+}
+
+// routerBreakerKey normalizes a breaker slot name. Breakers live only in
+// memory, so unlike an audit field any provider or tool name is allowed;
+// routerSafeField would silently drop a provider whose name has a space.
+func routerBreakerKey(tool string) (string, bool) {
+	tool = strings.TrimSpace(tool)
+	if tool == "" || len(tool) > routerMaxFieldLen {
+		return "", false
+	}
+	return tool, true
+}
+
+// providerBreakerKey is one breaker slot for a provider, or for one of its
+// models. Combo probes record under "provider/model" and the health surface
+// reads the same names, so V2 reads them through here too.
+func providerBreakerKey(provider, model string) string {
+	if model == "" {
+		return provider
+	}
+	return provider + "/" + model
 }
 
 // routerSafeField accepts short names and bucket labels only, never free text.
@@ -652,14 +762,19 @@ func routerSafeField(s string) (string, bool) {
 // routerConfigValue reads explicit env first, then the opt-in config file.
 // The raw config is never logged, audited or returned wholesale.
 func routerConfigValue(key string) string {
-	if value, ok := os.LookupEnv("WALSY_ROUTER_" + strings.ToUpper(key)); ok {
+	// An empty env value is "unset", so it never shadows the config file.
+	if value := os.Getenv("WALSY_ROUTER_" + strings.ToUpper(key)); value != "" {
 		return value
 	}
-	home, err := os.UserHomeDir()
+	home, err := userHomeDir()
 	if err != nil {
 		return ""
 	}
-	data, err := readStateFile(filepath.Join(home, routerDir, "config.txt"))
+	path := filepath.Join(home, routerDir, "config.txt")
+	if _, err := stateRootIfSafe(filepath.Dir(path)); err != nil {
+		return ""
+	}
+	data, err := readStateFile(path)
 	if err != nil || len(data) > routerMaxConfigBytes {
 		return ""
 	}

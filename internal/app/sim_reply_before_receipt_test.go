@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/sim_reply_before_receipt_test.go

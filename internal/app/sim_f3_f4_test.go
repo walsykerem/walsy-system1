@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/sim_f3_f4_test.go

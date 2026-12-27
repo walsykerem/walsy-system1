@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"strings"
+	"unicode/utf8"
 )
 
 // strictObject decodes a JSON object at a trust boundary: size-capped, exactly
@@ -16,6 +16,9 @@ import (
 func strictObject(raw []byte, maxBytes int, allowlist map[string]bool) (map[string]json.RawMessage, error) {
 	if maxBytes > 0 && len(raw) > maxBytes {
 		return nil, errors.New("too large")
+	}
+	if !utf8.Valid(raw) {
+		return nil, errors.New("invalid UTF-8")
 	}
 	out, err := strictFields(raw, allowlist)
 	if err != nil {
@@ -32,7 +35,7 @@ func strictFields(raw []byte, allowlist map[string]bool) (map[string]json.RawMes
 		return nil, errors.New("not an object")
 	}
 	out := make(map[string]json.RawMessage)
-	seen := make(map[string]bool)
+	seen := make(map[string]struct{})
 	for dec.More() {
 		kt, err := dec.Token()
 		if err != nil {
@@ -42,11 +45,11 @@ func strictFields(raw []byte, allowlist map[string]bool) (map[string]json.RawMes
 		if !ok {
 			return nil, errors.New("bad key")
 		}
-		fold := strings.ToLower(key)
-		if seen[fold] {
+		folded := foldAlias(key)
+		if _, dup := seen[folded]; dup {
 			return nil, errors.New("duplicate key")
 		}
-		seen[fold] = true
+		seen[folded] = struct{}{}
 		if allowlist != nil && !allowlist[key] {
 			return nil, errors.New("unknown key")
 		}
@@ -75,30 +78,70 @@ func strictValue(raw []byte) error {
 	if len(t) == 0 {
 		return errors.New("empty value")
 	}
-	switch t[0] {
-	case '{':
-		_, err := strictFields(t, nil)
+	if t[0] != '{' && t[0] != '[' {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(t))
+	dec.UseNumber()
+	if err := strictNested(dec, 1); err != nil {
 		return err
-	case '[':
-		dec := json.NewDecoder(bytes.NewReader(t))
-		if tok, err := dec.Token(); err != nil || tok != json.Delim('[') {
-			return errors.New("bad array")
-		}
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("trailing data")
+	}
+	return nil
+}
+
+// maxStrictJSONDepth bounds recursion in strictNested. Legitimate SO answers and
+// MCP frames nest a handful of levels; the cap only stops a hostile body from
+// overflowing the stack before any auth or origin decision runs.
+const maxStrictJSONDepth = 64
+
+// strictNested walks one JSON value from the token stream so nested objects
+// are checked once instead of reparsing each level.
+func strictNested(dec *json.Decoder, depth int) error {
+	if depth > maxStrictJSONDepth {
+		return errors.New("json nesting too deep")
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	switch delim, ok := tok.(json.Delim); {
+	case ok && delim == '{':
+		seen := make(map[string]struct{})
 		for dec.More() {
-			var v json.RawMessage
-			if err := dec.Decode(&v); err != nil {
+			kt, err := dec.Token()
+			if err != nil {
 				return err
 			}
-			if err := strictValue(v); err != nil {
+			key, ok := kt.(string)
+			if !ok {
+				return errors.New("bad key")
+			}
+			folded := foldAlias(key)
+			if _, dup := seen[folded]; dup {
+				return errors.New("duplicate key")
+			}
+			seen[folded] = struct{}{}
+			if err := strictNested(dec, depth+1); err != nil {
 				return err
 			}
 		}
-		if tok, err := dec.Token(); err != nil || tok != json.Delim(']') {
+		if tok, err = dec.Token(); err != nil || tok != json.Delim('}') {
+			return errors.New("unterminated object")
+		}
+	case ok && delim == '[':
+		for dec.More() {
+			if err := strictNested(dec, depth+1); err != nil {
+				return err
+			}
+		}
+		if tok, err = dec.Token(); err != nil || tok != json.Delim(']') {
 			return errors.New("unterminated array")
 		}
-		if _, err := dec.Token(); err != io.EOF {
-			return errors.New("trailing data")
-		}
+	case ok:
+		return errors.New("bad value")
 	}
 	return nil
 }

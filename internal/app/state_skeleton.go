@@ -46,6 +46,7 @@ type StateSkeleton struct {
 	Calibrated bool        `json:"calibrated,omitempty"`
 	Item       string      `json:"item,omitempty"`
 	Prompts    []PromptRef `json:"prompts,omitempty"`
+	PromptSet  string      `json:"prompt_set,omitempty"`
 	// Trust-boundary evidence: scrubbed, never a prompt body. The key names are
 	// the registry's state_fields, so Requires stays a local capability check.
 	UntrustedText string   `json:"untrusted_text,omitempty"`
@@ -53,8 +54,17 @@ type StateSkeleton struct {
 	Request       string   `json:"request,omitempty"`
 	Criteria      []string `json:"criteria,omitempty"`
 	Evidence      []string `json:"evidence,omitempty"`
-	Omitted       []string `json:"omitted,omitempty"`
-	Unverified    []string `json:"unverified,omitempty"`
+	// V2 routing inputs. They are decision metadata, not prompt text, and must
+	// survive the SO-state round trip: route() rebuilds its envelope from this
+	// JSON, so a field missing here is invisible to the router on the
+	// production path.
+	Permissions []string         `json:"permissions,omitempty"`
+	Scope       string           `json:"scope,omitempty"`
+	ScopeHash   string           `json:"scope_hash,omitempty"`
+	Signals     *ContentSignals  `json:"signals,omitempty"`
+	Override    *requestOverride `json:"override,omitempty"`
+	Omitted     []string         `json:"omitted,omitempty"`
+	Unverified  []string         `json:"unverified,omitempty"`
 	// Truncated is mechanical: set only by distillSOState when the cap forced
 	// verbatim text out, so a caller can tell a cut state from a whole one.
 	Truncated bool `json:"truncated,omitempty"`
@@ -101,9 +111,25 @@ func capSOState(s string) (string, error) {
 	return s, nil
 }
 
+func promptSetDigest(refs []PromptRef) string {
+	sorted := append([]PromptRef(nil), refs...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].ID < sorted[j].ID })
+	h := sha256.New()
+	for _, r := range sorted {
+		_, _ = h.Write([]byte(r.ID))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(r.SHA256))
+		_, _ = h.Write([]byte{'\n'})
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 const (
 	// soOmittedMarker is mechanical: only the cap path writes it, never a caller.
 	soOmittedMarker = "mechanical: omitted over-cap state lines"
+	// maxSOStatePromptChars bounds the inline prompt-ref block; larger prompt
+	// sets collapse to one digest so state still fits the wire cap.
+	maxSOStatePromptChars = 1024
 	// shortcut: 256-rune verbatim lines; raise when long single-line states must survive.
 	maxSOEvidenceLineChars = 256
 )
@@ -136,6 +162,16 @@ func distillSOState(s StateSkeleton) (StateSkeleton, bool) {
 	for _, e := range s.Evidence {
 		add(e)
 	}
+	add(s.UntrustedText)
+	add(s.ToolOutput)
+	out := s
+	out.Truncated = true
+	if len(s.Prompts) > 0 {
+		out.PromptSet = promptSetDigest(s.Prompts)
+		out.Prompts = nil
+	}
+	out.State, out.Request, out.Criteria, out.Evidence = "", "", nil, nil
+	out.UntrustedText, out.ToolOutput = "", ""
 	if len(lines) == 0 {
 		return StateSkeleton{}, false
 	}
@@ -150,9 +186,6 @@ func distillSOState(s StateSkeleton) (StateSkeleton, bool) {
 			ordered = append(ordered, line)
 		}
 	}
-	out := s
-	out.Truncated = true
-	out.State, out.Request, out.Criteria, out.Evidence = "", "", nil, nil
 	out.Omitted = append(append([]string(nil), s.Omitted...), soOmittedMarker)
 	for _, line := range ordered {
 		out.Evidence = append(out.Evidence, line)

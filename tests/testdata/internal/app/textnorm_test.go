@@ -87,3 +87,47 @@ func TestTextNormBoundedReads(t *testing.T) {
 		t.Fatalf("oversize line error = %v, want %v", err, errReceiptLineTooLarge)
 	}
 }
+
+func TestTextNormScrubSeparatedCredentials(t *testing.T) {
+	for _, raw := range []string{
+		"password= hunter2",
+		"Authorization=Bearer abc123secrettoken",
+		"secret= \"quoted secret value\"",
+		`classify password="TopSecretValue" please`,
+		`classify password = "TopSecretValue" please`,
+		`classify password:'TopSecretValue' please`,
+		`classify "password": "TopSecretValue" please`,
+		`classify token= TopSecretValue please`,
+		`classify token = TopSecretValue please`,
+		`classify token=TopSecretValue please`,
+		"classify password\u00a0=\u00a0TopSecretValue please",
+	} {
+		got := scrubText(raw)
+		for _, leak := range []string{"hunter2", "abc123secrettoken", "quoted secret value", "TopSecretValue"} {
+			if strings.Contains(got, leak) || strings.Contains(scrubUntrustedField(raw), leak) {
+				t.Errorf("scrubText(%q) leaked %q: %q / %q", raw, leak, got, scrubUntrustedField(raw))
+			}
+		}
+	}
+}
+
+func TestTextNormExtendedSecretShapes(t *testing.T) {
+	secrets := []string{
+		"sk-ant-api03-abcdefghijklmnopqrstuvwxyz",
+		"sk-proj-abcdefghijklmnopqrstuvwxyz",
+		"glpat-abcdefghijklmnopqrst",
+		"AIzaSyA1234567890abcdefghijklmnopqrstuv",
+		"npm_abcdefghijklmnopqrstuvwxyz0123456789",
+		"xapp-1-A1234567890-abcdefghijklmnop",
+		"SG.abcdefghijklmnop.qrstuvwxyz012345",
+	}
+	for _, s := range secrets {
+		line := "credential is " + s + " now"
+		if kind := diffSecretKind(line); kind == "" {
+			t.Fatalf("%s not recognised as a secret", s)
+		}
+		if out := scrubUntrustedField(line); strings.Contains(out, s) {
+			t.Fatalf("%s survived redaction: %q", s, out)
+		}
+	}
+}

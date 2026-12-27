@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/sim_header_secret_test.go

@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/fix4_22_quota_test.go

@@ -1,1 +1,0 @@
-../../tests/testdata/internal/app/fix3_02_frame_test.go

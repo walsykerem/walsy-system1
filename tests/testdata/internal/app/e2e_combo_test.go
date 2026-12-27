@@ -394,7 +394,7 @@ func TestCmbSOBodyValidation(t *testing.T) {
 		body string
 		live bool
 	}{
-		{"answers", `{"answers":{"gate":{"choice":"go","confidence":0.9}}}`, true},
+		{"answers", `{"answers":{"probe":{"type":"choice","choice":"yes","confidence":0.9}}}`, true},
 		{"no-answers", `{"ok":true}`, false},
 		{"empty-answers", `{"answers":{}}`, false},
 		{"empty-body", ``, false},
@@ -517,8 +517,13 @@ func TestCmbAPIComboRun(t *testing.T) {
 	if r.code != http.StatusOK {
 		t.Fatalf("stored run: %d %s", r.code, r.body)
 	}
-	if err := json.Unmarshal([]byte(r.body), &out); err != nil || out.Winner != "CMB-B" {
-		t.Fatalf("stored outcome = %+v (%v)", out, err)
+	var stored ComboOutcome
+	if err := json.Unmarshal([]byte(r.body), &stored); err != nil {
+		t.Fatalf("decode stored outcome: %v (%s)", err, r.body)
+	}
+	if stored.Winner != "CMB-B" || stored.Rounds != 1 || stored.Tried != 1 ||
+		len(stored.Steps) != 1 || stored.Steps[0].Name != "CMB-B" || !stored.Steps[0].OK {
+		t.Fatalf("stored outcome = %+v", stored)
 	}
 
 	names := make([]string, maxComboSteps+1)
@@ -584,7 +589,7 @@ func TestCmbPruneVanishedModels(t *testing.T) {
 // past the cap is refused for its size, not reported as a malformed response.
 func TestCmbSOBodySizeCap(t *testing.T) {
 	soBody := func(pad int) string {
-		return `{"answers":{"gate":{"choice":"go","confidence":0.9}},"trace":"` + strings.Repeat("a", pad) + `"}`
+		return `{"answers":{"probe":{"type":"choice","choice":"yes","confidence":0.9}},"session_id":"` + strings.Repeat("a", pad) + `"}`
 	}
 	cases := []struct {
 		name   string

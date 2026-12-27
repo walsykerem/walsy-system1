@@ -109,13 +109,19 @@ func TestE2ETaskBoardCrossSurfaceTracking(t *testing.T) {
 		t.Fatalf("completed state route = %s/%s", r.Decision, r.Reason)
 	}
 
-	// list: the frontend API and dashboard route still show the created task.
+	srv.Close()
+	invalidatePromptSnapshot()
+	srv = httptest.NewServer(NewDashboardHandler())
+	t.Cleanup(srv.Close)
+
 	list := feGet(t, c, srv, "/api/prompts")
-	if list.code != http.StatusOK || !strings.Contains(list.body, taskName) {
-		t.Fatalf("task list GET /api/prompts = %d %s", list.code, list.body)
+	var prompts []Prompt
+	if list.code != http.StatusOK || json.Unmarshal([]byte(list.body), &prompts) != nil ||
+		len(prompts) != 1 || prompts[0] != (Prompt{Name: taskName, Text: taskTodo}) {
+		t.Fatalf("task list after reload = %d %s, want saved name and text", list.code, list.body)
 	}
 	listSheet := feGet(t, c, srv, "/ui/prompts")
-	if listSheet.code != http.StatusOK || !strings.Contains(listSheet.body, taskName) {
+	if listSheet.code != http.StatusOK || !strings.Contains(listSheet.body, `<span class="item-name">`+taskName+`</span>`) {
 		t.Fatalf("task list GET /ui/prompts = %d, missing task", listSheet.code)
 	}
 

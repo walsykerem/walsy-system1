@@ -1,6 +1,9 @@
 package verifykit
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestFingerprintClaimsStable(t *testing.T) {
 	claims := []Claim{{ID: "K2", Text: "claim 2"}, {ID: "K1", Text: "claim 1"}}
@@ -11,6 +14,13 @@ func TestFingerprintClaimsStable(t *testing.T) {
 	claims[1].Text = "claim one"
 	if got := FingerprintClaims(claims); got == want {
 		t.Fatal("changed claim text kept the old fingerprint")
+	}
+}
+
+func TestCitedDigestRejectsParentEscape(t *testing.T) {
+	root := t.TempDir()
+	if _, err := CitedDigest(root, []Claim{{ID: "K1", Text: "reads ../outside.go"}}); err == nil || !strings.Contains(err.Error(), "escapes repository root") {
+		t.Fatalf("parent escape error = %v", err)
 	}
 }
 

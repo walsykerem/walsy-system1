@@ -11,7 +11,11 @@ import (
 
 func resetRouterForTest(t *testing.T) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	// E1 promotion preconditions are granted by default so gate tests reach
+	// their own guard. A test that pins the refusal overrides HOME again.
+	writeRouterConfig(t, home, "m1_approval_owner=sim-suite\nso_go_confidence=0.9\n")
 	// routerReset drains advisory SO work (transport_http.go) before it clears
 	// policy state, so a late routerRecord cannot land in the next test.
 	t.Cleanup(routerReset)
@@ -35,6 +39,11 @@ func clearRouterEnv(t *testing.T, key string) {
 
 func writeRouterConfig(t *testing.T, home, body string) {
 	t.Helper()
+	// E1 promotion preconditions are granted by default so gate tests reach
+	// their own guard. A test that pins the refusal passes its own HOME.
+	if !strings.Contains(body, "m1_approval_owner") {
+		body += "m1_approval_owner=sim-suite\nso_go_confidence=0.9\n"
+	}
 	dir := filepath.Join(home, routerDir)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -63,33 +72,24 @@ func TestRouterAllowDeny(t *testing.T) {
 		t.Fatal("config deny list ignored")
 	}
 
-	// A deny name that fails routerSafeField is dropped, so init must report it
-	// in one warning line instead of failing open silently.
+	// A deny name that fails routerSafeField is kept raw so an explicit denial
+	// still holds, and init names it in one warning line.
 	if err := os.Remove(filepath.Join(home, routerDir, "config.txt")); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("WALSY_ROUTER_DENY", "read_file,bad tool")
 	routerReset()
 	// Policy init is lazy on the first allow/record call; capture that call so
-	// the dropped-name warning is observed exactly where production emits it.
+	// the raw-name warning is observed exactly where production emits it.
 	_, errOut := gapMainCapture(t, func() { routerAllow("read_file") })
-	if !strings.Contains(errOut, "router deny entries dropped") || !strings.Contains(errOut, "bad tool") {
-		t.Fatalf("dropped deny entry not reported: %q", errOut)
+	if !strings.Contains(errOut, "router deny entries kept raw") || !strings.Contains(errOut, "bad tool") {
+		t.Fatalf("raw deny entry not reported: %q", errOut)
 	}
 	if routerAllow("read_file") {
-		t.Fatal("safe deny entry lost after a dropped name")
+		t.Fatal("safe deny entry lost after a raw deny name")
 	}
-	if !routerAllow("bad tool") {
-		t.Fatal("dropped deny entry must not match raw")
-	}
-
-	// An unsafe-looking name is still matched raw against the operator deny
-	// list; returning allow there would silently skip an explicit denial.
-	routerMu.Lock()
-	routerState.deny["bad tool"] = true
-	routerMu.Unlock()
 	if routerAllow("bad tool") {
-		t.Fatal("unsafe deny-listed name allowed")
+		t.Fatal("raw deny entry allowed")
 	}
 }
 

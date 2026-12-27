@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -50,24 +51,81 @@ type LogTotals struct {
 // auditRow is one redacted line of the shared relay audit JSONL. Only
 // allowlisted metadata fields are decoded; keys and payloads never reach here.
 type auditRow struct {
-	TS       string `json:"ts"`
-	Event    string `json:"event"`
-	Method   string `json:"method"`
-	Mode     string `json:"mode"`
-	Status   string `json:"status"`
-	Count    string `json:"count"`
-	Phase    string `json:"phase"`
-	Tool     string `json:"tool"`
-	Reason   string `json:"reason,omitempty"`
-	Decision string `json:"decision,omitempty"`
-	Bucket   string `json:"bucket,omitempty"`
-	Allow    string `json:"allow,omitempty"`
-	Source   string `json:"source,omitempty"`
-	Label    string `json:"label,omitempty"`
-	Latency  string `json:"latency_ms,omitempty"`
-	Credits  string `json:"credits,omitempty"`
-	Provider string `json:"provider,omitempty"`
-	Outcome  string `json:"outcome,omitempty"`
+	TS                       string `json:"ts"`
+	Event                    string `json:"event"`
+	Method                   string `json:"method"`
+	Mode                     string `json:"mode"`
+	Status                   string `json:"status"`
+	Count                    string `json:"count"`
+	Phase                    string `json:"phase"`
+	Tool                     string `json:"tool"`
+	Reason                   string `json:"reason,omitempty"`
+	Decision                 string `json:"decision,omitempty"`
+	Bucket                   string `json:"bucket,omitempty"`
+	Allow                    string `json:"allow,omitempty"`
+	Source                   string `json:"source,omitempty"`
+	Label                    string `json:"label,omitempty"`
+	Latency                  string `json:"latency_ms,omitempty"`
+	Credits                  string `json:"credits,omitempty"`
+	Provider                 string `json:"provider,omitempty"`
+	Outcome                  string `json:"outcome,omitempty"`
+	Budget                   string `json:"budget,omitempty"`
+	ID                       string `json:"id,omitempty"`
+	Nonce                    string `json:"nonce,omitempty"`
+	Prev                     string `json:"prev,omitempty"`
+	Head                     string `json:"head,omitempty"`
+	ResponseID               string `json:"response_id,omitempty"`
+	Approver                 string `json:"approver,omitempty"`
+	Hash                     string `json:"hash,omitempty"`
+	RouterV2Status           string `json:"router_v2_status,omitempty"`
+	RouterV2Selected         string `json:"router_v2_selected,omitempty"`
+	RouterV2Reason           string `json:"router_v2_reason,omitempty"`
+	RouterV2Stage            string `json:"router_v2_stage,omitempty"`
+	RouterV2PolicyHashPrefix string `json:"router_v2_policy_hash_prefix,omitempty"`
+	Policy                   string `json:"policy,omitempty"`
+	PolicyVersion            string `json:"policy_version,omitempty"`
+	TraceID                  string `json:"trace_id,omitempty"`
+	SpanID                   string `json:"span_id,omitempty"`
+	Shadow                   string `json:"shadow,omitempty"`
+	Experiment               string `json:"experiment,omitempty"`
+	Tenant                   string `json:"tenant,omitempty"`
+	Region                   string `json:"region,omitempty"`
+}
+
+var auditAllowedFields = map[string]bool{
+	"ts": true, "event": true, "method": true, "mode": true, "status": true,
+	"count": true, "phase": true, "tool": true, "reason": true, "decision": true,
+	"bucket": true, "allow": true, "source": true, "label": true,
+	"latency_ms": true, "credits": true, "provider": true, "outcome": true,
+	"budget": true, "id": true, "nonce": true, "prev": true, "head": true,
+	"response_id": true, "approver": true, "hash": true,
+	"router_v2_status": true, "router_v2_selected": true, "router_v2_reason": true,
+	"router_v2_stage": true, "router_v2_policy_hash_prefix": true,
+	"policy": true, "policy_version": true, "trace_id": true, "span_id": true,
+	"shadow": true, "experiment": true, "tenant": true, "region": true,
+}
+
+func auditSafeFields(line []byte) (map[string]string, bool) {
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(line, &raw) != nil {
+		return nil, false
+	}
+	out := make(map[string]string, len(auditAllowedFields))
+	for key, val := range raw {
+		if !auditAllowedFields[key] {
+			continue
+		}
+		var s string
+		if json.Unmarshal(val, &s) != nil {
+			continue
+		}
+		safe, ok := routerSafeField(s)
+		if !ok {
+			continue
+		}
+		out[key] = safe
+	}
+	return out, len(out) > 0
 }
 
 var (
@@ -84,28 +142,37 @@ var (
 // redacted audit file. A missing file is already clear; an existing one is
 // replaced atomically so a concurrent reader never sees a half-truncated JSONL.
 func clearLogs() error {
-	// Hold the lock through both clears: a concurrent logCall must not append
-	// to the ring after it was emptied but before the audit file is truncated.
 	logMu.Lock()
 	defer logMu.Unlock()
-	logRing = nil
-	logCalls, logReqB, logRespB, logCredits = 0, 0, 0, 0
-	logSince = time.Now()
 	path, err := auditLogPath()
 	if err != nil {
 		return err
 	}
-	// The rotated tail is up to 8 MiB of the same history; leaving it behind
-	// would keep past calls on disk after CLEAR LOGS. Best effort: the live
-	// file is already cleared, so a locked tail must not fail the request.
-	_ = os.Remove(path + ".1")
-	if _, err := os.Lstat(path); err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
+	if _, err := stateRootIfSafe(filepath.Dir(path)); err != nil {
 		return err
 	}
-	return writeStateFile(path, nil)
+	// Share the append lock so rotation cannot replace the file during clear.
+	lf, err := lockAuditFile(path)
+	if err == nil {
+		defer unlockAuditFile(lf)
+		auditFileMu.Lock()
+		defer auditFileMu.Unlock()
+		if _, err := os.Lstat(path); err == nil {
+			if err := writeStateFile(path, nil); err != nil {
+				return err
+			}
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		// The rotated tail is best effort once the live file is clear.
+		_ = os.Remove(path + ".1")
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	logRing = nil
+	logCalls, logReqB, logRespB, logCredits = 0, 0, 0, 0
+	logSince = time.Now()
+	return nil
 }
 
 // usageCredits returns numeric credits from an SO usage object, if present.
@@ -139,7 +206,6 @@ func logCall(kind, outcome string, d time.Duration, reqB, respB int, usage map[s
 		Credits: credits,
 	}
 	logMu.Lock()
-	defer logMu.Unlock()
 	logCalls++
 	logReqB += int64(reqB)
 	logRespB += int64(respB)
@@ -148,6 +214,8 @@ func logCall(kind, outcome string, d time.Duration, reqB, respB int, usage map[s
 	if len(logRing) > logRingSize {
 		logRing = logRing[len(logRing)-logRingSize:]
 	}
+	// Keep logMu held across the audit append so clearLogs cannot empty the
+	// file between the ring update and its persisted row.
 	creditStr := strconv.FormatFloat(credits, 'f', -1, 64) // numeric amount only; never the usage object, key or answer
 	// Same source as relayLog: only coarse labels and numeric totals reach disk.
 	kv := []string{"method", kind, "status", outcome, "count", strconv.Itoa(reqB),
@@ -156,6 +224,7 @@ func logCall(kind, outcome string, d time.Duration, reqB, respB int, usage map[s
 		kv = append(kv, "source", "so")
 	}
 	routerAudit("call", kv...)
+	logMu.Unlock()
 }
 
 // usageLine flattens an API usage object to "key=value" pairs, sorted and
@@ -206,7 +275,7 @@ func logsView() (LogTotals, []LogEntry) {
 
 // auditLogPath is the same file routerAudit writes. It is read-only here.
 func auditLogPath() (string, error) {
-	home, err := os.UserHomeDir()
+	home, err := userHomeDir()
 	if err != nil {
 		return "", err
 	}
@@ -238,26 +307,63 @@ func auditLogRows() ([]auditRow, error) {
 		return nil, fmt.Errorf("audit file rejected")
 	}
 	rows := make([]auditRow, 0)
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 4096), 1<<20)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
+	br := bufio.NewReaderSize(f, 64<<10)
+	for {
+		line, tooLong, err := readAuditLine(br, 1<<20)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		if tooLong {
+			continue
+		}
+		s := strings.TrimSpace(string(line))
+		if s == "" {
 			continue
 		}
 		var row auditRow
-		if json.Unmarshal([]byte(line), &row) != nil {
+		if json.Unmarshal([]byte(s), &row) != nil {
 			continue
 		}
 		rows = append(rows, row)
-	}
-	if err := sc.Err(); err != nil {
-		return nil, err
 	}
 	for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 {
 		rows[i], rows[j] = rows[j], rows[i]
 	}
 	return rows, nil
+}
+
+// readAuditLine bounds one JSONL row and drains the rest of an oversized line so
+// later valid rows stay readable.
+func readAuditLine(br *bufio.Reader, limit int) ([]byte, bool, error) {
+	var buf []byte
+	tooLong := false
+	for {
+		frag, err := br.ReadSlice('\n')
+		if !tooLong {
+			if len(buf)+len(frag) > limit {
+				tooLong = true
+				buf = nil
+			} else {
+				buf = append(buf, frag...)
+			}
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if errors.Is(err, io.EOF) {
+			if len(buf) == 0 && !tooLong {
+				return nil, false, io.EOF
+			}
+			return buf, tooLong, nil
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		return buf, tooLong, nil
+	}
 }
 
 // normalizeAuditTail makes hand-edited JSONL readable: a leading BOM, CRLF/CR
@@ -313,10 +419,18 @@ func auditLogRowsTail(limit int) ([]auditRow, error) {
 	data = normalizeAuditTail(data)
 	if off > 0 {
 		// Seek may start mid-line; only lines after the first newline are whole.
-		if i := bytes.IndexByte(data, '\n'); i >= 0 {
-			data = data[i+1:]
-		} else {
-			data = nil
+		// When the window begins exactly on a line boundary, keep that line.
+		var prev [1]byte
+		boundary := false
+		if _, rerr := f.ReadAt(prev[:], off-1); rerr == nil {
+			boundary = prev[0] == '\n' || prev[0] == '\r'
+		}
+		if !boundary {
+			if i := bytes.IndexByte(data, '\n'); i >= 0 {
+				data = data[i+1:]
+			} else {
+				data = nil
+			}
 		}
 	}
 	lines := bytes.Split(data, []byte{'\n'})

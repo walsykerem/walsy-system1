@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"os"
 	"sync"
 )
 
@@ -14,6 +15,11 @@ type preflightVerdict struct {
 }
 
 // preflight is a pure local rule tree over an already-built state envelope.
+func preflightAmbiguous(e stateEnvelope) bool {
+	return !e.NeedLabel || !e.NoScratch || !e.Safe || !e.Reversible ||
+		!e.Authority || !e.Calibrated || !e.OptIn || e.Phase == ""
+}
+
 func preflight(e stateEnvelope) preflightVerdict {
 	if !inScope(e) {
 		return preflightVerdict{Reason: "layer0-scope"}
@@ -28,11 +34,7 @@ func preflight(e stateEnvelope) preflightVerdict {
 	if ok && !it.Gate {
 		return preflightVerdict{Reason: "registry-local"}
 	}
-	// Decision-shaped work with no complete opt-in set is ambiguous; the real
-	// route still decides. This only labels the shadow record.
-	ambiguous := !e.NeedLabel || !e.NoScratch || !e.Safe || !e.Reversible ||
-		!e.Authority || !e.Calibrated || !e.OptIn || e.Phase == ""
-	return preflightVerdict{Reason: "so-pending", Ambiguous: ambiguous}
+	return preflightVerdict{Reason: "so-pending", Ambiguous: preflightAmbiguous(e)}
 }
 
 // preflightCalibration is an in-memory ring of shadow-vs-final reason pairs.
@@ -78,7 +80,7 @@ func recordPreflight(p preflightVerdict, r routeResult, ring *preflightCalibrati
 		reason = "ambiguous"
 	}
 	ring.add(reason, r.Reason)
-	emitMetric(metric{Seq: 1, PID: 0, Route: "preflight", Decision: r.Decision,
+	emitMetric(metric{Seq: 1, PID: os.Getpid(), Route: "preflight", Decision: r.Decision,
 		Reason: reason, Covered: r.Covered, ConfBucket: r.ConfBucket, Source: "preflight"})
 	routerAudit("preflight", "source", "preflight", "reason", reason, "decision", r.Decision)
 }

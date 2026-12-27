@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 )
 
 // Claim is one finalgate acceptance claim. ID keeps the K prefix used in the
@@ -25,17 +26,29 @@ var claimLine = regexp.MustCompile(`(?m)^\t\{"K([0-9]+)",\s*("(?:\\.|[^"\\])*")\
 // ParseClaims reads the exact claim literal lines from finalgate source. A
 // malformed line fails closed instead of being silently dropped from the pin.
 func ParseClaims(src string) ([]Claim, error) {
-	hits := claimLine.FindAllStringSubmatch(src, -1)
-	if len(hits) == 0 {
-		return nil, errors.New("no final gate claim list in scripts/finalgate/main.go")
-	}
-	claims := make([]Claim, 0, len(hits))
-	for _, hit := range hits {
+	var claims []Claim
+	seen := map[string]bool{}
+	for _, line := range strings.Split(src, "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(line), `{"K`) {
+			continue
+		}
+		hit := claimLine.FindStringSubmatch(line)
+		if hit == nil {
+			return nil, fmt.Errorf("malformed final gate claim line: %q", strings.TrimSpace(line))
+		}
+		id := "K" + hit[1]
+		if seen[id] {
+			return nil, fmt.Errorf("duplicate final gate claim %s", id)
+		}
+		seen[id] = true
 		text, err := strconv.Unquote(hit[2])
 		if err != nil {
 			return nil, fmt.Errorf("cannot read claim K%s text: %w", hit[1], err)
 		}
-		claims = append(claims, Claim{ID: "K" + hit[1], Text: text})
+		claims = append(claims, Claim{ID: id, Text: text})
+	}
+	if len(claims) == 0 {
+		return nil, errors.New("no final gate claim list in scripts/finalgate/main.go")
 	}
 	return claims, nil
 }

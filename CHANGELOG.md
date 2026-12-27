@@ -1,10 +1,43 @@
 # Changelog
 
+## fix14 loop (2026-12-18) - unreleased (M1 approval pending)
+
+- Receipt chain repair and dashboard concurrency fixes, plus a regression for malformed System One replies (`malformed_response`) and the dashboard listen path.
+- `scripts/verify` now builds its lrecon probe with the same `GOFLAGS='-tags=' CGO_ENABLED=0` flags as stage 3 so the digest matches the manifest. `scripts/verifykit/facts.go` counts the ASCII scan set from the same globs it checks. `scripts/releasegate` cross-checks the aggregate mean/min against the per-claim scores.
+- Rebuilt the local Mach-O binary: digest `908646dfd44942d39e3da8b18db0f31f4dd915b94a46e47a88d99dcf36db1045` (size `14469138`, `pclntab:11578`). `walsy-system1.digest.json`, finalgate K12/K13, `docs/VERIFY.md`, `docs/IMPROVEMENT_MAP.md`, K15/K16 and `scripts/relay56/TRANSCRIPT.txt` re-pinned.
+- Full `scripts/verify.sh` with `WALSY_VERIFY_LRECON=1` is green (`app test functions: 868`, `ascii clean: 207 files`, `PASS 9/10, skipped: 9`, `EXIT=0`). Live finalgate rescore: `CLAIMTEXT 773ae4b3fc128effaaac2a9259e50025d583eb72c5e6ec2014f171628035520b closed 24/24`, `AGGREGATE 0.8584 mean over 24 closed claims, min 0.8146, open 0` / `VERDICT COMPLETE 24/24`.
+
+## fix17 (2026-12-17) - unreleased (M1 approval pending)
+
+- Removed dead code with no production caller: `destructive_approval.go`, `so_request_template.go`, `version_upgrade.go`, `archive_legacy_test.go` and their tests (-900 lines).
+- Write-guard and e2e state-io tests cover the remaining guard paths; `attempt_guard`, `decision_bridge`, `lemma` log/receipt/provenance paths tightened.
+- `scripts/releasegate` accepts a default `verify.sh` transcript that records `SKIP 5/10` for opt-in lrecon instead of a digest line; a digest line, when present, still has to match the manifest.
+- Rebuilt the local Mach-O binary: digest `8c2704e620c9d347ee88a2a9262020a535250925d21283ba46fbf47070f25654` (size `14367682`, `pclntab:11553`). `walsy-system1.digest.json` updated.
+- Live finalgate rescore of the current claim text: `CLAIMTEXT 62b3d48d5ba6099ecf9e242df286c9b913abc859c719db63e251f57b0ec856aa closed 24/24`, `AGGREGATE 0.8563 mean over 24 closed claims, min 0.8025, open 0` / `VERDICT COMPLETE 24/24`.
+
+## fix16 (2026-12-17) - unreleased (M1 approval pending)
+
+- Read-license guard closed the two bypasses the edge audit found: GNU-prefixed binaries (`gsed`, `gcp`, `ginstall`) resolve to the command they mirror, `busybox` is unwrapped like the other wrappers, and `sqlite3` opens its first file operand as a write target, so each needs a read license before it mutates a path. Regressions in `internal/app/write_guard_test.go`.
+- Rebuilt the local Mach-O binary: digest `8fb5cec96de8dc80a66223de0e57c065c0ae02ef45d90ffba54c8d880fc43986` (size `14367474`, `pclntab:11553`, gitoid `gitoid:blob:sha1:a7e182e6f215077ccba879a68940736944dbb975`). `walsy-system1.digest.json`, finalgate K12/K18, `docs/VERIFY.md`, `docs/IMPROVEMENT_MAP.md` and `scripts/relay56/TRANSCRIPT.txt` re-pinned.
+- Live finalgate rescore of the current claim text: `CLAIMTEXT f7e25ad991947fded6b20fc6e0bb548efc56871fa02e56fc04c110993623544a closed 24/24`, `AGGREGATE 0.8574 mean over 24 closed claims, min 0.8052, open 0` / `VERDICT COMPLETE 24/24`, captured verbatim in `scripts/finalgate/evidence/FINALGATE-CURRENT.txt`. Stage 9 remains SKIP: M1 approval pending.
+
+## fix15 (2026-12-16) - unreleased
+
+- `evidencecheck` refuses a done line below the 0.8 close threshold, matching the score rule the gate states.
+- Two comments claimed a promotion check (`promotionOK`) runs before the SO probe. No production caller reaches it, so the comments now say the wiring is open instead of claiming a check.
+
+## fix14 (2026-12-13) - unreleased (M1 approval pending)
+
+- Closed the 14 findings from the fix13 audit: hermetic workflow endpoint spelling, claim-drift TODO fixture, stale model and counts in the improvement map, cache hit reversing a hysteresis admit, stale MCP claim blocking a new owner, relay transcript pin, repo count drift, wrong VERIFY line references, K7 citation, nested ASCII scan, archive-tagged E2E tests, prompt name delimiter injection, key-test HTTP status handling, and corrupt prompt backup cleanup. Report: `scripts/finalgate/evidence/FIX13-AUDIT-REPORT.md`.
+- Rebuilt the local Mach-O binary and re-pinned `walsy-system1.digest.json`, finalgate K12/K13, `docs/VERIFY.md`, `docs/RAPOR.md` and the relay transcript. Digest `4e97213f2a5930d28ccac9addf7131cae30cfd4f5b24da92c955c1023a466b01` (size `14262178`, `pclntab:11477`, gitoid `gitoid:blob:sha1:155fbd9522e111f7723f085841e85ba240280b99`). Older fix12 pins in earlier entries stay historical.
+- Full `scripts/verify.sh` with `WALSY_VERIFY_LRECON=1` is green with `app test functions: 921`, `ascii clean: 334 files`, `PASS 9/10, skipped: 9` and `EXIT=0`; the default run skips stage 5 and prints `PASS 8/10, skipped: 5 9`. Current finalgate evidence records `CLAIMTEXT bdcddbcccf5e4e9d3e031d1b031c85377cd0e7562a2a6c92be5f00fc559206cb closed 24/24`, `AGGREGATE 0.9500 mean over 24 closed claims, min 0.9500, open 0` / `VERDICT COMPLETE 24/24` using the keyless `WALSY_SO_ENDPOINT` mock override, not a provider-keyed live run. Stage 9 remains SKIP pending M1 approval.
+
 ## fix12 (2026-12-11) - unreleased (M1 approval pending)
 
+- Edge-case round 1: strict combo/model state loader rejects control-char providers, extra columns and non-integer weights; decision cache preserves hysteresis/steer fields; dashboard claim setup is cross-process locked and shutdown clears the live address; provider validation blocks env/name spoofing; enforcing route timeout remains fail-open and rejects unknown margin; session pins are committed only after an admitted request; HTTP transport drops malformed notification IDs cleanly; write guard covers additional shell redirect forms. Regression tests: `tests/testdata/internal/app/edge_mcp_edge_test.go`, `edge_security_fix_test.go`, `edge_transport_relay_test.go`, `edge_state_test.go`.
 - Dashboard companion opens the live dashboard once per owner: the MCP process that wins the 0600 claim file under the user cache dir calls the platform opener, and other MCP processes leave the existing tab alone. Set `WALSY_SYSTEM1_NO_DASHBOARD_OPEN=1` to opt out. Regressions in `internal/app/dashboard_open_test.go` and `internal/app/dashboard_open_e2e_test.go`.
-- Fresh local build digest `e0df0a027347e0be8d49038ed0f5f7a8ca56ecf46383d520957ee4bf4525b623` (size `14245698`, `pclntab:11477`, gitoid `gitoid:blob:sha1:14eef244acf4f5fe5d0ad4d190c89d274617aa22`); `walsy-system1.digest.json`, `docs/VERIFY.md`, finalgate K12/K13 claims and relay transcript re-pinned. App test count is 917.
-- Full `scripts/verify.sh` with `WALSY_VERIFY_LRECON=1` is green with `app test functions: 917`, `ascii clean: 328 files`, `PASS 9/10, skipped: 9` and `EXIT=0`; the default run skips stage 5 and prints `PASS 8/10, skipped: 5 9`. Live finalgate rerun after the architecture-wide e2e tests and digest re-pin scored `CLAIMTEXT eb2a2f143c62bfffe43a873a380364797d70693b592184e2683d9d8ac0120bdf closed 24/24`, `AGGREGATE 0.8575 mean over 24 closed claims, min 0.8093, open 0` / `VERDICT COMPLETE 24/24`, captured verbatim in `scripts/finalgate/evidence/FINALGATE-CURRENT.txt`. Stage 9 remains SKIP: M1 approval pending.
+- Fresh local build digest `0f586fcf6e30c61d372676042214453439153f6937885ebf2dbd7bb24ca9017c` (size `14279346`, `pclntab:11479`, gitoid `gitoid:blob:sha1:eafa8c2485ae343f53bae3890887e31f4a010166`); `walsy-system1.digest.json`, `docs/VERIFY.md`, finalgate K12/K13 claims and relay transcript re-pinned. App test count is 935.
+- Full `scripts/verify.sh` with `WALSY_VERIFY_LRECON=1` is green with `app test functions: 935`, `ascii clean: 333 files`, `PASS 9/10, skipped: 9` and `EXIT=0`; the default run skips stage 5 and prints `PASS 8/10, skipped: 5 9`. Live finalgate rerun after the architecture-wide e2e tests and digest re-pin scored `CLAIMTEXT 65043d7ca0c37c111e9e331eb4ab7690b7d2f94b1986bc2f4619254c25dd5701 closed 24/24`, `AGGREGATE 0.8571 mean over 24 closed claims, min 0.8079, open 0` / `VERDICT COMPLETE 24/24`, captured verbatim in `scripts/finalgate/evidence/FINALGATE-CURRENT.txt`. Stage 9 remains SKIP: M1 approval pending.
 
 ## fix11 R1 (2026-12-06) - unreleased (M1 approval pending)
 

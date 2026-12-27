@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math/big"
 	"sort"
 	"strconv"
@@ -61,16 +62,23 @@ func stripVolatile(v any) any {
 // removed. An empty container left only by removals reports its parent as
 // changed so the container itself can drop out of the canonical key.
 func stripVolatileChanged(v any) (any, bool) {
+	return stripVolatileChangedKeep(v, false)
+}
+
+// stripVolatileChangedKeep keeps volatile keys under arguments because tool
+// payload fields can be SO-visible even when their names resemble transport ids.
+func stripVolatileChangedKeep(v any, keepPayload bool) (any, bool) {
 	switch x := v.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(x))
 		changed := false
 		for k, val := range x {
-			if volatileKeys[normKey(k)] {
+			nk := normKey(k)
+			if !keepPayload && volatileKeys[nk] {
 				changed = true
 				continue
 			}
-			nv, ch := stripVolatileChanged(val)
+			nv, ch := stripVolatileChangedKeep(val, keepPayload || nk == "arguments")
 			if ch {
 				changed = true
 				if nv == nil {
@@ -87,7 +95,7 @@ func stripVolatileChanged(v any) (any, bool) {
 		out := make([]any, 0, len(x))
 		changed := false
 		for _, e := range x {
-			nv, ch := stripVolatileChanged(e)
+			nv, ch := stripVolatileChangedKeep(e, keepPayload)
 			if ch {
 				changed = true
 				if nv == nil {
@@ -202,29 +210,58 @@ func foldAlias(s string) string {
 // gateKey in decision_bridge.go additionally hashes request bytes and the
 // capability config. No map[string]any marshal.
 func canonicalState(s string) string {
+	return canonicalStateWith(s, stripVolatile)
+}
+
+func canonicalGateState(s string) string {
+	strip := func(v any) any {
+		out, _ := stripVolatileChangedKeep(v, false)
+		switch v.(type) {
+		case map[string]any:
+			if out == nil {
+				return map[string]any{}
+			}
+		case []any:
+			if out == nil {
+				return []any{}
+			}
+		}
+		return out
+	}
+	return canonicalStateWith(s, strip)
+}
+
+func canonicalStateWith(s string, strip func(any) any) string {
 	var v any
 	dec := json.NewDecoder(strings.NewReader(s))
 	dec.UseNumber()
 	if err := dec.Decode(&v); err != nil {
 		return "raw:" + encString(s)
 	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return "raw:" + encString(s)
+	}
 	var b strings.Builder
-	encodeCanon(stripVolatile(v), &b)
+	encodeCanon(strip(v), &b)
 	return "v1:" + b.String()
 }
 
 // --- decision cache -------------------------------------------------------
 
 // cachedDecision stores only the typed decision + coarse bucket. Raw conf is
-// never held. Label/Steer carry the LLM-backed advice to cache hits, so a hit
-// needs no second SO POST and still tells the caller what to do next.
+// never held except for a hysteresis admit, whose sub-cut answer has no bucket
+// to rebuild it. Label/Steer carry the LLM-backed advice to cache hits, so a
+// hit needs no second SO POST and still tells the caller what to do next.
 type cachedDecision struct {
-	Choice     string
-	ConfBucket string
-	Reason     string
-	Abstain    bool
-	Label      string
-	Steer      string
+	Choice       string
+	ConfBucket   string
+	Reason       string
+	Abstain      bool
+	Label        string
+	Steer        string
+	StrictPass   bool
+	LastDecision soDecision
 }
 
 // cacheTTL admits live 24h; terminal-negative/abstain cells live 1h. Degraded
@@ -397,7 +434,10 @@ func (c *shardedCache) lookupForDecision(k [32]byte) (cachedDecision, bool) {
 	if hit {
 		c.warmMu.Lock()
 		c.warmDec[k] = d
-		c.warmExpires[k] = expiresAt.Add(warmStaleGrace)
+		deadline := expiresAt.Add(warmStaleGrace)
+		if cur, ok := c.warmExpires[k]; !ok || deadline.Before(cur) {
+			c.warmExpires[k] = deadline
+		}
 		c.warmMu.Unlock()
 		s.mu.Unlock()
 		if hot {
