@@ -11,7 +11,7 @@ npx walsy-system1
 ## Usage
 
 ```
-go run ./cmd/walsy-system1 -transport dashboard -listen 8787   # http://127.0.0.1:8787
+go run ./cmd/walsy-system1 -transport dashboard -listen 5151   # http://127.0.0.1:5151
 ```
 
 Default transport is `stdio`; `-help` lists all transports. `-dashboard` is an alias for `-transport dashboard`. `-version` prints the embedded `release.tag` value. With `-transport http` and empty `-listen`, the port comes from `MCP_PROXY_PORT`, otherwise the OS picks a free loopback port (`127.0.0.1:0`) reported on stderr.
