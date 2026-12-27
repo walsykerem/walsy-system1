@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.0 (2026-12-27) - unreleased (M1 approval pending)
+
+- Version bumped to 1.0.0 for the npm package and release metadata.
+
 ## fix14 loop (2026-12-18) - unreleased (M1 approval pending)
 
 - Receipt chain repair and dashboard concurrency fixes, plus a regression for malformed System One replies (`malformed_response`) and the dashboard listen path.
