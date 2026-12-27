@@ -546,7 +546,7 @@ func askSOQWithBudget(cfg soConfig, state string, q soQuestion, budget soBudget)
 	// E1 promotion preconditions gate the promoting entry point
 	// (transport/bridge), never this gate POST.
 	// Concurrency is capped at 2; excess POSTs are rejected immediately.
-	if routerBreakerOpen("systemone") {
+	if routerBreakerOpenReadOnly("systemone") && len(soPoolReadOnly(cfg)) == 0 {
 		// An operator reading the audit must see that the decision came from the
 		// local guard, not from the model.
 		routerAudit("gate", "reason", "so-guard-open", "status", guardStatus())
@@ -745,11 +745,28 @@ func soPool() []soCandidate {
 }
 
 func soPoolWith(cfg soConfig) []soCandidate {
+	return soPoolBuild(cfg, true)
+}
+
+// soPoolReadOnly answers availability without leasing half-open probes, so a
+// guard that runs before the real pool build cannot consume its own lease.
+func soPoolReadOnly(cfg soConfig) []soCandidate {
+	return soPoolBuild(cfg, false)
+}
+
+func soPoolBuild(cfg soConfig, lease bool) []soCandidate {
+	breakerOpen := routerBreakerOpenReadOnly
+	if lease {
+		breakerOpen = routerBreakerOpen
+	}
 	if !sameSOEndpoint(cfg.endpoint, soEndpointDefaultBase) {
 		// HF1: enforcing never posts to an endpoint that was only legal while the
 		// process ran advisory; the baked oracle and loopback stubs stay allowed.
 		if soMode() == soModeEnforcing && !isLoopbackBase(cfg.endpoint) {
 			routerAudit("gate", "reason", "so-endpoint-unpinned", "status", "denied")
+			return nil
+		}
+		if breakerOpen("systemone") {
 			return nil
 		}
 		// FA9: an explicit override still honours the latency-aware endpoint list.
@@ -760,7 +777,7 @@ func soPoolWith(cfg soConfig) []soCandidate {
 	type target struct{ base, model, key string }
 	seen := make(map[target]bool)
 	back := soCandidate{Name: "systemone", Base: cfg.endpoint, Key: cfg.key, Model: soProbeModel}
-	if back.Key != "" && baseRejectReason(back.Base) == "" {
+	if back.Key != "" && baseRejectReason(back.Base) == "" && !breakerOpen("systemone") {
 		out = append(out, back)
 		seen[target{base: back.Base, model: back.Model, key: back.Key}] = true
 	}
@@ -780,7 +797,7 @@ func soPoolWith(cfg soConfig) []soCandidate {
 				continue
 			}
 			model := comboModel(ComboStep{Name: s.Provider, Model: s.Model})
-			if routerBreakerOpen(providerBreakerKey(p.Name, model)) {
+			if breakerOpen(providerBreakerKey(p.Name, model)) {
 				continue
 			}
 			// Enforcing pins the oracle: only baked-equivalent bases may carry a
@@ -865,6 +882,10 @@ func askSOQOnceWithBudget(cfg soConfig, state string, q soQuestion, budget soBud
 	}
 	cands := soPoolWith(cfg)
 	if len(cands) == 0 {
+		if routerBreakerOpenReadOnly("systemone") {
+			routerAudit("gate", "reason", "so-guard-open", "status", guardStatus())
+			return soDecision{Reason: "so-guard-open"}
+		}
 		routerAudit("gate", "reason", "so-endpoint-rejected", "status", "denied")
 		if soMode() == soModeEnforcing {
 			return soDecision{Reason: "so-guard-endpoint", LocalGuard: true}
@@ -894,7 +915,12 @@ func askSOQOnceWithBudget(cfg soConfig, state string, q soQuestion, budget soBud
 			timedOut = true
 			break
 		}
-		slice := time.Until(until) / time.Duration(len(cands)-i)
+		// Reserve half the remaining budget for fallbacks so a healthy primary
+		// gets at least half the enforcing budget instead of 1/N of it.
+		slice := time.Until(until)
+		if len(cands)-i > 1 {
+			slice /= 2
+		}
 		if slice <= 0 {
 			timedOut = true
 			break
