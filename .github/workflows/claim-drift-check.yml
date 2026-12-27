@@ -31,7 +31,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          diff -u docs/TODO.md testdata/ci-linux/TODO.md
+          diff -u docs/TODO.md tests/testdata/ci-linux/TODO.md
           evidence='scripts/finalgate/evidence/FINALGATE-CURRENT.txt'
           doc='docs/VERIFY.md'
           while IFS= read -r line; do

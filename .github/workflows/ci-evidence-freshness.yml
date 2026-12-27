@@ -63,7 +63,7 @@ jobs:
           # fixture, and only when the runner toolchain matches the one the
           # fixture was produced with - a different Go patch build changes the
           # bytes without any source change.
-          fixture='testdata/ci-linux/walsy-system1.digest.json'
+          fixture='tests/testdata/ci-linux/walsy-system1.digest.json'
           tool="$(sed -n 's/.*"toolchain":"\([^"]*\)".*/\1/p' "$fixture")"
           runner="$(go env GOVERSION)"
           case "$tool" in
@@ -87,8 +87,8 @@ jobs:
           # Three files describe this one artifact: the fixture, its evidence
           # copy and the map. A re-pin that updates only one leaves the others
           # stale, so all three are held in lockstep here.
-          copy='testdata/ci-linux/evidence/build/walsy-system1.digest.json'
-          rapor='testdata/ci-linux/RAPOR.md'
+          copy='tests/testdata/ci-linux/evidence/build/walsy-system1.digest.json'
+          rapor='tests/testdata/ci-linux/RAPOR.md'
           copy_sha="$(sed -n 's/.*"file_sha256":"\([0-9a-f]*\)".*/\1/p' "$copy")"
           copy_size="$(sed -n 's/.*"size":\([0-9]*\).*/\1/p' "$copy")"
           [ "$copy_sha" = "$want" ] && [ "$copy_size" = "$want_size" ] || { echo "evidence copy $copy_sha/$copy_size != pinned fixture $want/$want_size"; exit 1; }

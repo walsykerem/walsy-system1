@@ -17,7 +17,7 @@ ok  	walsy-system1/scripts/verifykit	3.007s
 ok  	walsy-system1/scripts/verifykit/cmd/evidencecheck	4.177s
 ok  	walsy-system1/internal/app	167.734s
 app test functions: 1186
-inputs sha256: 1911cf9f4df019115f40f0899964c76d552d80d5385ab8ef1fe035c870d5a0e9
+inputs sha256: 25a99065cbcd02e1c95689efbfe07dc66a24a06ea8a20dce8aa0560d2b8fb842
 == 5/10 artifact digest ==
 artifact digest: 3f7c6960b338162af995b31466747ae200f46dee3051311d350555e969f62a25
 artifact digest matches manifest
