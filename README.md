@@ -64,10 +64,8 @@ Decision capability requires `authority`, `calibrated`, `opt_in` true, method `i
 
 ## Docs
 
-- `docs/RAPOR.md` architecture map and offsets simulator checks.
 - `docs/VERIFY.md` how to verify a change.
 - `docs/SURFACES.md` shipped HTTP/logs/prompts surfaces.
 - `docs/AGENT_CONTRACT.md` relay and agent rules.
-- `docs/TODO.md` and `docs/plan.md` open work and proposals.
 - `docs/SECURITY.md` security policy.
 - `CHANGELOG.md` release history.
