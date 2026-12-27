@@ -1,0 +1,27 @@
+{
+  "name": "walsy-system1",
+  "version": "0.1.0-fix-9",
+  "description": "Local MCP relay that routes LLM calls through System One decisions.",
+  "keywords": ["mcp", "llm", "router", "system-one", "proxy"],
+  "homepage": "https://github.com/walsykerem/walsy-system1",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/walsykerem/walsy-system1.git"
+  },
+  "license": "UNLICENSED",
+  "bin": {
+    "walsy-system1": "bin/walsy-system1.js"
+  },
+  "files": [
+    "bin/walsy-system1.js",
+    "bin/walsy-system1-*",
+    "README.md",
+    ".env.example"
+  ],
+  "scripts": {
+    "prepack": "node scripts/build.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
