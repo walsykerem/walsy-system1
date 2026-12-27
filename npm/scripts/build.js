@@ -2,7 +2,7 @@ const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const root = path.resolve(__dirname, "..", "..");
+const root = path.resolve(__dirname, "..");
 const outDir = path.resolve(__dirname, "..", "bin");
 const targets = [
   ["darwin", "arm64", "walsy-system1-darwin-arm64"],

@@ -16,6 +16,7 @@
     "bin/walsy-system1.js",
     "bin/walsy-system1-*",
     "README.md",
+    "docs/assets/walsysystem1.png",
     ".env.example"
   ],
   "scripts": {
